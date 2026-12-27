@@ -111,7 +111,7 @@ pub fn load_page(url: str, cookie: str) -> engine.Page needs { http.Call, std.sy
     if page.text.len() < 300 && page.script_count > 0 {
         let st = sidecar_text(f.url)
         if st.len() > page.text.len() {
-            page.text = st
+            page.text = st.clone()
             page.markdown = st
         }
     }
