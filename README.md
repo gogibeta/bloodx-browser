@@ -22,6 +22,7 @@ It is not the engine, and there are no Lightpanda/Chromium "tiers".
 ```text
 bloodx/
 ├── workspace.blood          # Blood v0.0.25 workspace: engine, cdp, controller
+├── package.lock             # Pinned pkg/html + pkg/jsonrpc (v0.0.25)
 ├── bin/
 │   └── bloodx               # BloodX binary (rebuild after rename; see Build)
 ├── engine/                  # BloodX ENGINE — native Blood, caps: [] (ZERO I/O)
@@ -30,7 +31,14 @@ bloodx/
 │   │                        #   decode, JS-lite (__NEXT_DATA__/JSON-LD/noscript/
 │   │                        #   meta), native page model + fallback decision
 │   ├── identity.blood       # Sealed-before-script IdentityProfile, host-core
-│   │                        #   coherence, voices/fonts gap surfacing
+│   │                        #   coherence, voices/fonts gap surfacing,
+│   │                        #   font/voice/plugin catalogs, UA leak audit
+│   ├── dom.blood            # HTML parser -> node arena, selector matcher,
+│   │                        #   [@N]/[eN] snapshot, SERP/table extract
+│   ├── js.blood             # Bounded JS micro-VM subset (identity reads,
+│   │                        #   innerHTML hydration, localStorage, arith)
+│   ├── context.blood        # Isolated contexts, <=16 backpressure,
+│   │                        #   bounded history/network/console rings
 │   ├── snapshot.blood       # DOM extract (text/markdown/links/forms/tables),
 │   │                        #   compact snapshot, @N/[eN] -> data-bx-id refs
 │   ├── challenge.blood      # Challenge classifier (CF/Turnstile/DataDome/
@@ -65,7 +73,7 @@ bloodx/
 |---|---|---|
 | DOM/text/markdown/links/forms/tables/snapshot | ✅ pure Blood | ✅ live DOM |
 | JS-lite: `__NEXT_DATA__`, JSON-LD, noscript, meta | ✅ static extraction | n/a |
-| JS execution / SPA hydration | ❌ not yet (escalates) | ✅ real engine |
+| JS execution / SPA hydration | ⚠️ bounded micro-VM module (`engine/js.blood` + `dom.blood`/`context.blood`, unit-tested, **not yet wired into controller routing** — controller still escalates) | ✅ real engine |
 | `http://` IP/localhost, `data:`, `about:` | ✅ native socket fetch | ✅ |
 | `https://`, hostname DNS | ❌ pending verified Blood TLS/DNS (`pkg/http` spike) | ✅ |
 | Google/CF/challenge/thin/JS-shell pages | classify + escalate once | ✅ auto in-browser only, no solver |

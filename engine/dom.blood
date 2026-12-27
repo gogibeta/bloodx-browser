@@ -1,0 +1,462 @@
+namespace engine
+
+// BloodX engine DOM: HTML parser into a node arena, CSS selector matcher,
+// compact AX snapshot ([@N]/[eN] stable refs), Google SERP verifier, and
+// fast table extractor. Pure Blood (caps: []) using first-party pkg/html
+// entity decoding. Cherry-picked from the Gemini v0.4 build and adapted to
+// local naming: dom_compact_snapshot (snapshot.blood keeps compact_snapshot
+// for YAML compaction) and no duplicate wildcard_match (router.blood owns
+// it). Not yet wired into controller routing; snapshot.blood extractors
+// remain the controller's page model until a measured swap.
+
+pub struct DomAttr {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct DomNode {
+    pub id: u64,
+    pub parent: i64,
+    pub tag: str,        // lowercase tag name, or "#text" / "#shadow"
+    pub text: str,       // text payload for #text or inner text cache
+    pub attrs: Vec<DomAttr>,
+    pub children: Vec<u64>,
+    pub ref_num: u64,    // 1-based interactive ref [@N] / [eN], 0 if non-interactive
+    pub checked: bool,
+    pub value: str,
+}
+
+pub struct DomDocument {
+    pub url: str,
+    pub title: str,
+    pub raw_html: str,
+    pub nodes: Vec<DomNode>,
+    pub interactive_ids: Vec<u64>,
+    pub scripts: Vec<str>,
+    pub ready_state: str,
+}
+
+pub struct SerpResult {
+    pub title: str,
+    pub url: str,
+    pub is_ad: bool,
+}
+
+pub fn dom_empty(url: str) -> DomDocument {
+    DomDocument {
+        url: url.clone(),
+        title: "",
+        raw_html: "",
+        nodes: [],
+        interactive_ids: [],
+        scripts: [],
+        ready_state: "complete",
+    }
+}
+
+fn is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_void_tag(t: str) -> bool {
+    t == "br" || t == "hr" || t == "img" || t == "input" || t == "meta" || t == "link"
+        || t == "area" || t == "base" || t == "col" || t == "embed" || t == "param"
+        || t == "source" || t == "track" || t == "wbr"
+}
+
+fn is_interactive_tag(t: str) -> bool {
+    t == "a" || t == "button" || t == "input" || t == "select" || t == "textarea"
+}
+
+fn parse_attrs(raw: str) -> Vec<DomAttr> {
+    let out: Vec<DomAttr> = []
+    let n = raw.len()
+    let i: u64 = 0
+    loop () {
+        while i < n && (is_space(raw.byte(i)) || raw.byte(i) == 47) { i += 1 }
+        if i >= n { break }
+        let kstart = i
+        while i < n && !is_space(raw.byte(i)) && raw.byte(i) != 61 && raw.byte(i) != 47 { i += 1 }
+        let key = raw[kstart..i].lower()
+        while i < n && is_space(raw.byte(i)) { i += 1 }
+        let val = ""
+        if i < n && raw.byte(i) == 61 {
+            i += 1
+            while i < n && is_space(raw.byte(i)) { i += 1 }
+            if i < n && (raw.byte(i) == 34 || raw.byte(i) == 39) {
+                let q = raw.byte(i)
+                i += 1
+                let vstart = i
+                while i < n && raw.byte(i) != q { i += 1 }
+                val = html.decode_entities(raw[vstart..i].clone())
+                if i < n { i += 1 }
+            } else {
+                let vstart = i
+                while i < n && !is_space(raw.byte(i)) { i += 1 }
+                val = html.decode_entities(raw[vstart..i].clone())
+            }
+        }
+        if !key.is_empty() {
+            out.push(DomAttr { name: key, value: val })
+        }
+    }
+    out
+}
+
+pub fn node_attr(node: DomNode, name: str) -> str {
+    let target = name.lower()
+    loop (i: u64 = 0) {
+        if i >= node.attrs.len() { break }
+        if node.attrs[i].name == target {
+            return node.attrs[i].value.clone()
+        }
+        continue(i + 1)
+    }
+    ""
+}
+
+// Parses HTML into BloodX's flat arena-allocated DOM tree (zero pointer chasing, O(N) single pass).
+pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
+    let doc = DomDocument {
+        url: url.clone(),
+        title: "",
+        raw_html: raw_html.clone(),
+        nodes: [],
+        interactive_ids: [],
+        scripts: [],
+        ready_state: "complete",
+    }
+    // Root node 0: document
+    doc.nodes.push(DomNode {
+        id: 0, parent: -1, tag: "#document", text: "", attrs: [], children: [], ref_num: 0, checked: false, value: "",
+    })
+    let stack: Vec<u64> = [0]
+    let n = raw_html.len()
+    let i: u64 = 0
+    let in_script = false
+    let in_style = false
+    let in_title = false
+    let script_buf = std.bytes.Bytes.new()
+    let title_buf = std.bytes.Bytes.new()
+
+    loop () {
+        if i >= n { break }
+        let b = raw_html.byte(i)
+        if b == 60 { // '<'
+            // Check comment <!-- ... -->
+            if i + 3 < n && raw_html.byte(i + 1) == 33 && raw_html.byte(i + 2) == 45 && raw_html.byte(i + 3) == 45 {
+                let end_c = try { raw_html.find_from("-->", i + 4)? } catch { _ => n }
+                i = if end_c < n { end_c + 3 } else { n }
+                continue
+            }
+            // Check doctype <!...>
+            if i + 1 < n && raw_html.byte(i + 1) == 33 {
+                let end_d = try { raw_html.find_from(">", i + 2)? } catch { _ => n }
+                i = if end_d < n { end_d + 1 } else { n }
+                continue
+            }
+            let gt = try { raw_html.find_from(">", i + 1)? } catch { _ => n }
+            if gt >= n { break }
+            let inside = raw_html[i + 1..gt].trim()
+            i = gt + 1
+            if inside.is_empty() { continue }
+
+            // Closing tag </tag>
+            if inside.byte(0) == 47 {
+                let ctag = inside[1..inside.len()].trim().lower()
+                if ctag == "script" && in_script {
+                    in_script = false
+                    let sc = try { script_buf.to_str()? } catch { _ => "" }
+                    if !sc.trim().is_empty() { doc.scripts.push(sc) }
+                    script_buf.clear()
+                } else if ctag == "style" && in_style {
+                    in_style = false
+                } else if ctag == "title" && in_title {
+                    in_title = false
+                    let ts = try { title_buf.to_str()? } catch { _ => "" }
+                    if doc.title.is_empty() { doc.title = html.decode_entities(ts.trim()) }
+                    title_buf.clear()
+                }
+                if stack.len() > 1 {
+                    let top_id = stack[stack.len() - 1]
+                    if doc.nodes[top_id].tag == ctag {
+                        let _ = try { stack.pop()? } catch { _ => 0 }
+                    }
+                }
+                continue
+            }
+
+            if in_script {
+                script_buf.push_str("<$inside>")
+                continue
+            }
+            if in_style { continue }
+
+            let self_close = inside.ends_with("/")
+            let sp = try { inside.find(" ")? } catch { _ => inside.len() }
+            let tb = try { inside.find("\t")? } catch { _ => inside.len() }
+            let nl = try { inside.find("\n")? } catch { _ => inside.len() }
+            let split = if sp < tb { sp } else { tb }
+            let split2 = if nl < split { nl } else { split }
+            let tag = inside[0..split2].trim().lower()
+            let tag_clean = if tag.ends_with("/") { tag[0..tag.len() - 1].clone() } else { tag }
+            if tag_clean.is_empty() { continue }
+
+            let attr_str = if split2 < inside.len() { inside[split2..inside.len()] } else { "" }
+            let attrs = parse_attrs(attr_str)
+            let parent_id = stack[stack.len() - 1]
+            let nid = doc.nodes.len()
+            let rnum: u64 = 0
+            if is_interactive_tag(tag_clean) {
+                rnum = doc.interactive_ids.len() + 1
+                doc.interactive_ids.push(nid)
+            }
+            let init_val = ""
+            let init_chk = false
+            loop (ai: u64 = 0) {
+                if ai >= attrs.len() { break }
+                if attrs[ai].name == "value" { init_val = attrs[ai].value.clone() }
+                if attrs[ai].name == "checked" { init_chk = true }
+                continue(ai + 1)
+            }
+            doc.nodes.push(DomNode {
+                id: nid,
+                parent: parent_id.to_i64(),
+                tag: tag_clean.clone(),
+                text: "",
+                attrs: attrs,
+                children: [],
+                ref_num: rnum,
+                checked: init_chk,
+                value: init_val,
+            })
+            doc.nodes[parent_id].children.push(nid)
+
+            if tag_clean == "script" && !self_close { in_script = true; script_buf.clear() }
+            else if tag_clean == "style" && !self_close { in_style = true }
+            else if tag_clean == "title" && !self_close { in_title = true; title_buf.clear() }
+            else if !self_close && !is_void_tag(tag_clean) {
+                stack.push(nid)
+            }
+        } else {
+            let next_lt = try { raw_html.find_from("<", i)? } catch { _ => n }
+            let seg = raw_html[i..next_lt].clone()
+            i = next_lt
+            if in_script {
+                script_buf.push_str(seg)
+            } else if in_title {
+                title_buf.push_str(seg)
+            } else if !in_style {
+                let decoded = html.decode_entities(seg).trim().clone()
+                if !decoded.is_empty() {
+                    let parent_id = stack[stack.len() - 1]
+                    let nid = doc.nodes.len()
+                    doc.nodes.push(DomNode {
+                        id: nid,
+                        parent: parent_id.to_i64(),
+                        tag: "#text",
+                        text: decoded,
+                        attrs: [],
+                        children: [],
+                        ref_num: 0,
+                        checked: false,
+                        value: "",
+                    })
+                    doc.nodes[parent_id].children.push(nid)
+                }
+            }
+        }
+    }
+    doc
+}
+
+// Collects visible text inside a subtree (skipping script/style/head).
+pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let stack: Vec<u64> = [root_id]
+    loop () {
+        if stack.is_empty() { break }
+        let cid = try { stack.pop()? } catch { _ => break }
+        if cid >= doc.nodes.len() { continue }
+        let node = doc.nodes[cid]
+        if node.tag == "script" || node.tag == "style" || node.tag == "head" || node.tag == "noscript" {
+            continue
+        }
+        if node.tag == "#text" {
+            if !node.text.is_empty() {
+                if out.len() > 0 { out.push_byte(32) }
+                out.push_str(node.text)
+            }
+        } else {
+            // Push children in reverse order for left-to-right DFS
+            let k = node.children.len()
+            loop () {
+                if k == 0 { break }
+                k -= 1
+                stack.push(node.children[k])
+            }
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn document_text(doc: DomDocument) -> str {
+    if doc.nodes.is_empty() { return "" }
+    subtree_text(doc, 0)
+}
+
+// Resolves BloodX/MoliPanda/aicontrol selectors: @N, [eN], #id, .class, tag, tag[attr=val].
+pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
+    let s = selector.trim()
+    if s.is_empty() { return .None }
+    // @N ref
+    if s.starts_with("@") {
+        let num = try { std.num.parse_u64(s[1..s.len()])? } catch { _ => 0 }
+        if num >= 1 && num <= doc.interactive_ids.len() {
+            return .Some(doc.interactive_ids[num - 1])
+        }
+        return .None
+    }
+    // [eN] ref
+    if s.starts_with("[e") && s.ends_with("]") && s.len() >= 4 {
+        let num = try { std.num.parse_u64(s[2..s.len() - 1])? } catch { _ => 0 }
+        if num >= 1 && num <= doc.interactive_ids.len() {
+            return .Some(doc.interactive_ids[num - 1])
+        }
+        return .None
+    }
+    // #id
+    if s.starts_with("#") {
+        let want = s[1..s.len()]
+        loop (i: u64 = 0) {
+            if i >= doc.nodes.len() { break }
+            if node_attr(doc.nodes[i], "id") == want { return .Some(i) }
+            continue(i + 1)
+        }
+        return .None
+    }
+    // .class
+    if s.starts_with(".") {
+        let want = s[1..s.len()]
+        loop (i: u64 = 0) {
+            if i >= doc.nodes.len() { break }
+            let cls = node_attr(doc.nodes[i], "class")
+            if cls == want || cls.contains(want) { return .Some(i) }
+            continue(i + 1)
+        }
+        return .None
+    }
+    // tag[attr=val]
+    let br = try { s.find("[")? } catch { _ => s.len() }
+    if br < s.len() && s.ends_with("]") {
+        let tag_w = s[0..br].lower()
+        let inner = s[br + 1..s.len() - 1]
+        let eq = try { inner.find("=")? } catch { _ => inner.len() }
+        let ak = inner[0..eq].trim().lower()
+        let av = if eq < inner.len() { inner[eq + 1..inner.len()].trim().replace("\"", "").replace("'", "") } else { "" }
+        loop (i: u64 = 0) {
+            if i >= doc.nodes.len() { break }
+            let nd = doc.nodes[i]
+            if (tag_w.is_empty() || nd.tag == tag_w) && !ak.is_empty() {
+                let got = node_attr(nd, ak)
+                if (av.is_empty() && !got.is_empty()) || got == av {
+                    return .Some(i)
+                }
+            }
+            continue(i + 1)
+        }
+        return .None
+    }
+    // plain tag
+    let low = s.lower()
+    loop (i: u64 = 0) {
+        if i >= doc.nodes.len() { break }
+        if doc.nodes[i].tag == low { return .Some(i) }
+        continue(i + 1)
+    }
+    .None
+}
+
+// Compact Accessibility Snapshot with stable [@N] ... [eN] refs (MoliPanda + aicontrol style).
+pub fn dom_compact_snapshot(doc: DomDocument, max_items: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("- document \"${doc.title}\"\n")
+    let lim = if doc.interactive_ids.len() < max_items { doc.interactive_ids.len() } else { max_items }
+    loop (i: u64 = 0) {
+        if i >= lim { break }
+        let nid = doc.interactive_ids[i]
+        let nd = doc.nodes[nid]
+        let label = subtree_text(doc, nid)
+        let lbl = if !label.is_empty() { label } else {
+            let aria = node_attr(nd, "aria-label")
+            if !aria.is_empty() { aria } else {
+                let ph = node_attr(nd, "placeholder")
+                if !ph.is_empty() { ph } else { node_attr(nd, "name") }
+            }
+        }
+        let trunc = if lbl.len() > 80 { lbl[0..80].clone() } else { lbl }
+        let n_str = std.text.show(nd.ref_num)
+        out.push_str("  - ${nd.tag} [@$n_str] \"$trunc\" [e$n_str]\n")
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// aicontrol Google SERP verifier: extracts organic links while excluding /aclk ads & internal nav.
+pub fn extract_google_serp(doc: DomDocument) -> Vec<SerpResult> {
+    let out: Vec<SerpResult> = []
+    loop (i: u64 = 0) {
+        if i >= doc.nodes.len() { break }
+        let nd = doc.nodes[i]
+        if nd.tag == "a" {
+            let href = node_attr(nd, "href")
+            let txt = subtree_text(doc, i)
+            if href.starts_with("http") && !txt.is_empty() {
+                let is_ad = href.contains("/aclk") || href.contains("googleadservices.com")
+                if !is_ad && !href.contains("accounts.google.com") && !href.contains("support.google.com") {
+                    out.push(SerpResult { title: txt.clone(), url: href.clone(), is_ad: false })
+                }
+            }
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+// High-speed 12,000-row table extractor (zero-copy slice scanner).
+pub fn extract_table_rows_fast(raw_html: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let n = raw_html.len()
+    let pos: u64 = 0
+    loop () {
+        let tr_start = try { raw_html.find_from("<tr", pos)? } catch { _ => break }
+        let tr_open_end = try { raw_html.find_from(">", tr_start)? } catch { _ => break }
+        let tr_end = try { raw_html.find_from("</tr>", tr_open_end + 1)? } catch { _ => n }
+        rows.push(raw_html[tr_open_end + 1..tr_end].clone())
+        pos = if tr_end + 5 <= n { tr_end + 5 } else { n }
+        if pos >= n { break }
+    }
+    rows
+}
+
+test "bloodx dom parses html, resolves @N/#id/tag, and builds compact snapshot" {
+    let sample = "<html><head><title>BloodX Demo</title></head><body><h1>Hello</h1><a id='go' href='https://example.com'>Click &amp; Go</a><button>Submit</button></body></html>"
+    let doc = parse_html_dom("https://example.com", sample)
+    assert doc.title == "BloodX Demo"
+    assert doc.interactive_ids.len() == 2
+    assert query_selector_id(doc, "@1") is .Some(_)
+    assert query_selector_id(doc, "[e2]") is .Some(_)
+    assert query_selector_id(doc, "#go") is .Some(_)
+    let snap = dom_compact_snapshot(doc, 10)
+    assert snap.contains("[@1]")
+    assert snap.contains("Click & Go")
+    assert snap.contains("[e2]")
+}
+
+test "google serp excludes /aclk ad urls" {
+    let serp = "<html><body><a href='https://www.google.com/aclk?sa=l'>Sponsored</a><a href='https://blood-lang.org/'>Blood Lang</a></body></html>"
+    let doc = parse_html_dom("https://www.google.com/search?q=blood", serp)
+    let res = extract_google_serp(doc)
+    assert res.len() == 1
+    assert res[0].url == "https://blood-lang.org/"
+}

@@ -68,6 +68,89 @@ pub struct CoherenceError {
     pub detail: str,
 }
 
+@derive(Eq, Show, std.Json)
+pub struct SpeechVoice {
+    pub name: str,
+    pub lang: str,
+    pub local_service: bool,
+    pub is_default: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BrowserPlugin {
+    pub name: str,
+    pub filename: str,
+    pub mime_type: str,
+}
+
+// Result of audit_identity_leaks: profile-vs-observed-UA leak audit.
+// identity_ua_applied here means the OBSERVED user agent exactly matches
+// the sealed profile UA (live-measured by the caller), not merely claimed.
+@derive(Eq, Show, std.Json)
+pub struct LeakAuditReport {
+    pub ok: bool,
+    pub identity_ua_applied: bool,
+    pub ua_leak_free: bool,
+    pub font_count: u64,
+    pub voice_count: u64,
+    pub plugin_count: u64,
+    pub hardware_concurrency: u64,
+    pub webdriver: bool,
+    pub zero_noise_parity: bool,
+    pub failure_reason: str,
+}
+
+// OS-coherent catalogs (cherry-picked from the Gemini v0.4 build): the
+// font/voice/plugin sets a stock Linux Chrome desktop exposes. These are
+// catalogs, NOT live counts — IdentityProfile.font_count/voice_count stay
+// the measured profile values and live gaps are surfaced, never forged
+// from catalog sizes.
+pub fn linux_desktop_fonts() -> Vec<str> {
+    [
+        "DejaVu Sans",
+        "DejaVu Serif",
+        "DejaVu Sans Mono",
+        "Liberation Sans",
+        "Liberation Serif",
+        "Liberation Mono",
+        "Noto Sans",
+        "Noto Serif",
+        "Noto Color Emoji",
+        "Ubuntu",
+        "Cantarell",
+        "FreeSans",
+        "FreeSerif",
+        "FreeMono",
+        "Bitstream Vera Sans",
+        "Nimbus Sans",
+        "Nimbus Roman",
+        "Roboto",
+    ]
+}
+
+pub fn linux_desktop_voices() -> Vec<SpeechVoice> {
+    [
+        SpeechVoice { name: "English (America)", lang: "en-US", local_service: true, is_default: true },
+        SpeechVoice { name: "English (Great Britain)", lang: "en-GB", local_service: true, is_default: false },
+        SpeechVoice { name: "English (Australia)", lang: "en-AU", local_service: true, is_default: false },
+        SpeechVoice { name: "English (Canada)", lang: "en-CA", local_service: true, is_default: false },
+        SpeechVoice { name: "Spanish (Spain)", lang: "es-ES", local_service: true, is_default: false },
+        SpeechVoice { name: "French (France)", lang: "fr-FR", local_service: true, is_default: false },
+        SpeechVoice { name: "German (Germany)", lang: "de-DE", local_service: true, is_default: false },
+        SpeechVoice { name: "Japanese (Japan)", lang: "ja-JP", local_service: true, is_default: false },
+    ]
+}
+
+pub fn chrome_standard_plugins() -> Vec<BrowserPlugin> {
+    [
+        BrowserPlugin { name: "PDF Viewer", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
+        BrowserPlugin { name: "Chrome PDF Viewer", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
+        BrowserPlugin { name: "Chromium PDF Viewer", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
+        BrowserPlugin { name: "Microsoft Edge PDF Viewer", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
+        BrowserPlugin { name: "WebKit built-in PDF", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
+    ]
+}
+
 pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
     IdentityProfile {
         os: TargetOs.Linux,
@@ -154,6 +237,25 @@ pub fn windows_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityPro
     }
 }
 
+// Case-insensitive automation/engine self-identification check for a UA
+// string (observed or profile). Broader than the old inline list: also
+// catches phantomjs/selenium/playwright/puppeteer/curl.
+pub fn ua_contains_leak(ua: str) -> bool {
+    let low = ascii_lower(ua)
+    low.is_empty()
+        || low.contains("lightpanda")
+        || low.contains("headlesschrome")
+        || low.contains("bloodx")
+        || low.contains("blood-browser")
+        || low.contains("molipanda-blood")
+        || low.contains("hemoglobin")
+        || low.contains("phantomjs")
+        || low.contains("selenium")
+        || low.contains("playwright")
+        || low.contains("puppeteer")
+        || low.contains("curl/")
+}
+
 // Fail-closed coherence validator: rejects impossible trait combinations,
 // self-identifying UAs, webdriver leaks, geometry inversions, blank WebGL,
 // and missing timezones before any page script can observe them.
@@ -164,8 +266,7 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
     if !p.stock_parity_no_noise {
         fail CoherenceError { code: "NOISE_FORBIDDEN", detail: "fake canvas/audio noise triggers CreepJS lies" }
     }
-    let ua_low = p.user_agent.clone()
-    if ua_low.contains("HeadlessChrome") || ua_low.contains("blood-browser") || ua_low.contains("bloodx") || ua_low.contains("BloodX") || ua_low.contains("molipanda-blood") || ua_low.contains("Hemoglobin") || ua_low.contains("Lightpanda") {
+    if ua_contains_leak(p.user_agent) {
         fail CoherenceError { code: "SELF_ID_UA", detail: "user agent must not self-identify as headless/custom bot" }
     }
     match p.os {
@@ -220,6 +321,14 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
     }
     if p.hardware_concurrency == 0 || p.hardware_concurrency > 64 {
         fail CoherenceError { code: "BAD_CONCURRENCY", detail: "hardwareConcurrency out of realistic desktop bounds" }
+    }
+    // Zero/low fonts or voices is a headless giveaway (measured stock
+    // profiles: Linux 8 fonts/4 voices, Windows 35/4).
+    if p.font_count < 8 {
+        fail CoherenceError { code: "ZERO_OR_LOW_FONTS", detail: "profile font_count must be >= 8" }
+    }
+    if p.voice_count < 4 {
+        fail CoherenceError { code: "ZERO_OR_LOW_VOICES", detail: "profile voice_count must be >= 4" }
     }
 }
 
@@ -303,6 +412,50 @@ pub fn worker_sync_json(p: IdentityProfile) -> str {
     std.json.encode(p)
 }
 
+pub fn identity_json(p: IdentityProfile) -> str {
+    std.json.encode(p)
+}
+
+// Audits a sealed profile against the user agent actually observed live
+// (wire header or navigator.userAgent). ok requires: profile validates,
+// is sealed, and the observed UA exactly matches the profile UA with no
+// automation/engine leak markers.
+pub fn audit_identity_leaks(p: IdentityProfile, observed_ua: str) -> LeakAuditReport {
+    let ua_clean = !ua_contains_leak(observed_ua) && observed_ua == p.user_agent
+    let valid = try {
+        validate_identity(p)?
+        true
+    } catch {
+        CoherenceError { code, detail } => {
+            return LeakAuditReport {
+                ok: false,
+                identity_ua_applied: p.sealed && ua_clean,
+                ua_leak_free: ua_clean,
+                font_count: p.font_count,
+                voice_count: p.voice_count,
+                plugin_count: chrome_standard_plugins().len(),
+                hardware_concurrency: p.hardware_concurrency,
+                webdriver: p.webdriver,
+                zero_noise_parity: p.stock_parity_no_noise,
+                failure_reason: "$code: $detail",
+            }
+        }
+    }
+    let ok = valid && p.sealed && ua_clean
+    LeakAuditReport {
+        ok: ok,
+        identity_ua_applied: p.sealed && ua_clean,
+        ua_leak_free: ua_clean,
+        font_count: p.font_count,
+        voice_count: p.voice_count,
+        plugin_count: chrome_standard_plugins().len(),
+        hardware_concurrency: p.hardware_concurrency,
+        webdriver: p.webdriver,
+        zero_noise_parity: p.stock_parity_no_noise,
+        failure_reason: if ok { "" } else { "observed UA mismatch or unsealed profile" },
+    }
+}
+
 test "linux profile validates and seals cleanly" {
     let p = linux_desktop_profile("America/Los_Angeles", 480)
     let sealed = seal_identity(move p)?
@@ -376,4 +529,34 @@ test "coherence gaps surface cores voices fonts platform webdriver" {
         CoherenceError { code, .. } => code == "SELF_ID_UA"
     }
     assert failed == true
+}
+
+test "identity catalogs and leak audit" {
+    assert linux_desktop_fonts().len() == 18
+    assert linux_desktop_voices().len() == 8
+    assert chrome_standard_plugins().len() == 5
+    let p = seal_identity(linux_desktop_profile("America/Los_Angeles", 480))?
+    let rep = audit_identity_leaks(p, p.user_agent)
+    assert rep.ok == true
+    assert rep.identity_ua_applied == true
+    assert rep.ua_leak_free == true
+    assert rep.font_count == 8
+    assert rep.voice_count == 4
+    assert rep.plugin_count == 5
+    let leaked = audit_identity_leaks(p, "Mozilla/5.0 HeadlessChrome/145.0.0.0")
+    assert leaked.ok == false
+    assert leaked.ua_leak_free == false
+    assert ua_contains_leak("curl/8.0") == true
+    assert ua_contains_leak(p.user_agent) == false
+}
+
+test "zero fonts or zero voices fails closed" {
+    let b1 = linux_desktop_profile("America/New_York", 300)
+    b1.font_count = 0
+    let f1 = try { validate_identity(b1)?; false } catch { CoherenceError { code, .. } => code == "ZERO_OR_LOW_FONTS" }
+    assert f1 == true
+    let b2 = linux_desktop_profile("America/New_York", 300)
+    b2.voice_count = 0
+    let f2 = try { validate_identity(b2)?; false } catch { CoherenceError { code, .. } => code == "ZERO_OR_LOW_VOICES" }
+    assert f2 == true
 }

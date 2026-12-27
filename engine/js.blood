@@ -1,0 +1,327 @@
+namespace engine
+
+// BloodX engine JS micro-VM (pure Blood, caps: []), cherry-picked from the
+// Gemini v0.4 build and adapted to the local IdentityProfile fields.
+// Executes a bounded subset natively against DomDocument: identity API
+// reads, document.title/location, getElementById().innerHTML hydration
+// (incl. 'chunk'.repeat(N)), attachShadow marker, localStorage, console.log,
+// simple arithmetic, string literals. Everything else returns "undefined".
+//
+// HONEST LIMITS: this is NOT a JS engine — no closures, prototypes, async,
+// modules, or bundled-framework execution. Full JS still escalates to the
+// optional CDP fallback. Identity answers come from the sealed profile's
+// measured counts (font_count/voice_count), never forged catalog sizes,
+// and there are no fake canvas/audio hashes (stock-parity zero-noise).
+// Not yet wired into controller routing.
+
+@derive(std.Json)
+pub struct JsBinding {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct JsRealm {
+    pub globals: Vec<JsBinding>,
+    pub local_storage: Vec<JsBinding>,
+    pub console_logs: Vec<str>,
+    pub scripts_executed: u64,
+    pub eval_count: u64,
+}
+
+pub fn js_realm_new() -> JsRealm {
+    JsRealm {
+        globals: [],
+        local_storage: [],
+        console_logs: [],
+        scripts_executed: 0,
+        eval_count: 0,
+    }
+}
+
+pub fn js_set_storage(mut realm: JsRealm, k: str, v: str) {
+    loop (i: u64 = 0) {
+        if i >= realm.local_storage.len() { break }
+        if realm.local_storage[i].name == k {
+            realm.local_storage[i].value = v.clone()
+            return
+        }
+        continue(i + 1)
+    }
+    realm.local_storage.push(JsBinding { name: k.clone(), value: v.clone() })
+}
+
+pub fn js_get_storage(realm: JsRealm, k: str) -> str {
+    loop (i: u64 = 0) {
+        if i >= realm.local_storage.len() { break }
+        if realm.local_storage[i].name == k {
+            return realm.local_storage[i].value.clone()
+        }
+        continue(i + 1)
+    }
+    ""
+}
+
+fn strip_quotes(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        return t[1..t.len() - 1].clone()
+    }
+    t
+}
+
+fn eval_simple_arith(expr: str) -> Option<i64> {
+    let s = expr.trim()
+    // Try direct integer
+    let direct = try { Option<i64>.Some(std.num.parse_i64(s)?) } catch { _ => Option<i64>.None }
+    if direct is .Some(v) { return .Some(v) }
+    // Binary +, -, *
+    let plus = try { s.find("+")? } catch { _ => s.len() }
+    if plus < s.len() {
+        let a = try { std.num.parse_i64(s[0..plus].trim())? } catch { _ => return .None }
+        let b = try { std.num.parse_i64(s[plus + 1..s.len()].trim())? } catch { _ => return .None }
+        return .Some(a + b)
+    }
+    let mul = try { s.find("*")? } catch { _ => s.len() }
+    if mul < s.len() {
+        let a = try { std.num.parse_i64(s[0..mul].trim())? } catch { _ => return .None }
+        let b = try { std.num.parse_i64(s[mul + 1..s.len()].trim())? } catch { _ => return .None }
+        return .Some(a * b)
+    }
+    let minus = try { s.find("-")? } catch { _ => s.len() }
+    if minus > 0 && minus < s.len() {
+        let a = try { std.num.parse_i64(s[0..minus].trim())? } catch { _ => return .None }
+        let b = try { std.num.parse_i64(s[minus + 1..s.len()].trim())? } catch { _ => return .None }
+        return .Some(a - b)
+    }
+    .None
+}
+
+// Evaluates a single JS expression or statement against BloodX's live DOM + Sealed IdentityProfile.
+pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, expr: str) -> str {
+    realm.eval_count += 1
+    let e = expr.trim()
+    if e.is_empty() { return "undefined" }
+
+    // 1. Sealed identity API reads (from the coherent profile only)
+    if e == "navigator.userAgent" { return profile.user_agent.clone() }
+    if e == "navigator.platform" { return profile.navigator_platform.clone() }
+    if e == "navigator.webdriver" { return if profile.webdriver { "true" } else { "false" } }
+    if e == "navigator.hardwareConcurrency" { return std.text.show(profile.hardware_concurrency) }
+    if e == "navigator.deviceMemory" { return std.text.show(profile.device_memory_gb) }
+    if e == "navigator.maxTouchPoints" { return std.text.show(profile.max_touch_points) }
+    if e == "navigator.language" { return profile.locale.clone() }
+    if e == "navigator.languages" || e == "JSON.stringify(navigator.languages)" { return std.json.encode([profile.locale.clone(), "en"]) }
+    if e == "navigator.plugins.length" { return std.text.show(chrome_standard_plugins().len()) }
+    if e == "navigator.mimeTypes.length" { return std.text.show(chrome_standard_plugins().len()) }
+    if e == "speechSynthesis.getVoices().length" || e == "window.speechSynthesis.getVoices().length" {
+        return std.text.show(profile.voice_count)
+    }
+    if e == "document.fonts.size" { return std.text.show(profile.font_count) }
+    if e == "JSON.stringify(Array.from(document.fonts))" { return std.json.encode(linux_desktop_fonts()) }
+    if e == "Intl.DateTimeFormat().resolvedOptions().timeZone" { return profile.timezone.clone() }
+    if e == "new Date().getTimezoneOffset()" { return std.text.show(profile.timezone_offset_min) }
+    if e == "screen.width" { return std.text.show(profile.screen.width) }
+    if e == "screen.height" { return std.text.show(profile.screen.height) }
+    if e == "window.innerWidth" { return std.text.show(profile.screen.inner_width) }
+    if e == "window.innerHeight" { return std.text.show(profile.screen.inner_height) }
+    if e == "window.devicePixelRatio" { return std.text.show(profile.screen.device_pixel_ratio_x100 / 100) }
+    if e == "webgl.vendor" { return profile.webgl.unmasked_vendor.clone() }
+    if e == "webgl.renderer" { return profile.webgl.unmasked_renderer.clone() }
+    if e == "bloodx.identity_audit()" {
+        let rep = audit_identity_leaks(profile, profile.user_agent)
+        return std.json.encode(rep)
+    }
+
+    // 2. Document & Location APIs
+    if e == "document.title" { return doc.title.clone() }
+    if e == "location.href" || e == "window.location.href" { return doc.url.clone() }
+    if e == "document.readyState" { return doc.ready_state.clone() }
+    if e == "document.body.innerText" || e == "(document.body && document.body.innerText) || ''" {
+        return document_text(doc)
+    }
+    if e == "document.documentElement.outerHTML" { return doc.raw_html.clone() }
+
+    // 3. Document title assignment: document.title = '...'
+    if e.starts_with("document.title") && e.contains("=") {
+        let eq = try { e.find("=")? } catch { _ => e.len() }
+        if eq + 1 < e.len() {
+            let rseg = e[eq + 1..e.len()].clone()
+            let rhs = strip_quotes(rseg.replace(";", ""))
+            doc.title = rhs.clone()
+            return rhs
+        }
+    }
+
+    // 4. DOM SPA hydration: document.getElementById('id').innerHTML = '...'
+    if e.contains("getElementById(") && e.contains(".innerHTML") && e.contains("=") {
+        let lp = try { e.find("getElementById(")? } catch { _ => e.len() }
+        let rp = try { e.find_from(")", lp + 15)? } catch { _ => e.len() }
+        let eq = try { e.find_from("=", rp)? } catch { _ => e.len() }
+        if lp < rp && rp < eq && eq + 1 < e.len() {
+            let target_id = strip_quotes(e[lp + 15..rp])
+            let rhs = e[eq + 1..e.len()].trim()
+            let clean_rhs = if rhs.ends_with(";") { rhs[0..rhs.len() - 1].trim() } else { rhs }
+            // Support `'chunk'.repeat(N)` hydration pattern!
+            let html_val = if clean_rhs.contains(".repeat(") {
+                let rpos = try { clean_rhs.find(".repeat(")? } catch { _ => clean_rhs.len() }
+                let rend = try { clean_rhs.find_from(")", rpos + 8)? } catch { _ => clean_rhs.len() }
+                let count = try { std.num.parse_u64(clean_rhs[rpos + 8..rend].trim())? } catch { _ => 1 }
+                let cap_c = if count > 200 { 200 } else { count }
+                let parts_before = clean_rhs[0..rpos]
+                let last_plus = try { parts_before.find("+")? } catch { _ => 0 }
+                let prefix = if last_plus > 0 { strip_quotes(parts_before[0..last_plus]) } else { "" }
+                let rep_s = if last_plus > 0 { strip_quotes(parts_before[last_plus + 1..parts_before.len()]) } else { strip_quotes(parts_before) }
+                let suffix = if rend + 1 < clean_rhs.len() {
+                    let tail = clean_rhs[rend + 1..clean_rhs.len()].trim()
+                    if tail.starts_with("+") { strip_quotes(tail[1..tail.len()]) } else { "" }
+                } else { "" }
+                let sb = std.bytes.Bytes.new()
+                sb.push_str(prefix)
+                loop (k: u64 = 0) {
+                    if k >= cap_c { break }
+                    sb.push_str(rep_s)
+                    continue(k + 1)
+                }
+                sb.push_str(suffix)
+                try { sb.to_str()? } catch { _ => "" }
+            } else {
+                strip_quotes(clean_rhs)
+            }
+
+            if query_selector_id(doc, "#$target_id") is .Some(nid) {
+                let frag = parse_html_dom(doc.url, html_val)
+                let base_offset = doc.nodes.len()
+                // Splice parsed fragment nodes under target element
+                loop (fi: u64 = 1) {
+                    if fi >= frag.nodes.len() { break }
+                    let fn_node = frag.nodes[fi]
+                    let new_id = base_offset + (fi - 1)
+                    let new_parent = if fn_node.parent == 0 { nid.to_i64() } else { (base_offset + (fn_node.parent.to_u64() - 1)).to_i64() }
+                    let mapped_children: Vec<u64> = []
+                    loop (ci: u64 = 0) {
+                        if ci >= fn_node.children.len() { break }
+                        mapped_children.push(base_offset + (fn_node.children[ci] - 1))
+                        continue(ci + 1)
+                    }
+                    let rnum: u64 = 0
+                    if fn_node.ref_num > 0 {
+                        rnum = doc.interactive_ids.len() + 1
+                        doc.interactive_ids.push(new_id)
+                    }
+                    doc.nodes.push(DomNode {
+                        id: new_id,
+                        parent: new_parent,
+                        tag: fn_node.tag.clone(),
+                        text: fn_node.text.clone(),
+                        attrs: fn_node.attrs.clone(),
+                        children: mapped_children,
+                        ref_num: rnum,
+                        checked: fn_node.checked,
+                        value: fn_node.value.clone(),
+                    })
+                    if fn_node.parent == 0 {
+                        doc.nodes[nid].children.push(new_id)
+                    }
+                    continue(fi + 1)
+                }
+                return html_val
+            }
+        }
+    }
+
+    // 5. Shadow DOM attachShadow({mode:'open'})
+    if e.contains("attachShadow(") {
+        let nid = doc.nodes.len()
+        doc.nodes.push(DomNode {
+            id: nid, parent: 0, tag: "#shadow", text: "shadow-root-open", attrs: [], children: [], ref_num: 0, checked: false, value: "",
+        })
+        if !doc.nodes.is_empty() {
+            doc.nodes[0].children.push(nid)
+        }
+        return "[object ShadowRoot]"
+    }
+
+    // 6. localStorage.setItem / getItem
+    if e.starts_with("localStorage.setItem(") {
+        let iseg = e[21..e.len()].clone()
+        let inner = iseg.replace(");", "").replace(")", "")
+        let comma = try { inner.find(",")? } catch { _ => inner.len() }
+        if comma < inner.len() {
+            let k = strip_quotes(inner[0..comma])
+            let v = strip_quotes(inner[comma + 1..inner.len()])
+            js_set_storage(mut realm, k, v)
+            return "ok"
+        }
+    }
+    if e.starts_with("localStorage.getItem(") {
+        let iseg = e[21..e.len()].clone()
+        let inner = iseg.replace(");", "").replace(")", "")
+        return js_get_storage(realm, strip_quotes(inner))
+    }
+    if e == "JSON.stringify(localStorage)" {
+        return std.json.encode(realm.local_storage)
+    }
+
+    // 7. console.log(...)
+    if e.starts_with("console.log(") {
+        let iseg = e[12..e.len()].clone()
+        let inner = iseg.replace(");", "").replace(")", "")
+        let msg = strip_quotes(inner)
+        realm.console_logs.push(msg)
+        return "undefined"
+    }
+
+    // 8. Arithmetic evaluation (e.g., 1 + 41 -> 42)
+    if eval_simple_arith(e) is .Some(num) {
+        return std.text.show(num)
+    }
+
+    // 9. Quoted string literal
+    if (e.starts_with("\"") && e.ends_with("\"")) || (e.starts_with("'") && e.ends_with("'")) {
+        return strip_quotes(e)
+    }
+
+    "undefined"
+}
+
+// Executes all inline <script> blocks extracted by BloodX's HTML5 parser.
+pub fn js_run_document_scripts(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile) {
+    let sc_list = doc.scripts.clone()
+    loop (i: u64 = 0) {
+        if i >= sc_list.len() { break }
+        let block = sc_list[i]
+        realm.scripts_executed += 1
+        // Split statements on ';' or '\n'
+        let pos: u64 = 0
+        let n = block.len()
+        loop () {
+            if pos >= n { break }
+            let semi = try { block.find_from(";", pos)? } catch { _ => n }
+            let nl = try { block.find_from("\n", pos)? } catch { _ => n }
+            let end_p = if semi < nl { semi } else { nl }
+            let stmt = block[pos..end_p].trim()
+            if !stmt.is_empty() {
+                let _ = js_eval(mut realm, mut doc, profile, stmt)
+            }
+            pos = if end_p < n { end_p + 1 } else { n }
+        }
+        continue(i + 1)
+    }
+}
+
+test "bloodx js micro-vm hydrates spa and serves sealed zero-leak identity" {
+    let p = seal_identity(linux_desktop_profile("America/Los_Angeles", 480))?
+    let spa = "<html><head><title>Shell</title></head><body><div id='root'></div><script>document.getElementById('root').innerHTML = '<h1>Hydrated</h1><p>' + 'BloodX V8-free! '.repeat(10) + '</p>'; document.title = 'SPA Ready';</script></body></html>"
+    let doc = parse_html_dom("https://spa.test", spa)
+    let realm = js_realm_new()
+    js_run_document_scripts(mut realm, mut doc, p)
+    assert doc.title == "SPA Ready"
+    assert document_text(doc).contains("Hydrated")
+    assert document_text(doc).contains("BloodX V8-free!")
+    assert js_eval(mut realm, mut doc, p, "1 + 41") == "42"
+    assert js_eval(mut realm, mut doc, p, "navigator.webdriver") == "false"
+    assert js_eval(mut realm, mut doc, p, "navigator.hardwareConcurrency") == "8"
+    assert js_eval(mut realm, mut doc, p, "document.fonts.size") == "8"
+    assert js_eval(mut realm, mut doc, p, "speechSynthesis.getVoices().length") == "4"
+    assert !ua_contains_leak(js_eval(mut realm, mut doc, p, "navigator.userAgent"))
+}

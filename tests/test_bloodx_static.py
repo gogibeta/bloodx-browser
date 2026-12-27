@@ -97,6 +97,38 @@ check("fallback script", (ROOT / "scripts/launch-cdp-fallback.sh").is_file()
       and not (ROOT / "scripts/launch-engines.sh").exists())
 check("harness bin bloodx", '"bin" / "bloodx"' in read("tests/run_1000_tests.py"))
 
+# Gemini v0.4 cherry-picks folded onto local structure (dom/js/context,
+# identity catalogs+audit, package.lock); runtime/ NOT imported.
+for mod in ["engine/dom.blood", "engine/js.blood", "engine/context.blood"]:
+    check(f"{mod} exists", (ROOT / mod).is_file())
+    src = read(mod)
+    check(f"{mod} pure (no Net cap)", "std.sys.Net" not in src and "needs {" not in src)
+for sym in ["parse_html_dom", "query_selector_id", "dom_compact_snapshot",
+            "extract_google_serp", "extract_table_rows_fast", "document_text"]:
+    check(f"dom {sym}", f"pub fn {sym}(" in read("engine/dom.blood"))
+check("dom no duplicate wildcard_match", "fn wildcard_match(" not in read("engine/dom.blood")
+      and "pub fn wildcard_match(" in read("engine/router.blood"))
+check("snapshot keeps compact_snapshot", "pub fn compact_snapshot(" in read("engine/snapshot.blood"))
+for sym in ["js_eval", "js_run_document_scripts", "js_realm_new"]:
+    check(f"js {sym}", f"pub fn {sym}(" in read("engine/js.blood"))
+check("js no fake canvas/audio hashes", "canvas_hash" not in all_blood and "audio_hash" not in all_blood)
+for sym in ["engine_new", "create_isolated_context", "dispose_context",
+            "context_load_html", "context_set_cookie", "compact_background_contexts"]:
+    check(f"context {sym}", f"pub fn {sym}(" in read("engine/context.blood"))
+check("context uses router ActiveTier, no EngineTier",
+      "ActiveTier.Native" in read("engine/context.blood") and "EngineTier" not in all_blood)
+check("no runtime/ import", not (ROOT / "runtime").exists())
+for sym in ["linux_desktop_fonts", "linux_desktop_voices", "chrome_standard_plugins",
+            "ua_contains_leak", "audit_identity_leaks", "identity_json"]:
+    check(f"identity {sym}", f"pub fn {sym}(" in read("engine/identity.blood"))
+check("identity host-core coherence kept",
+      "pub fn coherent_cores(" in read("engine/identity.blood")
+      and "pub fn coherence_gaps(" in read("engine/identity.blood"))
+lock = read("package.lock") if (ROOT / "package.lock").is_file() else ""
+check("package.lock html+jsonrpc pinned v0.0.25",
+      'name: "html"' in lock and 'name: "jsonrpc"' in lock
+      and lock.count('ref: "refs/tags/v0.0.25"') == 2)
+
 # Brace balance per .blood file: scanner aware of // comments, string
 # escapes, and ${...} interpolation nesting inside strings.
 def brace_delta(src):
@@ -160,7 +192,7 @@ for p in blood_files:
 
 # Blood unit test count (static; execution needs toolchain)
 n_tests = all_blood.count('\ntest "')
-check("blood unit tests >= 28", n_tests >= 28, f"found {n_tests}")
+check("blood unit tests >= 37", n_tests >= 37, f"found {n_tests}")
 print(f"blood unit test blocks: {n_tests}")
 
 # Health-surface JS syntax via node when available
