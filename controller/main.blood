@@ -1,0 +1,299 @@
+namespace controller
+
+// MoliPanda controller, rewritten in Blood (experimental).
+// Tiers: 1 = engine package (fetch+DOM, no JS), 2 = optional blood-browser
+// sidecar for script-heavy pages (env MOLIPANDA_BLOOD_SIDECAR), honest labels.
+// Pool cap: max 5 tabs, oldest evicted + page dropped (RAM teardown fix).
+
+pub fn json_escape(s: str) -> str {
+    let r = s.replace("\\", "\\\\")
+    r = r.replace("\"", "\\\"")
+    r = r.replace("\n", "\\n")
+    r = r.replace("\r", "\\r")
+    r = r.replace("\t", "\\t")
+    r
+}
+
+pub fn json_field(line: str, key: str) -> str {
+    let pat = "\""
+    pat.push(key)
+    pat.push("\"")
+    let f = try { line.find(pat)? } catch { std.NotFound { .. } => line.len() }
+    if f >= line.len() {
+        return ""
+    }
+    let colon = try { line.find_from(":", f + pat.len())? } catch { std.NotFound { .. } => line.len() }
+    if colon >= line.len() {
+        return ""
+    }
+    let i = colon + 1
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i = i + 1
+    }
+    if i >= line.len() || line.byte(i) != 34 {
+        return ""
+    }
+    i = i + 1
+    let out = ""
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 92 && i + 1 < line.len() {
+            let n = line.byte(i + 1)
+            if n == 110 {
+                out.push("\n")
+            } else if n == 116 {
+                out.push("\t")
+            } else {
+                out.push(line[i + 1..i + 2])
+            }
+            i = i + 2
+        } else if b == 34 {
+            return out
+        } else {
+            if b < 128 {
+                out.push(line[i..i + 1])
+            } else {
+                let end = line.floor_char_boundary(i + 1)
+                let start = line.floor_char_boundary(i)
+                if end > start {
+                    out.push(line[start..end])
+                }
+            }
+            i = i + 1
+        }
+    }
+    out
+}
+
+pub fn json_id(line: str) -> str {
+    let f = try { line.find("\"id\"")? } catch { std.NotFound { .. } => line.len() }
+    if f >= line.len() {
+        return "null"
+    }
+    let colon = try { line.find_from(":", f)? } catch { std.NotFound { .. } => line.len() }
+    let i = colon + 1
+    while i < line.len() && line.byte(i) == 32 {
+        i = i + 1
+    }
+    if i < line.len() && line.byte(i) == 34 {
+        let v = json_field(line, "id")
+        let r = "\""
+        r.push(json_escape(v))
+        r.push("\"")
+        return r
+    }
+    let out = ""
+    while i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57 {
+        out.push(line[i..i + 1])
+        i = i + 1
+    }
+    if out.len() == 0 {
+        return "null"
+    }
+    out
+}
+
+pub fn sidecar_text(url: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let path = std.sys.Env.var("MOLIPANDA_BLOOD_SIDECAR") ?? ""
+    if path.len() == 0 {
+        return ""
+    }
+    let cmd = std.sys.command(path)
+    cmd.args = ["text", url]
+    cmd.timeout_ns = 30000000000
+    let out = try { std.sys.Process.run(cmd)? } catch { std.sys.IoError { .. } => return "", std.sys.Nonzero { .. } => return "" }
+    engine.collapse_ws(out.stdout)
+}
+
+pub fn load_page(url: str, cookie: str) -> engine.Page needs { http.Call, std.sys.Env, std.sys.Process } fails { http.ClientError } {
+    let f = engine.fetch_page(url, cookie)?
+    let page = engine.parse_page(f.url, f.status, f.body)
+    if page.text.len() < 300 && page.script_count > 0 {
+        let st = sidecar_text(f.url)
+        if st.len() > page.text.len() {
+            page.text = st
+            page.markdown = st
+        }
+    }
+    page
+}
+
+pub fn page_json(page: engine.Page, tier: str) -> str {
+    let out = "{\"url\":\""
+    out.push(json_escape(page.url))
+    out.push("\",\"status\":")
+    std.text.push_u64(mut out, page.status)
+    out.push(",\"title\":\"")
+    out.push(json_escape(page.title))
+    out.push("\",\"text_len\":")
+    std.text.push_u64(mut out, page.text.len())
+    out.push(",\"links\":")
+    std.text.push_u64(mut out, page.links.len())
+    out.push(",\"scripts\":")
+    std.text.push_u64(mut out, page.script_count)
+    out.push(",\"tier\":\"")
+    out.push(tier)
+    out.push("\",\"text\":\"")
+    let cap = if page.text.len() > 4000 { 4000 } else { page.text.len() }
+    out.push(json_escape(page.text[0..page.text.floor_char_boundary(cap)]))
+    out.push("\"}")
+    out
+}
+
+pub fn tools_list() -> str {
+    "{\"tools\":[{\"name\":\"goto\",\"description\":\"Navigate tab to URL\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}},{\"name\":\"text\",\"description\":\"Current page text\"},{\"name\":\"markdown\",\"description\":\"Current page markdown\"},{\"name\":\"links\",\"description\":\"Current page links\"},{\"name\":\"title\",\"description\":\"Current page title\"},{\"name\":\"headings\",\"description\":\"Current page headings\"},{\"name\":\"forms\",\"description\":\"Current page form inputs\"},{\"name\":\"click_link\",\"description\":\"Follow link by index\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"index\":{\"type\":\"string\"}}}},{\"name\":\"find\",\"description\":\"Search text in page\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}},{\"name\":\"tabs\",\"description\":\"List tabs\"},{\"name\":\"new_tab\",\"description\":\"Open new tab\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}}}},{\"name\":\"close_tab\",\"description\":\"Close current tab (teardown)\"},{\"name\":\"health\",\"description\":\"Controller health\"}]}"
+}
+
+pub fn mcp_loop() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call } fails { std.sys.IoError } {
+    let tabs: Vec<engine.Page> = []
+    let cookie = ""
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 {
+            return
+        }
+        let chunk = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
+        buf.clear()
+        for line in chunk.lines() {
+            if line.trim().len() == 0 {
+                continue
+            }
+            let method = json_field(line, "method")
+            let id = json_id(line)
+            let result = ""
+            if method == "initialize" {
+                result = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"molipanda-blood\",\"version\":\"0.1.0\"}}"
+            } else if method == "tools/list" {
+                result = tools_list()
+            } else if method == "tools/call" {
+                let name = json_field(line, "name")
+                if name == "health" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"ok tabs="
+                    std.text.push_u64(mut result, tabs.len())
+                    result.push(" pool_cap=5\"}]}")
+                } else if name == "goto" || name == "new_tab" {
+                    let url = json_field(line, "url")
+                    let page = try { load_page(url, cookie)? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0, title: "fetch_error" } }
+                    if tabs.len() >= 5 {
+                        tabs = tabs.slice(1, tabs.len())
+                    }
+                    tabs.push(page)
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":"
+                    result.push(page_json(tabs[tabs.len() - 1], "engine"))
+                    result.push("}]}")
+                } else if tabs.len() == 0 {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"no_tab\"}],\"isError\":true}"
+                } else if name == "text" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(tabs[tabs.len() - 1].text))
+                    result.push("\"}]}")
+                } else if name == "markdown" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(tabs[tabs.len() - 1].markdown))
+                    result.push("\"}]}")
+                } else if name == "title" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(tabs[tabs.len() - 1].title))
+                    result.push("\"}]}")
+                } else if name == "links" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(std.text.join(tabs[tabs.len() - 1].links, "\n")))
+                    result.push("\"}]}")
+                } else if name == "headings" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(std.text.join(tabs[tabs.len() - 1].headings, "\n")))
+                    result.push("\"}]}")
+                } else if name == "forms" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\""
+                    result.push(json_escape(std.text.join(tabs[tabs.len() - 1].forms, "\n")))
+                    result.push("\"}]}")
+                } else if name == "tabs" {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"tabs="
+                    std.text.push_u64(mut result, tabs.len())
+                    result.push("\"}]}")
+                } else if name == "close_tab" {
+                    tabs = tabs.slice(0, tabs.len() - 1)
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"closed tabs="
+                    std.text.push_u64(mut result, tabs.len())
+                    result.push("\"}]}")
+                } else if name == "find" {
+                    let q = json_field(line, "query")
+                    let hit = tabs[tabs.len() - 1].text.contains(q)
+                    result = if hit { "{\"content\":[{\"type\":\"text\",\"text\":\"found\"}]}" } else { "{\"content\":[{\"type\":\"text\",\"text\":\"not_found\"}]}" }
+                } else if name == "click_link" {
+                    let idx_s = json_field(line, "index")
+                    let idx = try { std.num.parse_u64(idx_s)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+                    if idx < tabs[tabs.len() - 1].links.len() {
+                        let url = tabs[tabs.len() - 1].links[idx].clone()
+                        let page = try { load_page(url, cookie)? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0 } }
+                        tabs[tabs.len() - 1] = page
+                        result = "{\"content\":[{\"type\":\"text\",\"text\":"
+                        result.push(page_json(tabs[tabs.len() - 1], "engine"))
+                        result.push("}]}")
+                    } else {
+                        result = "{\"content\":[{\"type\":\"text\",\"text\":\"bad_index\"}],\"isError\":true}"
+                    }
+                } else {
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"unknown_tool\"}],\"isError\":true}"
+                }
+            } else {
+                result = "{}"
+            }
+            let resp = "{\"jsonrpc\":\"2.0\",\"id\":"
+            resp.push(id)
+            resp.push(",\"result\":")
+            resp.push(result)
+            resp.push("}\n")
+            std.sys.Stdio.write_out(resp)?
+        }
+    }
+}
+
+pub fn suite() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call } fails { std.sys.IoError } {
+    let sites = [
+        "https://www.google.com/", "https://www.google.com/search?q=python+async+tutorial",
+        "https://www.google.com/search?q=best+noise+cancelling+headphones+2026",
+        "https://www.google.com/search?q=mars+rover+news", "https://www.youtube.com/",
+        "https://en.wikipedia.org/wiki/Browser", "https://github.com/", "https://news.ycombinator.com/",
+        "https://www.bbc.com/news", "https://www.reddit.com/", "https://www.amazon.com/",
+        "https://www.instagram.com/", "https://www.facebook.com/", "https://www.linkedin.com/",
+        "https://chatgpt.com/", "https://open.spotify.com/", "https://www.bing.com/search?q=test",
+        "https://www.ebay.com/", "https://www.target.com/", "https://www.bestbuy.com/",
+        "https://www.producthunt.com/", "https://substack.com/", "https://www.figma.com/",
+        "https://vercel.com/", "https://example.com/", "https://www.npmjs.com/", "https://pypi.org/",
+        "https://hub.docker.com/", "https://stackoverflow.com/", "https://www.twitch.tv/",
+        "https://x.com/", "https://www.netflix.com/", "https://www.nytimes.com/",
+        "https://www.cnn.com/", "https://developer.mozilla.org/", "https://www.rust-lang.org/",
+        "https://go.dev/", "https://www.python.org/", "https://arxiv.org/", "https://www.wikipedia.org/",
+    ]
+    for url in sites {
+        let page = try { load_page(url, "")? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0, title: "fetch_error" } }
+        std.sys.Stdio.write_out(page_json(page, "engine"))?
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, http.ClientError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, http.Call.FromClient } {
+        let args = std.os.args()
+        let mode = if args.len() > 1 { args[1] } else { "health" }
+        if mode == "mcp" {
+            mcp_loop()?
+        } else if mode == "suite" {
+            suite()?
+        } else if mode == "goto" {
+            let url = if args.len() > 2 { args[2] } else { "https://example.com/" }
+            let page = load_page(url, "")?
+            std.sys.Stdio.write_out(page_json(page, "engine"))?
+            std.sys.Stdio.write_out("\n")?
+        } else {
+            std.sys.Stdio.write_out("molipanda-blood controller 0.1.0 modes: goto URL | mcp | suite\n")?
+        }
+    }
+}
+
+test "json field" {
+    assert json_field("{\"method\":\"tools/call\",\"params\":{\"name\":\"goto\",\"arguments\":{\"url\":\"https://example.com/\"}}}", "url") == "https://example.com/"
+    assert json_id("{\"id\":7,\"method\":\"x\"}") == "7"
+}
