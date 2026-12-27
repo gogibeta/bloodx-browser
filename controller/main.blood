@@ -99,7 +99,7 @@ pub fn sidecar_text(url: str) -> str needs { std.sys.Env, std.sys.Process } {
         return ""
     }
     let cmd = std.sys.command(path)
-    cmd.args = ["text", url]
+    cmd.args = ["text", url.clone()]
     cmd.timeout_ns = 30000000000
     let out = try { std.sys.Process.run(cmd)? } catch { std.sys.IoError { .. } => return "", std.sys.Nonzero { .. } => return "" }
     engine.collapse_ws(out.stdout)
@@ -135,7 +135,7 @@ pub fn page_json(page: engine.Page, tier: str) -> str {
     out.push(tier)
     out.push("\",\"text\":\"")
     let cap = if page.text.len() > 4000 { 4000 } else { page.text.len() }
-    out.push(json_escape(page.text[0..page.text.floor_char_boundary(cap)]))
+    out.push(json_escape(page.text[0..page.text.floor_char_boundary(cap)].clone()))
     out.push("\"}")
     out
 }
@@ -174,7 +174,7 @@ pub fn mcp_loop() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call
                     result.push(" pool_cap=5\"}]}")
                 } else if name == "goto" || name == "new_tab" {
                     let url = json_field(line, "url")
-                    let page = try { load_page(url, cookie)? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0, title: "fetch_error" } }
+                    let page = try { load_page(url, cookie)? } catch { _ => engine.Page { url: url, status: 0, title: "fetch_error" } }
                     if tabs.len() >= 5 {
                         tabs = tabs.slice(1, tabs.len())
                     }
@@ -226,7 +226,7 @@ pub fn mcp_loop() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call
                     let idx = try { std.num.parse_u64(idx_s)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
                     if idx < tabs[tabs.len() - 1].links.len() {
                         let url = tabs[tabs.len() - 1].links[idx].clone()
-                        let page = try { load_page(url, cookie)? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0 } }
+                        let page = try { load_page(url, cookie)? } catch { _ => engine.Page { url: url, status: 0 } }
                         tabs[tabs.len() - 1] = page
                         result = "{\"content\":[{\"type\":\"text\",\"text\":"
                         result.push(page_json(tabs[tabs.len() - 1], "engine"))
@@ -268,7 +268,7 @@ pub fn suite() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call } 
         "https://go.dev/", "https://www.python.org/", "https://arxiv.org/", "https://www.wikipedia.org/",
     ]
     for url in sites {
-        let page = try { load_page(url, "")? } catch { http.ClientError { .. } => engine.Page { url: url, status: 0, title: "fetch_error" } }
+        let page = try { load_page(url, "")? } catch { _ => engine.Page { url: url, status: 0, title: "fetch_error" } }
         std.sys.Stdio.write_out(page_json(page, "engine"))?
         std.sys.Stdio.write_out("\n")?
     }

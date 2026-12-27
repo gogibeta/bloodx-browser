@@ -184,7 +184,7 @@ pub fn resolve_url(base: str, href: str) -> str {
         return ""
     }
     let last_slash = slash
-    let r = base[0..last_slash + 1]
+    let r = base[0..last_slash + 1].clone()
     r.push(href)
     r
 }

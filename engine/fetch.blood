@@ -27,11 +27,11 @@ pub fn normalize_url(url: str) -> str {
 pub fn fetch_once(url: str, cookie: str) -> Fetched needs { http.Call } fails { http.ClientError } {
     let req = http.ClientRequest.get(normalize_url(url))
     req = req.with_max_response_bytes(8388608)
-    req = try { req.with_header("User-Agent", user_agent())? } catch { http.InvalidHeader { .. } => req }
-    req = try { req.with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { http.InvalidHeader { .. } => req }
-    req = try { req.with_header("Accept-Language", "en-US,en;q=0.9")? } catch { http.InvalidHeader { .. } => req }
+    req = try { req.with_header("User-Agent", user_agent())? } catch { _ => req }
+    req = try { req.with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { _ => req }
+    req = try { req.with_header("Accept-Language", "en-US,en;q=0.9")? } catch { _ => req }
     if cookie.len() > 0 {
-        req = try { req.with_header("Cookie", cookie)? } catch { http.InvalidHeader { .. } => req }
+        req = try { req.with_header("Cookie", cookie)? } catch { _ => req }
     }
     let resp = http.Call.execute(req)?
     let status = resp.status.to_u64()
@@ -39,7 +39,7 @@ pub fn fetch_once(url: str, cookie: str) -> Fetched needs { http.Call } fails { 
     let set_cookie = http.ClientResponse.header(resp, "set-cookie") ?? ""
     let ctype = http.ClientResponse.header(resp, "content-type") ?? ""
     let location = http.ClientResponse.header(resp, "location") ?? ""
-    let body = try { http.ClientResponse.text(resp)? } catch { http.ClientError { .. } => "" }
+    let body = try { http.ClientResponse.text(resp)? } catch { _ => "" }
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && location.len() > 0 {
         let next = resolve_url(url, location)
         if next.len() > 0 {
@@ -61,5 +61,5 @@ pub fn fetch_page(url: str, cookie: str) -> Fetched needs { http.Call } fails { 
             return f
         }
     }
-    fetch_once(cur, cookie)
+    fetch_once(cur, cookie)?
 }
