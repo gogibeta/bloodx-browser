@@ -656,7 +656,12 @@ pub fn dispatch_live_tool(
     if name == "health" || name == "setup_verify" {
         let mem = read_self_mem()
         let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
-        return "{\"ok\":true,\"version\":\"0.3.0\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+        // Surface identity apply result (was silently swallowed: Tier1 UA leak)
+        let live_ua = try { cdp.cdp_evaluate_str(mut client, "navigator.userAgent")? } catch { _ => "" }
+        let live_tz = try { cdp.cdp_evaluate_str(mut client, "Intl.DateTimeFormat().resolvedOptions().timeZone")? } catch { _ => "" }
+        let ua_applied = live_ua == s.profile.user_agent
+        let tz_applied = live_tz == s.profile.timezone
+        return "{\"ok\":true,\"version\":\"0.3.1\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
     }
     err_json("UNKNOWN_TOOL", "unknown tool: $name")
 }
