@@ -277,13 +277,13 @@ pub fn suite() needs { std.sys.Stdio, std.sys.Env, std.sys.Process, http.Call } 
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, http.ClientError } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, http.Call.FromClient } {
         let args = std.os.args()
-        let mode = if args.len() > 1 { args[1] } else { "health" }
+        let mode = if args.len() > 0 { args[0] } else { "health" }
         if mode == "mcp" {
             mcp_loop()?
         } else if mode == "suite" {
             suite()?
         } else if mode == "goto" {
-            let url = if args.len() > 2 { args[2] } else { "https://example.com/" }
+            let url = if args.len() > 1 { args[1] } else { "https://example.com/" }
             let page = load_page(url, "")?
             std.sys.Stdio.write_out(page_json(page, "engine"))?
             std.sys.Stdio.write_out("\n")?

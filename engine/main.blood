@@ -4,8 +4,8 @@ namespace engine
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, http.ClientError } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, http.Call.FromClient } {
         let args = std.os.args()
-        let mode = if args.len() > 1 { args[1] } else { "text" }
-        let url = if args.len() > 2 { args[2] } else if args.len() > 1 { args[1] } else { "https://example.com/" }
+        let mode = if args.len() > 0 { args[0] } else { "text" }
+        let url = if args.len() > 1 { args[1] } else { "https://example.com/" }
         let f = fetch_page(url, "")?
         let page = parse_page(f.url, f.status, f.body)
         if mode == "markdown" {
