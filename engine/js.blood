@@ -12,7 +12,7 @@ namespace engine
 // optional CDP fallback. Identity answers come from the sealed profile's
 // measured counts (font_count/voice_count), never forged catalog sizes,
 // and there are no fake canvas/audio hashes (stock-parity zero-noise).
-// Not yet wired into controller routing.
+// Wired via context_load_html hydration + native evaluate (NativeOnly).
 
 @derive(std.Json)
 pub struct JsBinding {
@@ -110,7 +110,7 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
     if e == "navigator.deviceMemory" { return std.text.show(profile.device_memory_gb) }
     if e == "navigator.maxTouchPoints" { return std.text.show(profile.max_touch_points) }
     if e == "navigator.language" { return profile.locale.clone() }
-    if e == "navigator.languages" || e == "JSON.stringify(navigator.languages)" { return std.json.encode([profile.locale.clone(), "en"]) }
+    if e == "navigator.languages" || e == "JSON.stringify(navigator.languages)" { let langs: Vec<str> = [profile.locale.clone(), "en"]; return std.json.encode(langs) }
     if e == "navigator.plugins.length" { return std.text.show(chrome_standard_plugins().len()) }
     if e == "navigator.mimeTypes.length" { return std.text.show(chrome_standard_plugins().len()) }
     if e == "speechSynthesis.getVoices().length" || e == "window.speechSynthesis.getVoices().length" {

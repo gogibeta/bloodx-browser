@@ -6,8 +6,8 @@ namespace engine
 // entity decoding. Cherry-picked from the Gemini v0.4 build and adapted to
 // local naming: dom_compact_snapshot (snapshot.blood keeps compact_snapshot
 // for YAML compaction) and no duplicate wildcard_match (router.blood owns
-// it). Not yet wired into controller routing; snapshot.blood extractors
-// remain the controller's page model until a measured swap.
+// it). Wired via context_load_html on native navigate; snapshot.blood
+// extractors remain the controller's page model.
 
 pub struct DomAttr {
     pub name: str,

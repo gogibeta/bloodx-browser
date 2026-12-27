@@ -82,8 +82,14 @@ pub fn classify_page(
         }
     }
 
+    // Only treat vendor script markers as a blocking wall when HTTP != 200
+    // or page text is thin (<1000 chars); rich pages carry latent
+    // footer/login/challenge-platform scripts (HF AwsWaf, SO CF) that must
+    // not false-positive. Strong title/body wall text stays unguarded.
+    let is_thin_or_blocked = status != 200 || text.trim().len() < 1000
+
     // Cloudflare Managed Interstitial (auto-pass waitable in a real engine)
-    if t.contains("just a moment") || body.contains("checking your browser") || body.contains("verifying you are human") || html_l.contains("cf-browser-verification") || html_l.contains("/cdn-cgi/challenge-platform") {
+    if t.contains("just a moment") || body.contains("checking your browser") || body.contains("verifying you are human") || (is_thin_or_blocked && (html_l.contains("cf-browser-verification") || html_l.contains("/cdn-cgi/challenge-platform"))) {
         if html_l.contains("challenges.cloudflare.com/turnstile") || html_l.contains("cf-turnstile") {
             return ChallengeReport {
                 kind: ChallengeKind.CloudflareTurnstile,
@@ -101,7 +107,7 @@ pub fn classify_page(
     }
 
     // Cloudflare Turnstile standalone
-    if html_l.contains("challenges.cloudflare.com/turnstile") || html_l.contains("cf-turnstile") {
+    if is_thin_or_blocked && (html_l.contains("challenges.cloudflare.com/turnstile") || html_l.contains("cf-turnstile")) {
         return ChallengeReport {
             kind: ChallengeKind.CloudflareTurnstile,
             action: ChallengeAction.WaitInterstitial,
@@ -113,7 +119,6 @@ pub fn classify_page(
     // Unsupported human-required captchas -> fast-fail immediately (0.001s instead of 30s)
     // Only treat as blocking wall when HTTP != 200 or page text is thin (<1000 chars);
     // full pages with a latent footer/login recaptcha script must not false-positive.
-    let is_thin_or_blocked = status != 200 || text.trim().len() < 1000
     if is_thin_or_blocked && (html_l.contains("hcaptcha.com") || html_l.contains("h-captcha")) {
         return ChallengeReport {
             kind: ChallengeKind.HCaptcha,
@@ -130,7 +135,7 @@ pub fn classify_page(
             reason: "reCAPTCHA wall detected; fast-fail (no solver defeat)",
         }
     }
-    if html_l.contains("geo.captcha-delivery.com") || body.contains("datadome") {
+    if is_thin_or_blocked && (html_l.contains("geo.captcha-delivery.com") || body.contains("datadome")) {
         return ChallengeReport {
             kind: ChallengeKind.DataDome,
             action: ChallengeAction.FastFailReport,
@@ -138,7 +143,7 @@ pub fn classify_page(
             reason: "DataDome challenge detected; fast-fail",
         }
     }
-    if html_l.contains("px-captcha") || body.contains("perimeterx") || body.contains("press & hold") {
+    if is_thin_or_blocked && (html_l.contains("px-captcha") || body.contains("perimeterx") || body.contains("press & hold")) {
         return ChallengeReport {
             kind: ChallengeKind.PerimeterX,
             action: ChallengeAction.FastFailReport,
@@ -154,7 +159,7 @@ pub fn classify_page(
             reason: "Akamai/WAF access denied; escalate to cdp fallback",
         }
     }
-    if html_l.contains("awswaf") || body.contains("confirm you are human") {
+    if (is_thin_or_blocked && html_l.contains("awswaf")) || body.contains("confirm you are human") {
         return ChallengeReport {
             kind: ChallengeKind.AwsWaf,
             action: ChallengeAction.FastFailReport,
@@ -272,4 +277,16 @@ test "passive recaptcha script on full 200 page does not false-positive" {
     let rep = classify_page("https://www.bestbuy.com", 200, "Best Buy", body, "<script src=\"https://www.google.com/recaptcha/api.js\"></script>")
     assert rep.kind == ChallengeKind.None
     assert rep.fast_fail == false
+}
+
+test "rich page with latent waf/cf scripts does not false-positive" {
+    let long_text = std.bytes.Bytes.with_capacity(1600)
+    loop (i: u64 = 0) {
+        if i >= 80 { break }
+        long_text.push_str("real model card content here ")
+        continue(i + 1)
+    }
+    let body = try { long_text.to_str()? } catch { _ => "" }
+    let rep = classify_page("https://huggingface.co/", 200, "Hugging Face", body, "<script src=\"https://x.awswaf.com/challenge.js\"></script><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script>")
+    assert rep.kind == ChallengeKind.None
 }

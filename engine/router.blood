@@ -186,7 +186,7 @@ pub fn commit_tier_switch(mut state: RouterState, tier: ActiveTier, reason: str)
             shutdown_fallback: false,
             recycle_isolated_context: true,
             migrate_cookies: shut_t1,
-            reason: reason,
+            reason: reason.clone(),
         }
     }
     let shut_t3 = state.fallback_resident
@@ -203,7 +203,7 @@ pub fn commit_tier_switch(mut state: RouterState, tier: ActiveTier, reason: str)
         shutdown_fallback: shut_t3,
         recycle_isolated_context: tier_changed,
         migrate_cookies: shut_t3,
-        reason: if shut_t3 && reason == "native bloodx engine (primary)" { "auto-demote to native bloodx engine + dispose cdp fallback" } else { reason },
+        reason: if shut_t3 && reason == "native bloodx engine (primary)" { "auto-demote to native bloodx engine + dispose cdp fallback" } else { reason.clone() },
     }
 }
 

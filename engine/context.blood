@@ -8,8 +8,8 @@ namespace engine
 //   - Context backpressure: <= 16 active contexts (recycles oldest background)
 //   - Background compaction: clears cached raw_html/scripts on inactive tabs
 //   - Stored raw_html capped at 128 KB; script buffers released after run
-// Not yet wired into the controller session; router.blood + controller
-// remain the routing authority until a measured swap.
+// Wired into the controller session (BrowserSession.native_ctx);
+// router.blood + controller remain the routing authority.
 
 @derive(std.Json)
 pub struct CookieEntry {
@@ -224,6 +224,30 @@ pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_
         eng.contexts[idx].network_log = trimmed_n
     }
     rep
+}
+
+// Controller wiring helpers: active-context text/title/evaluate/snapshot.
+pub fn context_document_text(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    document_text(eng.contexts[eng.active_idx].doc.clone())
+}
+
+pub fn context_document_title(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    eng.contexts[eng.active_idx].doc.title.clone()
+}
+
+pub fn context_evaluate(mut eng: BrowserEngine, expr: str) -> str {
+    if eng.contexts.is_empty() {
+        let _ = create_isolated_context(mut eng, "about:blank")
+    }
+    let idx = eng.active_idx
+    let doc = eng.contexts[idx].doc.clone()
+    let realm = eng.contexts[idx].realm.clone()
+    let val = js_eval(mut realm, mut doc, eng.profile, expr)
+    eng.contexts[idx].doc = doc
+    eng.contexts[idx].realm = realm
+    val
 }
 
 pub fn context_set_cookie(mut eng: BrowserEngine, name: str, value: str, domain: str) {

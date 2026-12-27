@@ -213,23 +213,23 @@ fn script_block_after(html: str, lower: str, marker: str) -> str {
     html[gt + 1..end].trim()
 }
 
-fn quoted_attr_near(html: str, lower: str, marker: str, attr: str) -> str {
+fn quoted_attr_near(src: str, lower: str, marker: str, attr: str) -> str {
     let idx = try { lower.find(marker)? } catch { _ => return "" }
     let window_end = if idx + 400 > lower.len() { lower.len() } else { idx + 400 }
     let window_lower = lower[idx..window_end].clone()
     let key = "$attr="
     let k = try { window_lower.find(key)? } catch { _ => return "" }
     let start = idx + k + key.len()
-    if start >= html.len() { return "" }
-    let q = html.byte(start)
+    if start >= src.len() { return "" }
+    let q = src.byte(start)
     if q != 34 && q != 39 { return "" }
     let qstr = if q == 34 { "\"" } else { "'" }
-    let end = try { html.find_from(qstr, start + 1)? } catch { _ => return "" }
-    html.decode_entities(html[start + 1..end].clone())
+    let end = try { src.find_from(qstr, start + 1)? } catch { _ => return "" }
+    html.decode_entities(src[start + 1..end].clone())
 }
 
 fn cap_str(s: str, max_len: u64) -> str {
-    if s.len() <= max_len { return s }
+    if s.len() <= max_len { return s.clone() }
     s[0..max_len].clone()
 }
 
@@ -302,7 +302,6 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     let lower = ascii_lower(html)
     let js = extract_js_lite(html, lower)
     let page = parse_html_page(url, status, html)
-    let challenge = classify_page(url, status, page.title, page.text, html)
     if page.text.len() < 1000 && !js.embedded_state.is_empty() {
         page.text = collapse_ws_utf8("${page.text} ${js.embedded_state}")
         page.markdown = "${page.markdown}\n\n${js.embedded_state}"
@@ -310,14 +309,20 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     if page.text.len() < 1000 && !js.noscript_text.is_empty() {
         page.text = collapse_ws_utf8("${page.text} ${js.noscript_text}")
     }
+    // Classify after SSR/noscript enrichment so stateful pages are not
+    // misread as empty SPA shells.
+    let challenge = classify_page(url, status, page.title, page.text, html)
     let decision = should_escalate(challenge, page.text.len(), js.script_count)
-    let needs = decision.escalate || status == 403 || status == 429 || status == 503
+    // SSR embedded state is usable content: a thin-but-stateful page with
+    // no challenge stays native (JS-lite already extracted the state).
+    let ssr_stateful = challenge.kind == ChallengeKind.None && !js.embedded_state.is_empty()
+    let needs = (decision.escalate && !ssr_stateful) || status == 403 || status == 429 || status == 503
     NativePage {
         page: move page,
         js: js,
         challenge: challenge,
         needs_fallback: needs,
-        fallback_reason: if decision.escalate {
+        fallback_reason: if needs && decision.escalate {
             decision.reason
         } else if needs {
             "http $status on native path -> cdp fallback"

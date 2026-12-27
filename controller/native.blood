@@ -32,10 +32,10 @@ fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOu
     FetchOutcome {
         ok: false,
         status: 0,
-        final_url: url,
+        final_url: url.clone(),
         html: "",
-        error_code: code,
-        error_detail: detail,
+        error_code: code.clone(),
+        error_detail: detail.clone(),
         needs_fallback: needs_fallback,
     }
 }
@@ -185,9 +185,19 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let report = np.challenge.clone()
     let needs_fb = np.needs_fallback
     let fb_reason = np.fallback_reason.clone()
+    // Wire dom/js/context: parse into the isolated native context and run
+    // bounded inline scripts (micro-VM) so SPA hydration can keep the
+    // page native instead of escalating a thin shell.
+    let ctx_rep = engine.context_load_html(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
+    let dom_text = engine.context_document_text(s.native_ctx)
+    let dom_title = engine.context_document_title(s.native_ctx)
+    if needs_fb && ctx_rep.kind == engine.ChallengeKind.None && dom_text.len() >= 100 {
+        needs_fb = false
+        fb_reason = ""
+    }
     s.current_url = out.final_url.clone()
-    s.current_title = np.page.title.clone()
-    s.current_text = np.page.text.clone()
+    s.current_title = if dom_title.is_empty() { np.page.title.clone() } else { dom_title }
+    s.current_text = if dom_text.len() > np.page.text.len() { dom_text } else { np.page.text.clone() }
     s.current_markdown = np.page.markdown.clone()
     s.current_html = out.html.clone()
     s.current_status = out.status
@@ -286,6 +296,12 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     }
     if name == "health" || name == "setup_verify" {
         return native_health_json(mut s)
+    }
+    if name == "evaluate" {
+        let expr = cur_str(args, "expression")
+        if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
+        let val = engine.context_evaluate(mut s.native_ctx, expr)
+        return "{\"ok\":true,\"value\":${cdp.json_quote(val)},\"path\":\"native\",\"engine\":\"bloodx-js-micro-vm\"}"
     }
     if name == "tabs" {
         return std.json.encode(s.router.tabs)

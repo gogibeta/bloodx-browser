@@ -26,6 +26,7 @@ pub struct BrowserSession {
     pub current_markdown: str,
     pub current_status: u64,
     pub native_page: engine.ExtractedPage,
+    pub native_ctx: engine.BrowserEngine,
     pub current_images: Vec<engine.LinkItem>,
     pub last_challenge: engine.ChallengeReport,
     pub last_elapsed_ms: u64,
@@ -95,6 +96,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         let _plan = engine.commit_tier_switch(mut router, engine.ActiveTier.CdpFallback, "cdp-fallback-only mode")
         client_tier = engine.ActiveTier.CdpFallback
     }
+    let native_ctx = engine.engine_new(sealed.clone())
     BrowserSession {
         router: router,
         profile: sealed,
@@ -110,6 +112,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         current_markdown: "",
         current_status: 0,
         native_page: engine.empty_page(),
+        native_ctx: native_ctx,
         current_images: Vec.new<engine.LinkItem>(),
         last_challenge: engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" },
         last_elapsed_ms: 0,
@@ -146,11 +149,11 @@ pub fn path_label(tier: engine.ActiveTier) -> str {
 pub fn request_switch(mut s: BrowserSession, tier: engine.ActiveTier, url: str, reason: str, result: str, tool: str, args: str) {
     s.pending_switch = true
     s.pending_tier = tier
-    s.pending_url = url
-    s.pending_reason = reason
-    s.pending_result = result
-    s.pending_tool = tool
-    s.pending_args = args
+    s.pending_url = url.clone()
+    s.pending_reason = reason.clone()
+    s.pending_result = result.clone()
+    s.pending_tool = tool.clone()
+    s.pending_args = args.clone()
 }
 
 pub fn clear_pending(mut s: BrowserSession) {
@@ -264,21 +267,24 @@ pub fn cdp_goto_and_extract(
     let stable: u64 = 0
     loop (poll: u64 = 0) {
         if poll >= 24 { break }
-        let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String((document.body && (document.body.innerText||document.body.textContent) || '').length)")? } catch { _ => "" }
+        // innerText only for length: textContent includes script/style
+        // payload that made CF interstitials look rich (SO 3586 chars).
+        let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String(((document.body&&document.body.innerText)||'').length)+'|'+(document.title||'')")? } catch { _ => "" }
         let parts = probe.split("|")
         let state = if parts.len() >= 1 { parts[0].trim() } else { "" }
         let blen = if parts.len() >= 2 { try { std.num.parse_u64(parts[1].trim())? } catch { _ => 0 } } else { 0 }
-        if state == "complete" && blen >= 1000 { break }
+        let cf_wait = probe.contains("Just a moment")
+        if state == "complete" && blen >= 1000 && !cf_wait { break }
         if blen > 0 && blen == prev_len { stable += 1 } else { stable = 0 }
         prev_len = blen
-        if poll >= 3 && state == "complete" && stable >= 2 { break }
+        if poll >= 10 && state == "complete" && stable >= 3 && !cf_wait && blen > 0 { break }
         cdp.cdp_sleep_ms(mut client, 250)
         continue(poll + 1)
     }
 
     let final_url = try { cdp.cdp_evaluate_str(mut client, "location.href")? } catch { _ => target.clone() }
     let title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => "" }
-    let text = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch { _ => "" }
+    let text = try { cdp.cdp_evaluate_str(mut client, "(function(){var b=document.body;if(!b)return '';var t=(b.innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=40)return t;var c=b.cloneNode(true);var bad=c.querySelectorAll('script,style,noscript,template');for(var i=0;i<bad.length;i++)bad[i].remove();return (c.textContent||'').replace(/\\s+/g,' ').trim();})()")? } catch { _ => "" }
     let html = try { cdp.cdp_evaluate_str(mut client, "document.documentElement ? document.documentElement.outerHTML.slice(0, 120000) : ''")? } catch { _ => "" }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
 
@@ -340,7 +346,7 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("select", "Select dropdown option via live CDP DOM", "\"selector\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}"),
         tool_def("check", "Toggle checkbox/radio via live CDP DOM", "\"selector\":{\"type\":\"string\"}"),
         tool_def("upload", "Set file input files via CDP DOM.setFileInputFiles", "\"selector\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}"),
-        tool_def("evaluate", "Evaluate JS expression via CDP Runtime.evaluate", "\"expression\":{\"type\":\"string\"}"),
+        tool_def("evaluate", "Evaluate JS expression (native micro-VM subset on native path, CDP Runtime.evaluate on fallback)", "\"expression\":{\"type\":\"string\"}"),
         tool_def("init_script", "Register CDP Page.addScriptToEvaluateOnNewDocument", "\"script\":{\"type\":\"string\"}"),
         tool_def("wait", "Wait for JS predicate or DOM state via CDP", "\"selector\":{\"type\":\"string\"},\"ms\":{\"type\":\"integer\"}"),
         tool_def("viewport", "Set coherent viewport via CDP Emulation.setDeviceMetricsOverride", "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}"),
@@ -415,7 +421,7 @@ pub fn dispatch_live_tool(
         return "{\"ok\":true,\"reloaded\":true}"
     }
     if name == "text" {
-        let txt = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch {
+        let txt = try { cdp.cdp_evaluate_str(mut client, "(function(){var b=document.body;if(!b)return '';var t=(b.innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=40)return t;var c=b.cloneNode(true);var bad=c.querySelectorAll('script,style,noscript,template');for(var i=0;i<bad.length;i++)bad[i].remove();return (c.textContent||'').replace(/\\s+/g,' ').trim();})()")? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
         s.current_text = txt.clone()
@@ -423,7 +429,7 @@ pub fn dispatch_live_tool(
     }
     if name == "markdown" {
         let title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => s.current_title.clone() }
-        let txt = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch {
+        let txt = try { cdp.cdp_evaluate_str(mut client, "(function(){var b=document.body;if(!b)return '';var t=(b.innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=40)return t;var c=b.cloneNode(true);var bad=c.querySelectorAll('script,style,noscript,template');for(var i=0;i<bad.length;i++)bad[i].remove();return (c.textContent||'').replace(/\\s+/g,' ').trim();})()")? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
         return "# $title\n\n$txt"
@@ -923,13 +929,16 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
                                         let use_args = if p_args.is_empty() { "{\"url\":${cdp.json_quote(p_url)}}" } else { p_args }
                                         tool_out = dispatch_live_tool(mut s, mut c, use_tool, use_args)
                                     }
-                                    live_res = .Some(move c)
+                                    let old_res = std.mem.replace(mut live_res, .Some(move c))
+                                    match move old_res {
+                                        .Some(old_c) => { teardown_fallback_client(move old_c) }
+                                        .None => {}
+                                    }
                                 }
                                 .None => {
                                     tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback probe ok but connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
                                     let _plan2 = engine.commit_tier_switch(mut s.router, engine.ActiveTier.Native, "fallback connect failed: stay native")
                                     s.client_tier = engine.ActiveTier.Native
-                                    live_res = .None
                                 }
                             }
                         }
@@ -938,6 +947,7 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
                     // CDP fallback target: connect lazily, probe first so a
                     // missing fallback is an honest error, not a hang.
                     let have_client = false
+                    let fresh_client = false
                     match move live_res {
                         .Some(c) => {
                             live_res = .Some(move c)
@@ -958,12 +968,16 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
                                         s.client_tier = engine.ActiveTier.CdpFallback
                                         s.last_escalation = "interactive/js tool -> cdp fallback"
                                     }
-                                    live_res = .Some(move c)
+                                    let old_res = std.mem.replace(mut live_res, .Some(move c))
+                                    match move old_res {
+                                        .Some(old_c) => { teardown_fallback_client(move old_c) }
+                                        .None => {}
+                                    }
                                     have_client = true
+                                    fresh_client = true
                                 }
                                 .None => {
                                     tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
-                                    live_res = .None
                                 }
                             }
                         }
@@ -971,6 +985,14 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
                     if have_client {
                         match move live_res {
                             .Some(c) => {
+                                // Interactive tool after a native page: the
+                                // fresh fallback context is blank, so load
+                                // the current URL there first (else click/
+                                // type/evaluate act on about:blank).
+                                if fresh_client && !s.current_url.is_empty() && tname != "goto" && tname != "smart_goto" && tname != "new_tab" && tname != "health" && tname != "setup_verify" {
+                                    let zero_ms: u64 = 0
+                                    let _load: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut c, s.current_url.clone())? } catch { _ => (s.last_challenge.clone(), zero_ms) }
+                                }
                                 tool_out = dispatch_live_tool(mut s, mut c, tname, args_str)
                                 live_res = .Some(move c)
                             }

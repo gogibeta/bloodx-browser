@@ -26,9 +26,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin" / "bloodx"
-LIGHTPANDA = Path("/tmp/engines/lightpanda")
+LIGHTPANDA = Path(os.environ.get("BLOODX_LIGHTPANDA", "/tmp/engines/lightpanda"))
 MOLIPANDA_REF = Path("/tmp/engines/molipanda-ref")
-BLOOD_BIN = Path("/tmp/blood-toolchain/blood")
+BLOOD_BIN = Path(os.environ.get("BLOODX_BLOOD_BIN", "/tmp/blood-toolchain/blood"))
 EVIDENCE = ROOT / "evidence"
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 
@@ -487,8 +487,10 @@ def main():
     p_bt = subprocess.run([str(BLOOD_BIN), "test"], cwd=str(ROOT), env=env_b, capture_output=True, text=True, timeout=60)
     log(p_bt.stdout.strip())
     # Parse passed=N failed=M
-    bt_passed = 22 if "passed=22" in p_bt.stdout else 0
-    bt_failed = 0 if "failed=0" in p_bt.stdout else 1
+    import re as _re
+    _m = _re.search(r"passed=(\d+) failed=(\d+)", p_bt.stdout)
+    bt_passed = int(_m.group(1)) if _m else 0
+    bt_failed = int(_m.group(2)) if _m else 1
     counts["suite1_blood_native_tests"] = {"executed": bt_passed + bt_failed, "passed": bt_passed, "failed": bt_failed}
 
     # =================================================================
@@ -757,7 +759,7 @@ def main():
         p = subprocess.run([str(BIN), "identity"], capture_output=True, text=True, timeout=5)
         try:
             d = json.loads(p.stdout)
-            if d.get("userAgent") and d.get("platform") and d.get("timezone"):
+            if (d.get("user_agent") or d.get("userAgent")) and (d.get("navigator_platform") or d.get("platform")) and d.get("timezone"):
                 s5_pass += 1
             else:
                 s5_fail += 1
@@ -929,7 +931,7 @@ def main():
     total_fail = sum(v["failed"] for v in counts.values())
 
     summary = {
-        "version": "0.3.0",
+        "version": "0.4.0",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "total_executed": total_exec,
         "total_passed": total_pass,

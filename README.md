@@ -73,7 +73,7 @@ bloodx/
 |---|---|---|
 | DOM/text/markdown/links/forms/tables/snapshot | ✅ pure Blood | ✅ live DOM |
 | JS-lite: `__NEXT_DATA__`, JSON-LD, noscript, meta | ✅ static extraction | n/a |
-| JS execution / SPA hydration | ⚠️ bounded micro-VM module (`engine/js.blood` + `dom.blood`/`context.blood`, unit-tested, **not yet wired into controller routing** — controller still escalates) | ✅ real engine |
+| JS execution / SPA hydration | ⚠️ bounded micro-VM module (`engine/js.blood` + `dom.blood`/`context.blood`, wired into native navigate (context_load_html hydration) + native `evaluate`; routing still escalates https/challenge/interactive) | ✅ real engine |
 | `http://` IP/localhost, `data:`, `about:` | ✅ native socket fetch | ✅ |
 | `https://`, hostname DNS | ❌ pending verified Blood TLS/DNS (`pkg/http` spike) | ✅ |
 | Google/CF/challenge/thin/JS-shell pages | classify + escalate once | ✅ auto in-browser only, no solver |
