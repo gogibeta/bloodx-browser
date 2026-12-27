@@ -1,0 +1,543 @@
+namespace cdp
+
+// Pure-Blood RFC 6455 WebSocket client + HTTP/1.1 local CDP discovery over std.sys.Net.
+// Zero FFI, zero curl, zero external TLS (loopback CDP ws://127.0.0.1:PORT).
+// Supports:
+// - HTTP/1.1 Upgrade handshake with Sec-WebSocket-Key & 101 Switching Protocols verification
+// - Client->Server 4-byte XOR masking (RFC 6455 §5.3)
+// - 7-bit (<126), 16-bit (126), and 64-bit (127) payload lengths (multi-MB DOM/screenshots)
+// - Fragmentation reassembly (FIN=0 + opcode=0 continuation frames)
+// - Automatic Ping (0x9) -> Pong (0xA) reply and Close (0x8) handling
+// - Malformed frame & truncation detection
+
+pub const OP_CONT: u8 = 0
+pub const OP_TEXT: u8 = 1
+pub const OP_BINARY: u8 = 2
+pub const OP_CLOSE: u8 = 8
+pub const OP_PING: u8 = 9
+pub const OP_PONG: u8 = 10
+
+@derive(Eq, Show)
+pub struct WsError {
+    pub code: str,
+    pub detail: str,
+}
+
+@derive(Copy, Eq, Show)
+pub struct ParsedWsUrl {
+    pub ip_u32: u32,
+    pub port: u16,
+}
+
+@derive(Eq, Show)
+pub struct WsEndpoint {
+    pub ip_u32: u32,
+    pub port: u16,
+    pub host_header: str,
+    pub path: str,
+}
+
+@derive(Eq, Show)
+pub struct WsFrame {
+    pub fin: bool,
+    pub opcode: u8,
+    pub payload: Vec<u8>,
+    pub consumed: u64,
+}
+
+pub fn parse_ipv4(host: str) -> u32 fails { WsError } {
+    if host == "localhost" || host == "127.0.0.1" {
+        return 0x7f00_0001
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        fail WsError { code: "BAD_HOST", detail: "only IPv4 or localhost supported for CDP TCP" }
+    }
+    let a = try { std.num.parse_u64(parts[0])? } catch { _ => fail WsError { code: "BAD_IP", detail: "invalid octet 0" } }
+    let b = try { std.num.parse_u64(parts[1])? } catch { _ => fail WsError { code: "BAD_IP", detail: "invalid octet 1" } }
+    let c = try { std.num.parse_u64(parts[2])? } catch { _ => fail WsError { code: "BAD_IP", detail: "invalid octet 2" } }
+    let d = try { std.num.parse_u64(parts[3])? } catch { _ => fail WsError { code: "BAD_IP", detail: "invalid octet 3" } }
+    if a > 255 || b > 255 || c > 255 || d > 255 {
+        fail WsError { code: "BAD_IP", detail: "octet out of range" }
+    }
+    ((a << 24) | (b << 16) | (c << 8) | d).to_u32()
+}
+
+pub fn parse_ws_url(url: str) -> WsEndpoint fails { WsError } {
+    let t = url.trim()
+    let rest = if t.starts_with("ws://") {
+        t[5..t.len()].clone()
+    } else if t.starts_with("http://") {
+        t[7..t.len()].clone()
+    } else {
+        fail WsError { code: "BAD_SCHEME", detail: "expected ws:// or http:// URL" }
+    }
+    let slash_idx = try { rest.find("/")? } catch { _ => rest.len() }
+    let authority = rest[0..slash_idx].clone()
+    let path = if slash_idx < rest.len() { rest[slash_idx..rest.len()].clone() } else { "/" }
+    let colon_idx = try { authority.find(":")? } catch { _ => authority.len() }
+    let host = authority[0..colon_idx].clone()
+    let port_u64: u64 = if colon_idx < authority.len() {
+        try { std.num.parse_u64(authority[colon_idx + 1..authority.len()].clone())? } catch {
+            _ => fail WsError { code: "BAD_PORT", detail: "invalid port" }
+        }
+    } else {
+        80
+    }
+    if port_u64 == 0 || port_u64 > 65535 {
+        fail WsError { code: "BAD_PORT", detail: "port out of 1..65535" }
+    }
+    let ip = parse_ipv4(host)?
+    WsEndpoint {
+        ip_u32: ip,
+        port: port_u64.to_u16(),
+        host_header: authority,
+        path: path,
+    }
+}
+
+// Encodes an RFC 6455 client-to-server masked frame (FIN=1).
+pub fn encode_client_frame(opcode: u8, payload: [u8], mask_key: u32) -> std.bytes.Bytes {
+    let len = payload.len()
+    let out = std.bytes.Bytes.with_capacity(len + 14)
+    out.push_byte(0x80 | (opcode & 0x0f))
+    if len < 126 {
+        out.push_byte(0x80 | len.to_u8())
+    } else if len <= 65535 {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(len)
+    }
+    let m0 = ((mask_key >> 24) & 0xff).to_u8()
+    let m1 = ((mask_key >> 16) & 0xff).to_u8()
+    let m2 = ((mask_key >> 8) & 0xff).to_u8()
+    let m3 = (mask_key & 0xff).to_u8()
+    out.push_byte(m0)
+    out.push_byte(m1)
+    out.push_byte(m2)
+    out.push_byte(m3)
+
+    loop (i: u64 = 0) {
+        if i >= len { break }
+        let rem = i % 4
+        let mb = if rem == 0 { m0 } else if rem == 1 { m1 } else if rem == 2 { m2 } else { m3 }
+        out.push_byte(payload[i] ^ mb)
+        continue(i + 1)
+    }
+    out
+}
+
+// Decodes one RFC 6455 frame from buf.
+// Returns .None if more bytes are needed, or fails with WsError on protocol violation.
+pub fn try_decode_frame(buf: [u8]) -> Option<WsFrame> fails { WsError } {
+    let n = buf.len()
+    if n < 2 { return .None }
+    let b0 = buf[0]
+    let b1 = buf[1]
+    // Reject non-zero RSV1/2/3 bits (no extensions negotiated)
+    if (b0 & 0x70) != 0 {
+        fail WsError { code: "BAD_RSV", detail: "non-zero reserved bits in WebSocket frame" }
+    }
+    let fin = (b0 & 0x80) != 0
+    let opcode = b0 & 0x0f
+    // Reject unknown opcodes
+    if opcode > 2 && opcode < 8 || opcode > 10 {
+        fail WsError { code: "BAD_OPCODE", detail: "reserved WebSocket opcode" }
+    }
+    let masked = (b1 & 0x80) != 0
+    let len7 = (b1 & 0x7f).to_u64()
+    // Control frames must have payload <= 125 and FIN=1 (RFC 6455 §5.5)
+    if opcode >= 8 && (!fin || len7 > 125) {
+        fail WsError { code: "BAD_CTRL", detail: "control frame fragmented or >125 bytes" }
+    }
+
+    let offset: u64 = 2
+    let payload_len: u64 = len7
+    if len7 == 126 {
+        if n < 4 { return .None }
+        payload_len = (buf[2].to_u64() << 8) | buf[3].to_u64()
+        offset = 4
+    } else if len7 == 127 {
+        if n < 10 { return .None }
+        if (buf[2] & 0x80) != 0 {
+            fail WsError { code: "BAD_LEN64", detail: "64-bit length MSB must be 0" }
+        }
+        payload_len = (buf[2].to_u64() << 56)
+            | (buf[3].to_u64() << 48)
+            | (buf[4].to_u64() << 40)
+            | (buf[5].to_u64() << 32)
+            | (buf[6].to_u64() << 24)
+            | (buf[7].to_u64() << 16)
+            | (buf[8].to_u64() << 8)
+            | buf[9].to_u64()
+        offset = 10
+    }
+
+    let mask_bytes: u64 = if masked { 4 } else { 0 }
+    let total = offset + mask_bytes + payload_len
+    if n < total { return .None }
+
+    let out = Vec.with_capacity<u8>(payload_len)
+    if masked {
+        let m0 = buf[offset]
+        let m1 = buf[offset + 1]
+        let m2 = buf[offset + 2]
+        let m3 = buf[offset + 3]
+        let start = offset + 4
+        loop (i: u64 = 0) {
+            if i >= payload_len { break }
+            let rem = i % 4
+            let mb = if rem == 0 { m0 } else if rem == 1 { m1 } else if rem == 2 { m2 } else { m3 }
+            out.push(buf[start + i] ^ mb)
+            continue(i + 1)
+        }
+    } else {
+        loop (i: u64 = 0) {
+            if i >= payload_len { break }
+            out.push(buf[offset + i])
+            continue(i + 1)
+        }
+    }
+
+    .Some(WsFrame {
+        fin: fin,
+        opcode: opcode,
+        payload: move out,
+        consumed: total,
+    })
+}
+
+fn find_bytes_seq(buf: [u8], needle: [u8]) -> Option<u64> {
+    if needle.is_empty() || buf.len() < needle.len() { return .None }
+    let limit = buf.len() - needle.len()
+    loop (i: u64 = 0) {
+        if i > limit { break }
+        let matched = true
+        loop (j: u64 = 0) {
+            if j >= needle.len() { break }
+            if buf[i + j] != needle[j] {
+                matched = false
+                break
+            }
+            continue(j + 1)
+        }
+        if matched { return .Some(i) }
+        continue(i + 1)
+    }
+    .None
+}
+
+fn drop_prefix_bytes(mut buf: std.bytes.Bytes, count: u64) {
+    let view = buf.view_of()
+    let n = view.len()
+    if count >= n {
+        buf.clear()
+        return
+    }
+    let rem = Vec.with_capacity<u8>(n - count)
+    loop (i: u64 = count) {
+        if i >= n { break }
+        rem.push(view[i])
+        continue(i + 1)
+    }
+    buf.clear()
+    buf.push_bytes(rem.view_of())
+}
+
+// Real TCP HTTP/1.1 GET for CDP discovery (/json/version, /json/list, /json/new).
+pub fn http_get_local(ip_u32: u32, port: u16, path: str, timeout_secs: i64) -> str needs { std.sys.Net } fails { WsError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32 }, port: port }
+    let ts = std.os.Timespec { sec: timeout_secs, nsec: 0 }
+    let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
+        _ => fail WsError { code: "CONNECT_FAILED", detail: "TCP connect failed on port ${std.text.show(port)}" }
+    }
+    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:${std.text.show(port)}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        true
+    } catch { _ => false }
+    if !sent {
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        fail WsError { code: "SEND_FAILED", detail: "HTTP GET send failed" }
+    }
+
+    let raw = std.bytes.Bytes.with_capacity(4096)
+    let tmp = std.bytes.Bytes.with_capacity(4096)
+    let header_end: i64 = -1
+    let content_len: i64 = -1
+    loop (iters: u64 = 0) {
+        if iters > 512 { break }
+        tmp.clear()
+        let n = try { std.sys.Net.recv_upto(fd, mut tmp, 4096)? } catch { _ => 0 }
+        if n == 0 { break }
+        raw.push_bytes(tmp.view_of())
+        // Stop immediately once Content-Length bytes of body have arrived (handles keep-alive servers like Lightpanda)
+        let cur_s = try { raw.to_str()? } catch { _ => "" }
+        if header_end < 0 {
+            let found_sep = try { cur_s.find("\r\n\r\n")? } catch { _ => 999999999 }
+            if found_sep < cur_s.len() {
+                header_end = found_sep.to_i64()
+                let hdrs = cur_s[0..found_sep].lower()
+                let cl_pos = try { hdrs.find("content-length:")? } catch { _ => 999999999 }
+                if cl_pos < hdrs.len() {
+                    let after = hdrs[cl_pos + 15..hdrs.len()].trim()
+                    let nl = try { after.find("\r\n")? } catch { _ => after.len() }
+                    let num_s = after[0..nl].trim()
+                    content_len = try { std.num.parse_u64(num_s)?.to_i64() } catch { _ => -1 }
+                }
+            }
+        }
+        if header_end >= 0 {
+            let body_have = cur_s.len().to_i64() - (header_end + 4)
+            if content_len >= 0 && body_have >= content_len {
+                break
+            }
+            if content_len < 0 && body_have > 0 {
+                let btrim = cur_s[(header_end + 4).to_u64()..cur_s.len()].trim()
+                if btrim.ends_with("}") || btrim.ends_with("]") {
+                    break
+                }
+            }
+        }
+        continue(iters + 1)
+    }
+    let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+
+    let full = try { raw.to_str()? } catch {
+        _ => fail WsError { code: "BAD_UTF8", detail: "HTTP discovery body not UTF-8" }
+    }
+    let sep = try { full.find("\r\n\r\n")? } catch {
+        _ => fail WsError { code: "BAD_HTTP", detail: "missing HTTP header terminator" }
+    }
+    full[sep + 4..full.len()].clone()
+}
+
+pub linear struct WsConn {
+    pub fd: std.os.Fd,
+    pub rx_buf: std.bytes.Bytes,
+    pub mask_seed: u64,
+    pub pings_answered: u64,
+    pub frames_rx: u64,
+    pub frames_tx: u64,
+}
+
+pub fn ws_connect(endpoint: WsEndpoint, timeout_secs: i64) -> WsConn needs { std.sys.Net } fails { WsError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: endpoint.ip_u32 }, port: endpoint.port }
+    let ts = std.os.Timespec { sec: timeout_secs, nsec: 0 }
+    let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
+        _ => fail WsError { code: "WS_CONNECT_FAILED", detail: "TCP connect failed to ${endpoint.host_header}" }
+    }
+    // RFC 6455 Upgrade handshake (16-byte base64 nonce)
+    let req = "GET ${endpoint.path} HTTP/1.1\r\nHost: ${endpoint.host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        true
+    } catch { _ => false }
+    if !sent {
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        fail WsError { code: "WS_HANDSHAKE_SEND", detail: "failed to send Upgrade request" }
+    }
+
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    let tmp = std.bytes.Bytes.with_capacity(2048)
+    let crlfcrlf: Vec<u8> = [13, 10, 13, 10]
+    let hdr_end: u64 = 0
+    let found_hdr = false
+    loop (tries: u64 = 0) {
+        if tries > 200 { break }
+        if find_bytes_seq(rx.view_of(), crlfcrlf.view_of()) is .Some(pos) {
+            hdr_end = pos
+            found_hdr = true
+            break
+        }
+        tmp.clear()
+        let n = try { std.sys.Net.recv_upto(fd, mut tmp, 2048)? } catch { _ => 0 }
+        if n == 0 { break }
+        rx.push_bytes(tmp.view_of())
+        continue(tries + 1)
+    }
+    if !found_hdr {
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        fail WsError { code: "WS_HANDSHAKE_EOF", detail: "EOF before HTTP 101 headers" }
+    }
+    // Validate 101 Switching Protocols
+    let hdr_bytes = Vec.with_capacity<u8>(hdr_end)
+    let rx_view = rx.view_of()
+    loop (i: u64 = 0) {
+        if i >= hdr_end { break }
+        hdr_bytes.push(rx_view[i])
+        continue(i + 1)
+    }
+    let hdr_str = try { std.text.from_utf8(hdr_bytes)? } catch { _ => "" }
+    if !hdr_str.contains(" 101 ") {
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        fail WsError { code: "WS_NOT_101", detail: "server rejected WebSocket Upgrade: $hdr_str" }
+    }
+    // Preserve any WebSocket frame bytes that arrived in the same packet after \r\n\r\n
+    drop_prefix_bytes(mut rx, hdr_end + 4)
+
+    WsConn {
+        fd: move fd,
+        rx_buf: move rx,
+        mask_seed: 0x517cc1b727220a95,
+        pings_answered: 0,
+        frames_rx: 0,
+        frames_tx: 0,
+    }
+}
+
+pub fn ws_next_mask(mut conn: WsConn) -> u32 {
+    conn.mask_seed = conn.mask_seed.wrapping_add(0x9e3779b97f4a7c15)
+    let z = conn.mask_seed
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    ((z ^ (z >> 27)) & 0xffff_ffff).to_u32()
+}
+
+pub fn ws_send_text(mut conn: WsConn, text: str) needs { std.sys.Net } fails { WsError } {
+    let mask = ws_next_mask(mut conn)
+    let frame = encode_client_frame(OP_TEXT, std.bytes.of_str(text).view_of(), mask)
+    try { std.sys.Net.send(conn.fd, frame.view_of())? } catch {
+        _ => fail WsError { code: "WS_SEND_FAILED", detail: "failed to send WebSocket text frame" }
+    }
+    conn.frames_tx += 1
+}
+
+pub fn ws_send_pong(mut conn: WsConn, payload: [u8]) needs { std.sys.Net } fails { WsError } {
+    let mask = ws_next_mask(mut conn)
+    let frame = encode_client_frame(OP_PONG, payload, mask)
+    try { std.sys.Net.send(conn.fd, frame.view_of())? } catch {
+        _ => fail WsError { code: "WS_PONG_FAILED", detail: "failed to send WebSocket pong" }
+    }
+    conn.pings_answered += 1
+    conn.frames_tx += 1
+}
+
+pub fn ws_close(move conn: WsConn) needs { std.sys.Net } {
+    let WsConn { fd, .. } = conn
+    let mask: u32 = 0x12345678
+    let empty: Vec<u8> = []
+    let frame = encode_client_frame(OP_CLOSE, empty.view_of(), mask)
+    let _ = try { std.sys.Net.send(fd, frame.view_of())? } catch { _ => () }
+    let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+}
+
+// Receives one complete WebSocket text message, transparently reassembling
+// fragmented frames (FIN=0 + OP_CONT) and answering Ping frames with Pong.
+pub fn ws_recv_text(mut conn: WsConn) -> str needs { std.sys.Net } fails { WsError } {
+    let assembled = std.bytes.Bytes.new()
+    let assembling = false
+    let tmp = std.bytes.Bytes.with_capacity(16384)
+
+    loop (guard: u64 = 0) {
+        if guard > 100_000 {
+            fail WsError { code: "WS_LOOP_LIMIT", detail: "exceeded max frame iterations" }
+        }
+        if try_decode_frame(conn.rx_buf.view_of())? is .Some(frame) {
+            drop_prefix_bytes(mut conn.rx_buf, frame.consumed)
+            conn.frames_rx += 1
+            if frame.opcode == OP_PING {
+                ws_send_pong(mut conn, frame.payload.view_of())?
+                continue(guard + 1)
+            }
+            if frame.opcode == OP_PONG {
+                continue(guard + 1)
+            }
+            if frame.opcode == OP_CLOSE {
+                fail WsError { code: "WS_CLOSED", detail: "remote peer sent Close frame" }
+            }
+            if frame.opcode == OP_TEXT || frame.opcode == OP_BINARY {
+                assembled.clear()
+                assembled.push_bytes(frame.payload.view_of())
+                if frame.fin {
+                    return try { assembled.to_str()? } catch {
+                        _ => fail WsError { code: "WS_BAD_UTF8", detail: "WebSocket text payload not valid UTF-8" }
+                    }
+                }
+                assembling = true
+                continue(guard + 1)
+            }
+            if frame.opcode == OP_CONT {
+                if !assembling {
+                    fail WsError { code: "WS_UNEXPECTED_CONT", detail: "continuation frame without initial data frame" }
+                }
+                assembled.push_bytes(frame.payload.view_of())
+                if frame.fin {
+                    return try { assembled.to_str()? } catch {
+                        _ => fail WsError { code: "WS_BAD_UTF8", detail: "reassembled text payload not valid UTF-8" }
+                    }
+                }
+                continue(guard + 1)
+            }
+            continue(guard + 1)
+        }
+        tmp.clear()
+        let n = try { std.sys.Net.recv_upto(conn.fd, mut tmp, 16384)? } catch {
+            _ => fail WsError { code: "WS_RECV_ERR", detail: "socket recv error or timeout" }
+        }
+        if n == 0 {
+            fail WsError { code: "WS_EOF", detail: "unexpected EOF on WebSocket" }
+        }
+        conn.rx_buf.push_bytes(tmp.view_of())
+        continue(guard + 1)
+    }
+    fail WsError { code: "WS_EOF", detail: "no message received" }
+}
+
+test "rfc6455 small, 16-bit, and 64-bit masked frame round-trip" {
+    // 1. Small (<126B)
+    let small = std.bytes.of_str("{\"id\":1,\"method\":\"Browser.getVersion\"}")
+    let enc1 = encode_client_frame(OP_TEXT, small.view_of(), 0xdeadbeef)
+    let .Some(f1) = try_decode_frame(enc1.view_of())? else { assert false; return }
+    assert f1.fin == true && f1.opcode == OP_TEXT && f1.consumed == enc1.len()
+    assert std.text.from_utf8(f1.payload)? == "{\"id\":1,\"method\":\"Browser.getVersion\"}"
+
+    // 2. Medium (16-bit extended length, 400 bytes)
+    let med = Vec.with_capacity<u8>(400)
+    loop (i: u64 = 0) {
+        if i >= 400 { break }
+        med.push(65)
+        continue(i + 1)
+    }
+    let enc2 = encode_client_frame(OP_TEXT, med.view_of(), 0x11223344)
+    let .Some(f2) = try_decode_frame(enc2.view_of())? else { assert false; return }
+    assert f2.payload.len() == 400 && f2.consumed == enc2.len()
+
+    // 3. Large (64-bit extended length, 70,000 bytes)
+    let big = Vec.with_capacity<u8>(70000)
+    loop (i: u64 = 0) {
+        if i >= 70000 { break }
+        big.push(66)
+        continue(i + 1)
+    }
+    let enc3 = encode_client_frame(OP_BINARY, big.view_of(), 0xaabbccdd)
+    let .Some(f3) = try_decode_frame(enc3.view_of())? else { assert false; return }
+    assert f3.opcode == OP_BINARY && f3.payload.len() == 70000 && f3.consumed == enc3.len()
+}
+
+test "rfc6455 rejects malformed rsv bits, reserved opcodes, and fragmented control frames" {
+    let bad_rsv: Vec<u8> = [0xc1, 0x00]
+    let r1 = try { let _ = try_decode_frame(bad_rsv.view_of())?; false } catch { WsError { code, .. } => code == "BAD_RSV" }
+    assert r1 == true
+
+    let bad_op: Vec<u8> = [0x85, 0x00]
+    let r2 = try { let _ = try_decode_frame(bad_op.view_of())?; false } catch { WsError { code, .. } => code == "BAD_OPCODE" }
+    assert r2 == true
+
+    let frag_ping: Vec<u8> = [0x09, 0x00]
+    let r3 = try { let _ = try_decode_frame(frag_ping.view_of())?; false } catch { WsError { code, .. } => code == "BAD_CTRL" }
+    assert r3 == true
+
+    // Truncated frame returns .None (needs more bytes)
+    let trunc: Vec<u8> = [0x81, 0x05, 65, 66]
+    let r4 = try_decode_frame(trunc.view_of())?
+    assert r4.is_none()
+}
+
+test "parse_ws_url parses localhost and ipv4 endpoints" {
+    let e1 = parse_ws_url("ws://127.0.0.1:19222/devtools/browser/abc")?
+    assert e1.ip_u32 == 0x7f00_0001 && e1.port == 19222 && e1.path == "/devtools/browser/abc"
+    let e2 = parse_ws_url("ws://localhost:9222/")?
+    assert e2.ip_u32 == 0x7f00_0001 && e2.port == 9222 && e2.path == "/"
+}

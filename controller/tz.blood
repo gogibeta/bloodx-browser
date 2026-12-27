@@ -1,0 +1,81 @@
+namespace controller
+
+// Linux /proc/<pid>/smaps_rollup PSS/RSS reader and Auto-GeoIP timezone resolver.
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct MemMetrics {
+    pub pss_kb: u64,
+    pub rss_kb: u64,
+}
+
+fn parse_smaps_kb(content: str, prefix: str) -> u64 {
+    let lines = content.lines()
+    loop (i: u64 = 0) {
+        if i >= lines.len() { break }
+        let line = lines[i]
+        if line.starts_with(prefix) {
+            let rest = line[prefix.len()..line.len()].trim()
+            let parts = rest.split(" ")
+            if !parts.is_empty() {
+                let v = try { std.num.parse_u64(parts[0].trim())? } catch { _ => 0 }
+                return v
+            }
+        }
+        continue(i + 1)
+    }
+    0
+}
+
+pub fn read_proc_mem(proc_dir: str) -> MemMetrics needs { std.sys.Fs } {
+    let smaps = try { std.sys.Fs.read_text("$proc_dir/smaps_rollup")? } catch { _ => "" }
+    if !smaps.is_empty() {
+        return MemMetrics {
+            pss_kb: parse_smaps_kb(smaps, "Pss:"),
+            rss_kb: parse_smaps_kb(smaps, "Rss:"),
+        }
+    }
+    let status = try { std.sys.Fs.read_text("$proc_dir/status")? } catch { _ => "" }
+    let rss = parse_smaps_kb(status, "VmRSS:")
+    MemMetrics { pss_kb: rss, rss_kb: rss }
+}
+
+pub fn read_self_mem() -> MemMetrics needs { std.sys.Fs } {
+    read_proc_mem("/proc/self")
+}
+
+pub fn resolve_effective_timezone() -> (str, i64) needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("MOLIPANDA_TIMEZONE") is .Some(tz) {
+        if !tz.trim().is_empty() {
+            return (tz.trim(), 0)
+        }
+    }
+    if std.sys.Env.var("TZ") is .Some(tz) {
+        let t = tz.trim()
+        if !t.is_empty() && t != "UTC" && t != "Etc/UTC" {
+            return (t, 0)
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let cache_path = "$home/.cache/molipanda/tz_cache.json"
+        let cached = try { std.sys.Fs.read_text(cache_path)? } catch { _ => "" }
+        if !cached.is_empty() {
+            let cur = std.json.Cursor.new(std.bytes.of_str(cached))
+            let tz = try { cur.field("timezone")?.as_str()? } catch { _ => "" }
+            if !tz.is_empty() {
+                return (tz, 0)
+            }
+        }
+    }
+    let etc_tz = try { std.sys.Fs.read_text("/etc/timezone")? } catch { _ => "" }
+    let trimmed = etc_tz.trim()
+    if !trimmed.is_empty() && trimmed != "UTC" && trimmed != "Etc/UTC" {
+        return (trimmed, 0)
+    }
+    ("America/Los_Angeles", 480)
+}
+
+test "parse_smaps_kb extracts exact pss and rss" {
+    let sample = "55a000-7ff000 ---p 00000000 00:00 0 [rollup]\nRss:                4120 kB\nPss:                2844 kB\n"
+    assert parse_smaps_kb(sample, "Pss:") == 2844
+    assert parse_smaps_kb(sample, "Rss:") == 4120
+}

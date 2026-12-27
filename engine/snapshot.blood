@@ -1,0 +1,433 @@
+namespace engine
+
+// UTF-8-safe HTML extractor, RFC 3986 relative URL resolver, ARIA snapshot compactor,
+// snapshot diff engine, and multi-format ref selector resolver.
+//
+// Replaces molipanda-blood-experimental/engine/dom.blood (which had 8-entity decode,
+// byte-corrupting floor_char_boundary loops, 3x redundant lower(), and broken last_slash).
+//
+// Uses first-party pkg/html.decode_entities (all 2,231 WHATWG entities).
+// Adapted from:
+// - gogibeta/aicontrol-browser: rust/aicontrol-core/src/snapshot.rs (compact_snapshot)
+// - gogibeta/molipanda: src/cdp.rs (resolve_selector multi-format @N/[eN] refs)
+// - G-man3207/Hemoglobin: agent/mcp.blood (+/- snapshot diffing)
+
+@derive(Eq, Show, std.Json)
+pub struct LinkItem {
+    pub text: str,
+    pub href: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FormField {
+    pub tag: str,
+    pub name: str,
+    pub field_type: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ExtractedPage {
+    pub url: str,
+    pub status: u64,
+    pub title: str,
+    pub text: str,
+    pub markdown: str,
+    pub links: Vec<LinkItem>,
+    pub headings: Vec<str>,
+    pub forms: Vec<FormField>,
+    pub table_rows: Vec<Vec<str>>,
+}
+
+// Collapses ASCII whitespace cleanly while preserving ALL multi-byte UTF-8 characters.
+pub fn collapse_ws_utf8(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    let prev_ws = true
+    loop (i: u64 = 0, prev_ws: bool = true) {
+        if i >= n { break }
+        let b = s.byte(i)
+        let is_ws = b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+        if is_ws {
+            if !prev_ws {
+                out.push_byte(32)
+            }
+            continue(i + 1, true)
+        } else {
+            out.push_byte(b)
+            continue(i + 1, false)
+        }
+    }
+    let res = try { out.to_str()? } catch { _ => "" }
+    res.trim()
+}
+
+// Strips <tag ...>...</tag> blocks respecting tag word boundary (fixes <script vs <scripting).
+pub fn strip_element_block(raw: str, lower_raw: str, tag: str) -> str {
+    let open = "<$tag"
+    let close = "</$tag>"
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let pos: u64 = 0
+    let n = raw.len()
+    loop (pos: u64 = 0) {
+        if pos >= n { break }
+        let start = try { lower_raw.find_from(open, pos)? } catch { _ => {
+            out.push_str(raw[pos..n])
+            break
+        } }
+        let after = start + open.len()
+        let boundary_ok = if after >= n {
+            true
+        } else {
+            let nb = lower_raw.byte(after)
+            nb == 32 || nb == 62 || nb == 9 || nb == 10 || nb == 13 || nb == 47
+        }
+        if !boundary_ok {
+            out.push_str(raw[pos..after])
+            continue(after)
+        }
+        out.push_str(raw[pos..start])
+        let end_idx = try { lower_raw.find_from(close, after)? } catch { _ => break }
+        continue(end_idx + close.len())
+    }
+    try { out.to_str()? } catch { _ => raw.clone() }
+}
+
+// UTF-8-safe tag stripper: copies raw UTF-8 bytes outside <...>, decodes all 2,231 WHATWG entities.
+pub fn strip_html_tags(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let i: u64 = 0
+    let in_tag = false
+    loop (i: u64 = 0, in_tag: bool = false) {
+        if i >= n { break }
+        let b = raw.byte(i)
+        if b == 60 {
+            // '<'
+            out.push_byte(32)
+            continue(i + 1, true)
+        } else if b == 62 {
+            // '>'
+            out.push_byte(32)
+            continue(i + 1, false)
+        } else if !in_tag {
+            out.push_byte(b)
+            continue(i + 1, false)
+        } else {
+            continue(i + 1, true)
+        }
+    }
+    let plain = try { out.to_str()? } catch { _ => "" }
+    collapse_ws_utf8(html.decode_entities(plain))
+}
+
+// Proper RFC 3986 relative URL resolution (fixes orig dom.blood last_slash bug).
+pub fn resolve_url(base: str, href: str) -> str {
+    let h = href.trim()
+    if h.is_empty() || h.starts_with("#") || h.starts_with("javascript:") || h.starts_with("mailto:") || h.starts_with("data:") {
+        return ""
+    }
+    if h.starts_with("http://") || h.starts_with("https://") {
+        return h
+    }
+    let scheme_end = try { base.find("://")? } catch { _ => return h }
+    let scheme = base[0..scheme_end]
+    if h.starts_with("//") {
+        return "$scheme:$h"
+    }
+    let auth_start = scheme_end + 3
+    let path_start = try { base.find_from("/", auth_start)? } catch { _ => base.len() }
+    let origin = base[0..path_start]
+    if h.starts_with("/") {
+        return "$origin$h"
+    }
+    // Find the LAST '/' in the path (not the first!)
+    let last_slash = path_start
+    let scan = path_start
+    loop () {
+        let next = try { base.find_from("/", scan)? } catch { _ => break }
+        last_slash = next
+        scan = next + 1
+    }
+    if last_slash >= base.len() {
+        "$origin/$h"
+    } else {
+        let dir = base[0..last_slash + 1]
+        "$dir$h"
+    }
+}
+
+fn extract_attr_value(tag_str: str, tag_lower: str, attr_name: str) -> str {
+    let key = "$attr_name="
+    let idx = try { tag_lower.find(key)? } catch { _ => return "" }
+    let start = idx + key.len()
+    if start >= tag_str.len() { return "" }
+    let q = tag_str.byte(start)
+    if q == 34 || q == 39 {
+        let qstr = if q == 34 { "\"" } else { "'" }
+        let end = try { tag_str.find_from(qstr, start + 1)? } catch { _ => return "" }
+        return html.decode_entities(tag_str[start + 1..end].clone())
+    }
+    let end = start
+    loop (end: u64 = start) {
+        if end >= tag_str.len() { break }
+        let b = tag_str.byte(end)
+        if b == 32 || b == 62 || b == 9 || b == 10 || b == 13 { break }
+        continue(end + 1)
+    }
+    html.decode_entities(tag_str[start..end].clone())
+}
+
+pub fn extract_between(raw: str, lower_raw: str, open: str, close: str) -> str {
+    let s = try { lower_raw.find(open)? } catch { _ => return "" }
+    let after = try { lower_raw.find_from(">", s)? } catch { _ => return "" }
+    let e = try { lower_raw.find_from(close, after + 1)? } catch { _ => return "" }
+    collapse_ws_utf8(html.decode_entities(raw[after + 1..e].clone()))
+}
+
+pub fn extract_links(raw: str, lower_raw: str, base_url: str, max_links: u64) -> Vec<LinkItem> {
+    let links = Vec.new<LinkItem>()
+    let pos: u64 = 0
+    loop (pos: u64 = 0) {
+        if links.len() >= max_links { break }
+        let s = try { lower_raw.find_from("<a", pos)? } catch { _ => break }
+        let after = s + 2
+        if after < lower_raw.len() {
+            let nb = lower_raw.byte(after)
+            if nb != 32 && nb != 62 && nb != 9 && nb != 10 {
+                continue(after)
+            }
+        }
+        let gt = try { lower_raw.find_from(">", after)? } catch { _ => break }
+        let end_a = try { lower_raw.find_from("</a>", gt + 1)? } catch { _ => break }
+        let open_tag = raw[s..gt + 1].clone()
+        let open_l = lower_raw[s..gt + 1].clone()
+        let href = resolve_url(base_url, extract_attr_value(open_tag, open_l, "href"))
+        if !href.is_empty() {
+            let label = strip_html_tags(raw[gt + 1..end_a].clone())
+            links.push(LinkItem { text: label, href: href })
+        }
+        continue(end_a + 4)
+    }
+    links
+}
+
+pub fn extract_headings(raw: str, lower_raw: str, max_items: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    let level: u64 = 1
+    loop (level: u64 = 1) {
+        if level > 6 || out.len() >= max_items { break }
+        let tag = "h${std.text.show(level)}"
+        let open = "<$tag"
+        let close = "</$tag>"
+        let pos: u64 = 0
+        loop (pos: u64 = 0) {
+            if out.len() >= max_items { break }
+            let s = try { lower_raw.find_from(open, pos)? } catch { _ => break }
+            let gt = try { lower_raw.find_from(">", s + open.len())? } catch { _ => break }
+            let e = try { lower_raw.find_from(close, gt + 1)? } catch { _ => break }
+            let txt = strip_html_tags(raw[gt + 1..e].clone())
+            if !txt.is_empty() {
+                out.push(txt)
+            }
+            continue(e + close.len())
+        }
+        continue(level + 1)
+    }
+    out
+}
+
+pub fn extract_forms(raw: str, lower_raw: str, max_items: u64) -> Vec<FormField> {
+    let out = Vec.new<FormField>()
+    let tags: Vec<str> = ["input", "textarea", "select", "button"]
+    let ti: u64 = 0
+    loop (ti: u64 = 0) {
+        if ti >= tags.len() || out.len() >= max_items { break }
+        let tag = tags[ti]
+        let open = "<$tag"
+        let pos: u64 = 0
+        loop (pos: u64 = 0) {
+            if out.len() >= max_items { break }
+            let s = try { lower_raw.find_from(open, pos)? } catch { _ => break }
+            let gt = try { lower_raw.find_from(">", s + open.len())? } catch { _ => break }
+            let seg = raw[s..gt + 1].clone()
+            let seg_l = lower_raw[s..gt + 1].clone()
+            let fname = extract_attr_value(seg, seg_l, "name")
+            let ftype = extract_attr_value(seg, seg_l, "type")
+            out.push(FormField {
+                tag: tag.clone(),
+                name: fname,
+                field_type: if ftype.is_empty() { tag.clone() } else { ftype },
+            })
+            continue(gt + 1)
+        }
+        continue(ti + 1)
+    }
+    out
+}
+
+pub fn extract_table_rows(raw: str, lower_raw: str, max_rows: u64) -> Vec<Vec<str>> {
+    let rows = Vec.new<Vec<str>>()
+    let pos: u64 = 0
+    loop (pos: u64 = 0) {
+        if rows.len() >= max_rows { break }
+        let s = try { lower_raw.find_from("<tr", pos)? } catch { _ => break }
+        let gt = try { lower_raw.find_from(">", s + 3)? } catch { _ => break }
+        let e = try { lower_raw.find_from("</tr>", gt + 1)? } catch { _ => break }
+        let row_raw = raw[gt + 1..e].clone()
+        let row_l = lower_raw[gt + 1..e].clone()
+        let cells = Vec.new<str>()
+        let cpos: u64 = 0
+        loop (cpos: u64 = 0) {
+            let td = try { row_l.find_from("<td", cpos)? } catch { _ => {
+                let th = try { row_l.find_from("<th", cpos)? } catch { _ => break }
+                let tgt = try { row_l.find_from(">", th + 3)? } catch { _ => break }
+                let te = try { row_l.find_from("</th>", tgt + 1)? } catch { _ => break }
+                cells.push(strip_html_tags(row_raw[tgt + 1..te].clone()))
+                continue(te + 5)
+            } }
+            let cgt = try { row_l.find_from(">", td + 3)? } catch { _ => break }
+            let ce = try { row_l.find_from("</td>", cgt + 1)? } catch { _ => break }
+            cells.push(strip_html_tags(row_raw[cgt + 1..ce].clone()))
+            continue(ce + 5)
+        }
+        if !cells.is_empty() {
+            rows.push(move cells)
+        }
+        continue(e + 5)
+    }
+    rows
+}
+
+pub fn parse_html_page(url: str, status: u64, raw_html: str) -> ExtractedPage {
+    let lower_once = ascii_lower(raw_html)
+    let title = extract_between(raw_html, lower_once, "<title", "</title>")
+    let no_script = strip_element_block(raw_html, lower_once, "script")
+    let lower_ns = ascii_lower(no_script)
+    let no_style = strip_element_block(no_script, lower_ns, "style")
+    let lower_nst = ascii_lower(no_style)
+    let clean_html = strip_element_block(no_style, lower_nst, "noscript")
+    let text = strip_html_tags(clean_html)
+    let links = extract_links(raw_html, lower_once, url, 200)
+    let headings = extract_headings(raw_html, lower_once, 60)
+    let forms = extract_forms(raw_html, lower_once, 80)
+    let table_rows = extract_table_rows(raw_html, lower_once, 200)
+
+    let md = std.bytes.Bytes.with_capacity(text.len() + 128)
+    if !title.is_empty() {
+        md.push_str("# ")
+        md.push_str(title)
+        md.push_str("\n\n")
+    }
+    md.push_str(text)
+    let markdown = try { md.to_str()? } catch { _ => text.clone() }
+
+    ExtractedPage {
+        url: url.clone(),
+        status: status,
+        title: title,
+        text: text,
+        markdown: markdown,
+        links: move links,
+        headings: move headings,
+        forms: move forms,
+        table_rows: move table_rows,
+    }
+}
+
+// Adapted from aicontrol-browser/rust/aicontrol-core/src/snapshot.rs:
+// strips empty `- generic`, `- none`, `- presentation` wrapper lines to cut agent token cost.
+pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
+    let lines = raw_yaml.lines()
+    let out = std.bytes.Bytes.with_capacity(raw_yaml.len())
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= lines.len() { break }
+        let line = lines[i]
+        let trimmed = line.trim()
+        let is_noise = trimmed.is_empty()
+            || trimmed == "- generic:"
+            || trimmed == "- generic"
+            || trimmed == "- none:"
+            || trimmed == "- none"
+            || trimmed == "- presentation:"
+            || trimmed == "- presentation"
+        if !is_noise {
+            if max_chars > 0 && out.len() + line.len() + 1 > max_chars {
+                out.push_str("... [truncated]")
+                break
+            }
+            if !out.is_empty() {
+                out.push_byte(10)
+            }
+            out.push_str(line)
+        }
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// Adapted from gogibeta/molipanda/src/cdp.rs (v0.7.2 Rakazo JEV/DREX bridge):
+// resolves @1, [1], [@1], e1, @e1, [e1] -> [data-mp-id="1"], leaving CSS selectors untouched.
+pub fn resolve_selector(sel: str) -> str {
+    let t = sel.trim()
+    if t.is_empty() { return "" }
+    let inner = t.clone()
+    if inner.starts_with("[") && inner.ends_with("]") && inner.len() >= 3 {
+        inner = inner[1..inner.len() - 1].clone()
+    }
+    if inner.starts_with("@") && inner.len() >= 2 {
+        inner = inner[1..inner.len()].clone()
+    }
+    if inner.starts_with("e") && inner.len() >= 2 {
+        inner = inner[1..inner.len()].clone()
+    }
+    // Check if inner is purely ASCII digits
+    if inner.is_empty() { return t }
+    let all_digits = true
+    loop (i: u64 = 0) {
+        if i >= inner.len() { break }
+        let b = inner.byte(i)
+        if b < 48 || b > 57 {
+            all_digits = false
+            break
+        }
+        continue(i + 1)
+    }
+    if all_digits {
+        "[data-mp-id=\"$inner\"]"
+    } else {
+        t
+    }
+}
+
+test "parse_html_page decodes entities, preserves utf8, and resolves nested urls" {
+    let doc = "<html><head><title>Caf&eacute; &mdash; Test</title><script>var x=1;</script></head><body><h1>Hello 世界</h1><a href=\"sub/page.html\">Next</a><table><tr><td>A</td><td>B</td></tr></table></body></html>"
+    let page = parse_html_page("https://example.com/dir/index.html", 200, doc)
+    assert page.title == "Café — Test"
+    assert page.text.contains("Hello 世界")
+    assert !page.text.contains("var x=1")
+    assert page.links.len() == 1
+    assert page.links[0].href == "https://example.com/dir/sub/page.html"
+    assert page.table_rows.len() == 1
+    assert page.table_rows[0].len() == 2
+}
+
+test "resolve_selector handles all rakazo and molipanda ref formats" {
+    assert resolve_selector("@12") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("[12]") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("[@12]") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("e12") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("@e12") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("[e12]") == "[data-mp-id=\"12\"]"
+    assert resolve_selector("button.submit") == "button.submit"
+}
+
+test "compact_snapshot strips generic wrapper noise" {
+    let raw = "- generic:\n  - button \"Search\" [e1]\n- presentation\n  - link \"Docs\" [e2]"
+    let compact = compact_snapshot(raw, 0)
+    assert !compact.contains("- generic")
+    assert !compact.contains("- presentation")
+    assert compact.contains("[e1]")
+    assert compact.contains("[e2]")
+}

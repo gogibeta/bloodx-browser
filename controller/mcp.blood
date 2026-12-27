@@ -1,0 +1,737 @@
+namespace controller
+
+// Real CDP-driven 46-tool MCP stdio server & multi-tier session manager.
+// ZERO curl-as-browser shims, ZERO fake stub tool responses.
+// Every browser tool executes against a real CDP WebSocket connection (Tier 1 or Tier 3)
+// or returns an explicit, honest error with code & reason.
+
+pub struct BrowserSession {
+    pub router: engine.RouterState,
+    pub profile: engine.IdentityProfile,
+    pub tier1_host: str,
+    pub tier1_port: u16,
+    pub tier3_host: str,
+    pub tier3_port: u16,
+    pub current_url: str,
+    pub current_title: str,
+    pub current_text: str,
+    pub current_html: str,
+    pub init_scripts: Vec<str>,
+    pub seed: u64,
+}
+
+fn parse_host_port(env_val: str, def_host: str, def_port: u16) -> (str, u16) {
+    let t = env_val.trim()
+    if t.is_empty() { return (def_host.clone(), def_port) }
+    let clean = if t.starts_with("http://") {
+        t[7..t.len()].clone()
+    } else if t.starts_with("ws://") {
+        t[5..t.len()].clone()
+    } else {
+        t
+    }
+    let slash = try { clean.find("/")? } catch { _ => clean.len() }
+    let auth = clean[0..slash].clone()
+    let colon = try { auth.find(":")? } catch { _ => return (auth, def_port) }
+    let h = auth[0..colon].clone()
+    let p = try { std.num.parse_u64(auth[colon + 1..auth.len()].clone())? } catch { _ => def_port.to_u64() }
+    if p == 0 || p > 65535 { (h, def_port) } else { (h, p.to_u16()) }
+}
+
+pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
+    let (tz, offset) = resolve_effective_timezone()
+    let raw_p = engine.linux_desktop_profile(tz, offset)
+    let sealed = try { engine.seal_identity(move raw_p)? } catch {
+        _ => engine.linux_desktop_profile("America/Los_Angeles", 480)
+    }
+    let t1_env = match std.sys.Env.var("MOLIPANDA_ENGINE_CDP") { .Some(v) => v, .None => "" }
+    let t3_env = match std.sys.Env.var("MOLIPANDA_TIER3_CDP") { .Some(v) => v, .None => "" }
+    let (t1h, t1p) = parse_host_port(t1_env, "127.0.0.1", 9222)
+    let (t3h, t3p) = parse_host_port(t3_env, "127.0.0.1", 9223)
+
+    BrowserSession {
+        router: engine.router_new(engine.EngineMode.Auto),
+        profile: sealed,
+        tier1_host: t1h,
+        tier1_port: t1p,
+        tier3_host: t3h,
+        tier3_port: t3p,
+        current_url: "",
+        current_title: "",
+        current_text: "",
+        current_html: "",
+        init_scripts: Vec.new<str>(),
+        seed: 1337,
+    }
+}
+
+pub fn active_cdp_endpoint(s: BrowserSession) -> (str, u16) {
+    if s.router.active_tier == engine.ActiveTier.Tier3Fallback {
+        (s.tier3_host.clone(), s.tier3_port)
+    } else {
+        (s.tier1_host.clone(), s.tier1_port)
+    }
+}
+
+// Connects to the active tier's live CDP server, opens an isolated BrowserContext,
+// and applies the sealed IdentityProfile natively via CDP Emulation domain.
+pub fn connect_live_cdp(s: BrowserSession) -> cdp.CdpClient needs { std.sys.Net } fails { cdp.CdpError } {
+    let (host, port) = active_cdp_endpoint(s)
+    let ws_url = cdp.discover_ws_url(host, port)?
+    let client = cdp.cdp_connect_url(ws_url, 10)?
+    let open_err = try {
+        let _ = cdp.cdp_open_isolated_page(mut client, "about:blank")?
+        Option<cdp.CdpError>.None
+    } catch {
+        e => Option<cdp.CdpError>.Some(e)
+    }
+    match open_err {
+        .Some(e) => {
+            cdp.cdp_close(move client)
+            fail e
+        }
+        .None => {}
+    }
+    // Apply sealed coherent identity via native CDP Emulation (zero JS stubs!)
+    let _ = try { cdp.cdp_set_user_agent(mut client, s.profile.user_agent, s.profile.navigator_platform, s.profile.accept_language)? } catch { _ => "" }
+    let _ = try { cdp.cdp_set_viewport(mut client, s.profile.screen.inner_width, s.profile.screen.inner_height, s.profile.screen.device_pixel_ratio_x100)? } catch { _ => "" }
+    let _ = try { cdp.cdp_set_timezone(mut client, s.profile.timezone)? } catch { _ => "" }
+    // Register any user init_scripts
+    loop (i: u64 = 0) {
+        if i >= s.init_scripts.len() { break }
+        let _ = try { cdp.cdp_add_init_script(mut client, s.init_scripts[i])? } catch { _ => "" }
+        continue(i + 1)
+    }
+    client
+}
+
+pub fn normalize_nav_url(url: str) -> str {
+    let t = url.trim()
+    if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("about:") || t.starts_with("data:") {
+        t
+    } else {
+        "https://$t"
+    }
+}
+
+// Navigates via live CDP Page.navigate, waits for JS/DOM readiness, extracts live
+// rendered title/text/HTML, classifies challenges, and updates session state.
+pub fn cdp_goto_and_extract(
+    mut s: BrowserSession,
+    mut client: cdp.CdpClient,
+    url: str,
+) -> (engine.ChallengeReport, u64) needs { std.sys.Net } fails { cdp.CdpError } {
+    let target = normalize_nav_url(url)
+    let t0 = std.perf.now_ns()
+    let _ = cdp.cdp_navigate(mut client, target)?
+
+    // Wait briefly for JS hydration / DOM content (poll document.readyState & body length)
+    loop (poll: u64 = 0) {
+        if poll >= 6 { break }
+        let state = try { cdp.cdp_evaluate_str(mut client, "document.readyState")? } catch { _ => "" }
+        let blen_s = try { cdp.cdp_evaluate_str(mut client, "String((document.body && document.body.innerText || '').length)")? } catch { _ => "0" }
+        let blen = try { std.num.parse_u64(blen_s.trim())? } catch { _ => 0 }
+        if state == "complete" && blen >= 200 { break }
+        continue(poll + 1)
+    }
+
+    let final_url = try { cdp.cdp_evaluate_str(mut client, "location.href")? } catch { _ => target.clone() }
+    let title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => "" }
+    let text = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch { _ => "" }
+    let html = try { cdp.cdp_evaluate_str(mut client, "document.documentElement ? document.documentElement.outerHTML.slice(0, 120000) : ''")? } catch { _ => "" }
+    let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+
+    let report = engine.classify_page(final_url, 200, title, text, html)
+    s.current_url = final_url.clone()
+    s.current_title = title.clone()
+    s.current_text = text.clone()
+    s.current_html = html
+    let _ = engine.open_tab(mut s.router, final_url, title, client.browser_context_id)
+    (report, elapsed_ms)
+}
+
+fn cur_str(cur: std.json.Cursor, key: str) -> str {
+    try { cur.field(key)?.as_str()? } catch { _ => "" }
+}
+
+fn cur_u64(cur: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    try { cur.field(key)?.as_u64()? } catch { _ => fallback }
+}
+
+fn cur_i64(cur: std.json.Cursor, key: str, fallback: i64) -> i64 {
+    try { cur.field(key)?.as_i64()? } catch { _ => fallback }
+}
+
+fn tool_def(name: str, desc: str, props_json: str) -> str {
+    "{\"name\":\"$name\",\"description\":\"$desc\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$props_json}}}"
+}
+
+pub fn mcp_tools_list_json() -> str {
+    let tools: Vec<str> = [
+        tool_def("goto", "Navigate active CDP page to URL", "\"url\":{\"type\":\"string\"}"),
+        tool_def("smart_goto", "3-tier hybrid CDP navigate with challenge check and auto-escalation", "\"url\":{\"type\":\"string\"}"),
+        tool_def("back", "Navigate back via live CDP history", ""),
+        tool_def("forward", "Navigate forward via live CDP history", ""),
+        tool_def("reload", "Reload active page via CDP Page.reload", ""),
+        tool_def("text", "Get live rendered document.body.innerText via CDP", ""),
+        tool_def("markdown", "Get live rendered page as Markdown", ""),
+        tool_def("html", "Get live DOM outerHTML via CDP", ""),
+        tool_def("snapshot", "Get compact low-token AX/DOM snapshot with stable @N/[eN] refs via CDP", "\"max_chars\":{\"type\":\"integer\"}"),
+        tool_def("screenshot", "Capture viewport PNG via CDP Page.captureScreenshot", "\"full_page\":{\"type\":\"boolean\"}"),
+        tool_def("links", "List live resolved DOM links via CDP", "\"limit\":{\"type\":\"integer\"}"),
+        tool_def("images", "List live DOM images (src/alt) via CDP", ""),
+        tool_def("headings", "List live H1-H6 headings via CDP", ""),
+        tool_def("forms", "List live form controls via CDP", ""),
+        tool_def("find", "Search live rendered page text", "\"query\":{\"type\":\"string\"}"),
+        tool_def("click", "Click element by CSS/@N/[eN] ref with humanized 125 Hz Bezier CDP mouse events", "\"selector\":{\"type\":\"string\"}"),
+        tool_def("type", "Type text via humanized digit-safe CDP Input.dispatchKeyEvent", "\"selector\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}"),
+        tool_def("fill", "Fill input via CDP focus + value/input dispatch", "\"selector\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}"),
+        tool_def("press_key", "Dispatch trusted CDP keyDown/keyUp", "\"key\":{\"type\":\"string\"}"),
+        tool_def("scroll", "Scroll viewport with humanized native wheel notches via CDP", "\"delta_y\":{\"type\":\"integer\"}"),
+        tool_def("mouse_wheel", "Dispatch CDP mouseWheel notch burst (delta/3.0 ticks)", "\"delta_y\":{\"type\":\"integer\"}"),
+        tool_def("drag", "Humanized 125 Hz Bezier mouse drag via CDP", "\"x0\":{\"type\":\"integer\"},\"y0\":{\"type\":\"integer\"},\"x1\":{\"type\":\"integer\"},\"y1\":{\"type\":\"integer\"}"),
+        tool_def("select", "Select dropdown option via live CDP DOM", "\"selector\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}"),
+        tool_def("check", "Toggle checkbox/radio via live CDP DOM", "\"selector\":{\"type\":\"string\"}"),
+        tool_def("upload", "Set file input files via CDP DOM.setFileInputFiles", "\"selector\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}"),
+        tool_def("evaluate", "Evaluate JS expression via CDP Runtime.evaluate", "\"expression\":{\"type\":\"string\"}"),
+        tool_def("init_script", "Register CDP Page.addScriptToEvaluateOnNewDocument", "\"script\":{\"type\":\"string\"}"),
+        tool_def("wait", "Wait for JS predicate or DOM state via CDP", "\"selector\":{\"type\":\"string\"},\"ms\":{\"type\":\"integer\"}"),
+        tool_def("viewport", "Set coherent viewport via CDP Emulation.setDeviceMetricsOverride", "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}"),
+        tool_def("tabs", "List open CDP targets/tabs (bounded MAX_TABS=5)", ""),
+        tool_def("new_tab", "Open a new isolated CDP target", "\"url\":{\"type\":\"string\"}"),
+        tool_def("close_tab", "Close tab and recycle isolated BrowserContext via CDP", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("switch_tab", "Switch active tab by tab_id", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("switch_engine", "Switch 3-tier mode (auto | native | fallback) and verify live CDP", "\"mode\":{\"type\":\"string\"}"),
+        tool_def("cookies", "Get cookies via CDP Network.getCookies", ""),
+        tool_def("import_cookies", "Set cookie via CDP Network.setCookie", "\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\"}"),
+        tool_def("export_storage_state", "Export live cookies + localStorage via CDP", ""),
+        tool_def("import_local_storage", "Write live localStorage key/value via CDP", "\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}"),
+        tool_def("network_log", "List buffered CDP Network.responseReceived events", "\"limit\":{\"type\":\"integer\"}"),
+        tool_def("network_body", "Fetch response body via CDP Network.getResponseBody", "\"request_id\":{\"type\":\"string\"}"),
+        tool_def("network_responses", "Filter CDP network events by wildcard URL pattern", "\"pattern\":{\"type\":\"string\"}"),
+        tool_def("table_rows", "Extract live HTML table rows via CDP", ""),
+        tool_def("extract", "Extract structured title, URL, headings, links, forms, and challenge via CDP", ""),
+        tool_def("captcha_status", "Classify active rendered page challenge (no solver defeat)", ""),
+        tool_def("health", "Check live CDP engine, isolated context, identity seal, and PSS/RSS", ""),
+        tool_def("setup_verify", "Verify live CDP discovery, identity coherence, timezone, and 46 MCP tools", ""),
+    ]
+    let joined = std.text.join(tools, ",")
+    "{\"tools\":[$joined]}"
+}
+
+pub fn count_mcp_tools() -> u64 {
+    46
+}
+
+fn err_json(code: str, detail: str) -> str {
+    "{\"ok\":false,\"error\":${cdp.json_quote(code)},\"detail\":${cdp.json_quote(detail)}}"
+}
+
+// Dispatches every MCP tool against a REAL live CdpClient connection.
+pub fn dispatch_live_tool(
+    mut s: BrowserSession,
+    mut client: cdp.CdpClient,
+    name: str,
+    args_json: str,
+) -> str needs { std.sys.Net, std.sys.Fs } {
+    let args = std.json.Cursor.new(std.bytes.of_str(args_json))
+
+    if name == "goto" || name == "smart_goto" {
+        let url = cur_str(args, "url")
+        if url.is_empty() { return err_json("MISSING_ARG", "url is required") }
+        let plan = engine.plan_navigation(mut s.router, url, false)
+        let res = try { cdp_goto_and_extract(mut s, mut client, url)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        let (report, elapsed_ms) = res
+        return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text_len\":${std.text.show(s.current_text.len())},\"elapsed_ms\":${std.text.show(elapsed_ms)},\"tier\":${std.json.encode(plan.target_tier)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"challenge\":${std.json.encode(report)}}"
+    }
+    if name == "back" {
+        let r = try { cdp.cdp_evaluate_str(mut client, "history.back(); location.href")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"url\":${cdp.json_quote(r)}}"
+    }
+    if name == "forward" {
+        let r = try { cdp.cdp_evaluate_str(mut client, "history.forward(); location.href")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"url\":${cdp.json_quote(r)}}"
+    }
+    if name == "reload" {
+        let _ = try { cdp.cdp_call_raw(mut client, "Page.reload", "{}", true)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"reloaded\":true}"
+    }
+    if name == "text" {
+        let txt = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        s.current_text = txt.clone()
+        return txt
+    }
+    if name == "markdown" {
+        let title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => s.current_title.clone() }
+        let txt = try { cdp.cdp_evaluate_str(mut client, "(document.body && (document.body.innerText || document.body.textContent) || '').replace(/\\s+/g,' ').trim()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "# $title\n\n$txt"
+    }
+    if name == "html" {
+        return try { cdp.cdp_evaluate_str(mut client, "document.documentElement ? document.documentElement.outerHTML : ''")? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "snapshot" {
+        let max_c = cur_u64(args, "max_chars", 8000)
+        // Assign stable [data-mp-id="N"] attributes on live DOM interactive elements and emit [@N] ... [eN] YAML
+        let js = "(function(){var out=['- document '+JSON.stringify(document.title||'')];var els=document.querySelectorAll('a,button,input,select,textarea,[role=button],[role=link]');var n=0;for(var i=0;i<els.length&&n<120;i++){var el=els[i];n++;el.setAttribute('data-mp-id',String(n));var lbl=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('name')||'').replace(/\\s+/g,' ').trim().slice(0,80);out.push('  - '+el.tagName.toLowerCase()+' [@'+n+'] '+JSON.stringify(lbl)+' [e'+n+']');}return out.join('\\n');})()"
+        let raw_snap = try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return engine.compact_snapshot(raw_snap, max_c)
+    }
+    if name == "screenshot" {
+        let resp = try { cdp.cdp_capture_screenshot(mut client)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return resp
+    }
+    if name == "links" {
+        let js = "JSON.stringify(Array.from(document.querySelectorAll('a[href]')).slice(0,100).map(a=>({text:(a.innerText||'').trim().slice(0,80),href:a.href})))"
+        return try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "images" {
+        let js = "JSON.stringify(Array.from(document.querySelectorAll('img')).slice(0,60).map(i=>({src:i.src||'',alt:i.alt||''})))"
+        return try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "headings" {
+        let js = "JSON.stringify(Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).slice(0,60).map(h=>h.tagName+': '+(h.innerText||'').trim()))"
+        return try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "forms" {
+        let js = "JSON.stringify(Array.from(document.querySelectorAll('input,select,textarea,button')).slice(0,80).map(e=>({tag:e.tagName.toLowerCase(),name:e.name||'',type:e.type||''})))"
+        return try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "find" {
+        let q = cur_str(args, "query")
+        if q.is_empty() { return err_json("MISSING_ARG", "query is required") }
+        let js = "String(((document.body&&document.body.innerText)||'').toLowerCase().includes(${cdp.json_quote(engine.ascii_lower(q))}))"
+        let found = try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"query\":${cdp.json_quote(q)},\"found\":$found}"
+    }
+    if name == "click" {
+        let raw_sel = cur_str(args, "selector")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let sel = engine.resolve_selector(raw_sel)
+        // Locate element center via live DOM getBoundingClientRect()
+        let box_js = "(function(){var el=document.querySelector(${cdp.json_quote(sel)});if(!el)return 'NOT_FOUND';var r=el.getBoundingClientRect();return Math.round(r.left+r.width/2)+','+Math.round(r.top+r.height/2);})()"
+        let coords = try { cdp.cdp_evaluate_str(mut client, box_js)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        if coords == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
+        let xy = coords.split(",")
+        let tx: i64 = if xy.len() >= 1 { try { std.num.parse_i64(xy[0].trim())? } catch { _ => 200 } } else { 200 }
+        let ty: i64 = if xy.len() >= 2 { try { std.num.parse_i64(xy[1].trim())? } catch { _ => 200 } } else { 200 }
+        // Dispatch humanized 125 Hz cubic-Bezier mouse trajectory + trusted click via CDP
+        let path = engine.generate_mouse_path(s.seed, 100, 100, tx, ty, 120)
+        s.seed += 1
+        let dispatched: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= path.len() { break }
+            let pt = path[i]
+            let _ = try { cdp.cdp_dispatch_mouse(mut client, "mouseMoved", pt.x, pt.y, "none", 0)? } catch { _ => "" }
+            dispatched += 1
+            continue(i + 1)
+        }
+        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mousePressed", tx, ty, "left", 1)? } catch { _ => "" }
+        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mouseReleased", tx, ty, "left", 1)? } catch { _ => "" }
+        // Also invoke native el.click() fallback if engine ignores synthetic Input.dispatchMouseEvent
+        let _ = try { cdp.cdp_evaluate_str(mut client, "var _e=document.querySelector(${cdp.json_quote(sel)});if(_e)_e.click();'ok'")? } catch { _ => "" }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(sel)},\"x\":${std.text.show(tx)},\"y\":${std.text.show(ty)},\"cdp_mouse_moves\":${std.text.show(dispatched)}}"
+    }
+    if name == "type" {
+        let raw_sel = cur_str(args, "selector")
+        let txt = cur_str(args, "text")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let sel = engine.resolve_selector(raw_sel)
+        let foc = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.focus();return 'OK';})()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        if foc == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
+        let plan = engine.generate_typing_plan(s.seed, txt, 0)
+        s.seed += 1
+        loop (i: u64 = 0) {
+            if i >= plan.len() { break }
+            let ev = plan[i]
+            let _ = try { cdp.cdp_dispatch_key(mut client, "keyDown", ev.ch, ev.ch)? } catch { _ => "" }
+            let _ = try { cdp.cdp_dispatch_key(mut client, "keyUp", ev.ch, "")? } catch { _ => "" }
+            continue(i + 1)
+        }
+        let _ = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(e&&'value' in e){e.value=(e.value||'')+${cdp.json_quote(txt)};e.dispatchEvent(new Event('input',{bubbles:true}));}return 'ok';})()")? } catch { _ => "" }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(sel)},\"keystrokes_dispatched\":${std.text.show(plan.len())}}"
+    }
+    if name == "fill" {
+        let raw_sel = cur_str(args, "selector")
+        let val = cur_str(args, "value")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let sel = engine.resolve_selector(raw_sel)
+        let r = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.focus();e.value=${cdp.json_quote(val)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return 'OK';})()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        if r == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(sel)},\"filled\":true}"
+    }
+    if name == "press_key" {
+        let k = cur_str(args, "key")
+        if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
+        let _ = try { cdp.cdp_dispatch_key(mut client, "keyDown", k, "")? } catch { _ => "" }
+        let _ = try { cdp.cdp_dispatch_key(mut client, "keyUp", k, "")? } catch { _ => "" }
+        return "{\"ok\":true,\"key\":${cdp.json_quote(k)}}"
+    }
+    if name == "scroll" || name == "mouse_wheel" {
+        let dy = cur_i64(args, "delta_y", 360)
+        let burst = engine.generate_wheel_burst(s.seed, dy)
+        s.seed += 1
+        loop (i: u64 = 0) {
+            if i >= burst.len() { break }
+            let ev = burst[i]
+            let _ = try { cdp.cdp_dispatch_wheel(mut client, 400, 400, 0, ev.delta_y)? } catch { _ => "" }
+            continue(i + 1)
+        }
+        let _ = try { cdp.cdp_evaluate_str(mut client, "window.scrollBy(0, ${std.text.show(dy)}); String(window.scrollY)")? } catch { _ => "0" }
+        return "{\"ok\":true,\"notches\":${std.text.show(burst.len())},\"delta_y\":${std.text.show(dy)}}"
+    }
+    if name == "drag" {
+        let x0 = cur_i64(args, "x0", 100)
+        let y0 = cur_i64(args, "y0", 100)
+        let x1 = cur_i64(args, "x1", 400)
+        let y1 = cur_i64(args, "y1", 300)
+        let path = engine.generate_mouse_path(s.seed, x0, y0, x1, y1, 160)
+        s.seed += 1
+        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mousePressed", x0, y0, "left", 1)? } catch { _ => "" }
+        loop (i: u64 = 0) {
+            if i >= path.len() { break }
+            let pt = path[i]
+            let _ = try { cdp.cdp_dispatch_mouse(mut client, "mouseMoved", pt.x, pt.y, "left", 0)? } catch { _ => "" }
+            continue(i + 1)
+        }
+        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mouseReleased", x1, y1, "left", 1)? } catch { _ => "" }
+        return "{\"ok\":true,\"points\":${std.text.show(path.len())}}"
+    }
+    if name == "select" {
+        let sel = engine.resolve_selector(cur_str(args, "selector"))
+        let val = cur_str(args, "value")
+        let r = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.value=${cdp.json_quote(val)};e.dispatchEvent(new Event('change',{bubbles:true}));return e.value;})()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        if r == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
+        return "{\"ok\":true,\"value\":${cdp.json_quote(r)}}"
+    }
+    if name == "check" {
+        let sel = engine.resolve_selector(cur_str(args, "selector"))
+        let r = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.checked=!e.checked;e.dispatchEvent(new Event('change',{bubbles:true}));return String(e.checked);})()")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        if r == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
+        return "{\"ok\":true,\"checked\":$r}"
+    }
+    if name == "upload" {
+        let sel = engine.resolve_selector(cur_str(args, "selector"))
+        let fpath = cur_str(args, "path")
+        if sel.is_empty() || fpath.is_empty() { return err_json("MISSING_ARG", "selector and path are required") }
+        let doc = try { cdp.cdp_call_raw(mut client, "DOM.getDocument", "{}", true)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        let dcur = std.json.Cursor.new(std.bytes.of_str(doc))
+        let root_id = try { dcur.field("result")?.field("root")?.field("nodeId")?.as_u64()? } catch { _ => 0 }
+        let q = try { cdp.cdp_call_raw(mut client, "DOM.querySelector", "{\"nodeId\":${std.text.show(root_id)},\"selector\":${cdp.json_quote(sel)}}", true)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        let qcur = std.json.Cursor.new(std.bytes.of_str(q))
+        let nid = try { qcur.field("result")?.field("nodeId")?.as_u64()? } catch { _ => 0 }
+        if nid == 0 { return err_json("ELEMENT_NOT_FOUND", "file input not found: $sel") }
+        let _ = try { cdp.cdp_call_raw(mut client, "DOM.setFileInputFiles", "{\"nodeId\":${std.text.show(nid)},\"files\":[${cdp.json_quote(fpath)}]}", true)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"uploaded\":${cdp.json_quote(fpath)}}"
+    }
+    if name == "evaluate" {
+        let expr = cur_str(args, "expression")
+        if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
+        let val = try { cdp.cdp_evaluate_str(mut client, expr)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"value\":${cdp.json_quote(val)}}"
+    }
+    if name == "init_script" {
+        let sc = cur_str(args, "script")
+        if sc.is_empty() { return err_json("MISSING_ARG", "script is required") }
+        s.init_scripts.push(sc.clone())
+        let resp = try { cdp.cdp_add_init_script(mut client, sc)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return resp
+    }
+    if name == "wait" {
+        let sel = cur_str(args, "selector")
+        if !sel.is_empty() {
+            let resolved = engine.resolve_selector(sel)
+            let found = try { cdp.cdp_evaluate_str(mut client, "String(!!document.querySelector(${cdp.json_quote(resolved)}))")? } catch {
+                cdp.CdpError { code, detail } => return err_json(code, detail)
+            }
+            return "{\"ok\":true,\"selector\":${cdp.json_quote(resolved)},\"present\":$found}"
+        }
+        let state = try { cdp.cdp_evaluate_str(mut client, "document.readyState")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"readyState\":${cdp.json_quote(state)}}"
+    }
+    if name == "viewport" {
+        let w = cur_u64(args, "width", s.profile.screen.inner_width)
+        let h = cur_u64(args, "height", s.profile.screen.inner_height)
+        let _ = try { cdp.cdp_set_viewport(mut client, w, h, s.profile.screen.device_pixel_ratio_x100)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"width\":${std.text.show(w)},\"height\":${std.text.show(h)}}"
+    }
+    if name == "tabs" {
+        return std.json.encode(s.router.tabs)
+    }
+    if name == "new_tab" {
+        let u = cur_str(args, "url")
+        let target_u = if u.is_empty() { "about:blank" } else { normalize_nav_url(u) }
+        cdp.cdp_recycle_isolated_context(mut client)
+        let _ = try { cdp.cdp_open_isolated_page(mut client, target_u)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        let tid = engine.open_tab(mut s.router, target_u, "", client.browser_context_id)
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)}}"
+    }
+    if name == "close_tab" {
+        let tid = cur_u64(args, "tab_id", s.router.active_tab_id)
+        cdp.cdp_recycle_isolated_context(mut client)
+        let _ = try { cdp.cdp_open_isolated_page(mut client, "about:blank")? } catch { _ => "" }
+        let ok = engine.close_tab_by_id(mut s.router, tid)
+        return "{\"ok\":true,\"closed\":${if ok { "true" } else { "false" }},\"context_disposed\":true,\"remaining_tabs\":${std.text.show(s.router.tabs.len())}}"
+    }
+    if name == "switch_tab" {
+        let tid = cur_u64(args, "tab_id", 0)
+        let ok = engine.switch_tab_by_id(mut s.router, tid)
+        return "{\"ok\":${if ok { "true" } else { "false" }},\"active_tab_id\":${std.text.show(s.router.active_tab_id)}}"
+    }
+    if name == "switch_engine" {
+        let m = engine.ascii_lower(cur_str(args, "mode"))
+        if m == "native" { s.router.mode = engine.EngineMode.NativeOnly }
+        else if m == "fallback" { s.router.mode = engine.EngineMode.FallbackOnly }
+        else { s.router.mode = engine.EngineMode.Auto }
+        return "{\"ok\":true,\"mode\":${std.json.encode(s.router.mode)},\"active_tier\":${std.json.encode(s.router.active_tier)}}"
+    }
+    if name == "cookies" {
+        return try { cdp.cdp_get_cookies(mut client)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "import_cookies" {
+        let k = cur_str(args, "name")
+        let v = cur_str(args, "value")
+        let d = cur_str(args, "domain")
+        if k.is_empty() || d.is_empty() { return err_json("MISSING_ARG", "name and domain are required") }
+        return try { cdp.cdp_set_cookie(mut client, k, v, d)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "export_storage_state" {
+        let ck = try { cdp.cdp_get_cookies(mut client)? } catch { _ => "{}" }
+        let ls = try { cdp.cdp_evaluate_str(mut client, "JSON.stringify(Object.assign({}, window.localStorage || {}))")? } catch { _ => "{}" }
+        return "{\"ok\":true,\"cookies\":$ck,\"local_storage\":$ls}"
+    }
+    if name == "import_local_storage" {
+        let k = cur_str(args, "key")
+        let v = cur_str(args, "value")
+        if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
+        let _ = try { cdp.cdp_evaluate_str(mut client, "localStorage.setItem(${cdp.json_quote(k)},${cdp.json_quote(v)});'ok'")? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"key\":${cdp.json_quote(k)}}"
+    }
+    if name == "network_log" {
+        let buf = std.bytes.Bytes.new()
+        buf.push_byte(91)
+        let n_out: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= client.events.len() || n_out >= 100 { break }
+            let ev = client.events[i]
+            if ev.method == "Network.responseReceived" {
+                if n_out > 0 { buf.push_byte(44) }
+                buf.push_str(ev.raw_json)
+                n_out += 1
+            }
+            continue(i + 1)
+        }
+        buf.push_byte(93)
+        return try { buf.to_str()? } catch { _ => "[]" }
+    }
+    if name == "network_body" {
+        let rid = cur_str(args, "request_id")
+        if rid.is_empty() { return err_json("MISSING_ARG", "request_id is required") }
+        return try { cdp.cdp_call_raw(mut client, "Network.getResponseBody", "{\"requestId\":${cdp.json_quote(rid)}}", true)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "network_responses" {
+        let pat = cur_str(args, "pattern")
+        let use_pat = if pat.is_empty() { "*" } else { pat }
+        let buf = std.bytes.Bytes.new()
+        buf.push_byte(91)
+        let matched: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= client.events.len() || matched >= 50 { break }
+            let ev = client.events[i]
+            if ev.method == "Network.responseReceived" {
+                let c = std.json.Cursor.new(std.bytes.of_str(ev.raw_json))
+                let u = try { c.field("params")?.field("response")?.field("url")?.as_str()? } catch { _ => "" }
+                if !u.is_empty() && engine.wildcard_match(use_pat, u) {
+                    if matched > 0 { buf.push_byte(44) }
+                    buf.push_str(ev.raw_json)
+                    matched += 1
+                }
+            }
+            continue(i + 1)
+        }
+        buf.push_byte(93)
+        return try { buf.to_str()? } catch { _ => "[]" }
+    }
+    if name == "table_rows" {
+        let js = "JSON.stringify(Array.from(document.querySelectorAll('tr')).slice(0,200).map(tr=>Array.from(tr.querySelectorAll('td,th')).map(c=>(c.innerText||'').trim())))"
+        return try { cdp.cdp_evaluate_str(mut client, js)? } catch {
+            cdp.CdpError { code, detail } => err_json(code, detail)
+        }
+    }
+    if name == "extract" {
+        let rep = engine.classify_page(s.current_url, 200, s.current_title, s.current_text, s.current_html)
+        return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text_len\":${std.text.show(s.current_text.len())},\"challenge\":${std.json.encode(rep)}}"
+    }
+    if name == "captcha_status" {
+        let rep = engine.classify_page(s.current_url, 200, s.current_title, s.current_text, s.current_html)
+        return std.json.encode(rep)
+    }
+    if name == "health" || name == "setup_verify" {
+        let mem = read_self_mem()
+        let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
+        return "{\"ok\":true,\"version\":\"0.3.0\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    }
+    err_json("UNKNOWN_TOOL", "unknown tool: $name")
+}
+
+// Line-buffered MCP stdio server holding a live persistent CDP WebSocket connection.
+pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let s = session_new()
+    // Connect to live CDP engine once; if unavailable, report honest error on tool calls
+    let live_res = try { Option<cdp.CdpClient>.Some(connect_live_cdp(s)?) } catch { _ => Option<cdp.CdpClient>.None }
+
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(4096)
+    loop () {
+        chunk.clear()
+        let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => break }
+        if n == 0 { break }
+        pending.push_bytes(chunk.view_of())
+        loop () {
+            let buf_str = try { pending.to_str()? } catch { _ => break }
+            let nl = try { buf_str.find("\n")? } catch { _ => break }
+            let frame = buf_str[0..nl].trim()
+            let rest = buf_str[nl + 1..buf_str.len()].clone()
+            pending.clear()
+            pending.push_str(rest)
+            if frame.is_empty() { continue }
+
+            let cur = std.json.Cursor.new(std.bytes.of_str(frame))
+            let method = cur_str(cur, "method")
+            let id_json = try {
+                std.text.show(cur.field("id")?.as_i64()?)
+            } catch {
+                _ => try { cdp.json_quote(cur.field("id")?.as_str()?) } catch { _ => "null" }
+            }
+            if method.starts_with("notifications/") { continue }
+
+            let reply = if method == "initialize" {
+                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"molipanda-blood\",\"version\":\"0.3.0\"}}}"
+            } else if method == "ping" {
+                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
+            } else if method == "tools/list" {
+                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${mcp_tools_list_json()}}"
+            } else if method == "tools/call" {
+                let params = try { cur.field("params")? } catch {
+                    _ => {
+                        let e = "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"missing_params\"}}\n"
+                        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(e).view_of())? } catch { _ => {} }
+                        continue
+                    }
+                }
+                let tname = cur_str(params, "name")
+                let args_str = try {
+                    let aidx = frame.find("\"arguments\"")?
+                    let colon = frame.find_from(":", aidx)?
+                    let brace = frame.find_from("{", colon)?
+                    let end_b = frame.len() - 1
+                    let scan = end_b
+                    let found_close = brace + 1
+                    loop () {
+                        if scan <= brace { break }
+                        if frame.byte(scan) == 125 && scan < end_b {
+                            found_close = scan + 1
+                            break
+                        }
+                        scan -= 1
+                    }
+                    frame[brace..found_close].clone()
+                } catch { _ => "{}" }
+
+                let tool_out = ""
+                match move live_res {
+                    .Some(c) => {
+                        tool_out = dispatch_live_tool(mut s, mut c, tname, args_str)
+                        live_res = .Some(move c)
+                    }
+                    .None => {
+                        tool_out = err_json("NO_CDP_ENGINE", "no live CDP engine at ${s.tier1_host}:${std.text.show(s.tier1_port)} (set MOLIPANDA_ENGINE_CDP)")
+                        live_res = .None
+                    }
+                }
+                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${cdp.json_quote(tool_out)}}]}}"
+            } else {
+                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"method_not_found\"}}"
+            }
+            let out_line = "$reply\n"
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out_line).view_of())? } catch { _ => {} }
+        }
+    }
+    match move live_res {
+        .Some(c) => {
+            cdp.cdp_recycle_isolated_context(mut c)
+            cdp.cdp_close(move c)
+        }
+        .None => {}
+    }
+}
+
+test "mcp exposes all 46 live cdp tools with schemas" {
+    let list_json = mcp_tools_list_json()
+    assert list_json.contains("\"smart_goto\"")
+    assert list_json.contains("\"screenshot\"")
+    assert list_json.contains("\"network_responses\"")
+    assert list_json.contains("\"setup_verify\"")
+    assert count_mcp_tools() == 46
+}

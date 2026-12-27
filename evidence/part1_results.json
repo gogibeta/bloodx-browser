@@ -1,0 +1,38 @@
+{
+  "lp_idle_pss_kb": 17140,
+  "counts": {
+    "suite1_blood_native": {
+      "executed": 22,
+      "passed": 22,
+      "failed": 0
+    },
+    "suite2_ws_cdp_wire": {
+      "executed": 120,
+      "passed": 120,
+      "failed": 0
+    },
+    "suite3_failure_spa_challenge_isolation": {
+      "executed": 170,
+      "passed": 170,
+      "failed": 0,
+      "recycle_pss_kb": {
+        "before": 42272,
+        "peak": 42272,
+        "after": 41672
+      }
+    },
+    "suite4_mcp_46_tools": {
+      "executed": 368,
+      "passed": 368,
+      "failed": 0,
+      "live_ok_tools": 45,
+      "honest_err_tools": 1
+    },
+    "suite5_identity_humanize": {
+      "executed": 200,
+      "passed": 200,
+      "failed": 0
+    }
+  },
+  "failures": []
+}

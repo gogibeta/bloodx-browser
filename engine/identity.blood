@@ -1,0 +1,287 @@
+namespace engine
+
+// Coherent single-object browser identity profile.
+// Adapted from:
+// - lexmount/moli: moli-browser-profile/src/identity.rs (BrowserIdentityProfile)
+// - gogibeta/molipanda: patches/moli-1.1.32-linux-webgl-native.patch (OS-matched WindowSurfaceProfile)
+// - daijro/camoucat: browser/patches/window-setter-seal.patch & docs/HOST-PARITY.md (seal-before-script, zero noise)
+// - h4ckf0r0day/obscura: crates/obscura-net/src/stealth_platform.rs (UA/Client-Hints/TLS single source of truth)
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TargetOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct ScreenGeometry {
+    pub width: u64,
+    pub height: u64,
+    pub avail_width: u64,
+    pub avail_height: u64,
+    pub outer_width: u64,
+    pub outer_height: u64,
+    pub inner_width: u64,
+    pub inner_height: u64,
+    pub color_depth: u64,
+    pub device_pixel_ratio_x100: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WebGlProfile {
+    pub unmasked_vendor: str,
+    pub unmasked_renderer: str,
+    pub max_texture_size: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct IdentityProfile {
+    pub os: TargetOs,
+    pub user_agent: str,
+    pub navigator_platform: str,
+    pub sec_ch_ua_platform: str,
+    pub sec_ch_ua_platform_version: str,
+    pub chrome_major: u64,
+    pub chrome_full_version: str,
+    pub architecture: str,
+    pub bitness: u64,
+    pub accept_language: str,
+    pub locale: str,
+    pub timezone: str,
+    pub timezone_offset_min: i64,
+    pub hardware_concurrency: u64,
+    pub device_memory_gb: u64,
+    pub max_touch_points: u64,
+    pub screen: ScreenGeometry,
+    pub webgl: WebGlProfile,
+    pub voice_count: u64,
+    pub font_count: u64,
+    pub webdriver: bool,
+    pub stock_parity_no_noise: bool,
+    pub sealed: bool,
+}
+
+@derive(Eq, Show)
+pub struct CoherenceError {
+    pub code: str,
+    pub detail: str,
+}
+
+pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
+    IdentityProfile {
+        os: TargetOs.Linux,
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        navigator_platform: "Linux x86_64",
+        sec_ch_ua_platform: "Linux",
+        sec_ch_ua_platform_version: "6.12.0",
+        chrome_major: 145,
+        chrome_full_version: "145.0.7632.117",
+        architecture: "x86",
+        bitness: 64,
+        accept_language: "en-US,en;q=0.9",
+        locale: "en-US",
+        timezone: timezone.clone(),
+        timezone_offset_min: tz_offset_min,
+        hardware_concurrency: 8,
+        device_memory_gb: 8,
+        max_touch_points: 0,
+        screen: ScreenGeometry {
+            width: 1920,
+            height: 1080,
+            avail_width: 1920,
+            avail_height: 1048,
+            outer_width: 1920,
+            outer_height: 1048,
+            inner_width: 1920,
+            inner_height: 963,
+            color_depth: 24,
+            device_pixel_ratio_x100: 100,
+        },
+        webgl: WebGlProfile {
+            unmasked_vendor: "Intel",
+            unmasked_renderer: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+            max_texture_size: 16384,
+        },
+        voice_count: 4,
+        font_count: 8,
+        webdriver: false,
+        stock_parity_no_noise: true,
+        sealed: false,
+    }
+}
+
+pub fn windows_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
+    IdentityProfile {
+        os: TargetOs.Windows,
+        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        navigator_platform: "Win32",
+        sec_ch_ua_platform: "Windows",
+        sec_ch_ua_platform_version: "19.0.0",
+        chrome_major: 145,
+        chrome_full_version: "145.0.7632.117",
+        architecture: "x86",
+        bitness: 64,
+        accept_language: "en-US,en;q=0.9",
+        locale: "en-US",
+        timezone: timezone.clone(),
+        timezone_offset_min: tz_offset_min,
+        hardware_concurrency: 8,
+        device_memory_gb: 8,
+        max_touch_points: 0,
+        screen: ScreenGeometry {
+            width: 1920,
+            height: 1080,
+            avail_width: 1920,
+            avail_height: 1040,
+            outer_width: 1920,
+            outer_height: 1040,
+            inner_width: 1920,
+            inner_height: 955,
+            color_depth: 24,
+            device_pixel_ratio_x100: 100,
+        },
+        webgl: WebGlProfile {
+            unmasked_vendor: "Google Inc. (Intel)",
+            unmasked_renderer: "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            max_texture_size: 16384,
+        },
+        voice_count: 4,
+        font_count: 35,
+        webdriver: false,
+        stock_parity_no_noise: true,
+        sealed: false,
+    }
+}
+
+// Fail-closed coherence validator: rejects impossible trait combinations,
+// self-identifying UAs, webdriver leaks, geometry inversions, blank WebGL,
+// and missing timezones before any page script can observe them.
+pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
+    if p.webdriver {
+        fail CoherenceError { code: "WEBDRIVER_LEAK", detail: "navigator.webdriver must be false natively" }
+    }
+    if !p.stock_parity_no_noise {
+        fail CoherenceError { code: "NOISE_FORBIDDEN", detail: "fake canvas/audio noise triggers CreepJS lies" }
+    }
+    let ua_low = p.user_agent.clone()
+    if ua_low.contains("HeadlessChrome") || ua_low.contains("blood-browser") || ua_low.contains("Hemoglobin") || ua_low.contains("Lightpanda") {
+        fail CoherenceError { code: "SELF_ID_UA", detail: "user agent must not self-identify as headless/custom bot" }
+    }
+    match p.os {
+        TargetOs.Linux => {
+            if p.navigator_platform != "Linux x86_64" || p.sec_ch_ua_platform != "Linux" {
+                fail CoherenceError { code: "OS_PLATFORM_MISMATCH", detail: "Linux profile requires Linux x86_64 and Sec-CH-UA-Platform Linux" }
+            }
+            if !p.user_agent.contains("Linux") {
+                fail CoherenceError { code: "OS_UA_MISMATCH", detail: "Linux profile UA must contain Linux" }
+            }
+        }
+        TargetOs.Windows => {
+            if p.navigator_platform != "Win32" || p.sec_ch_ua_platform != "Windows" {
+                fail CoherenceError { code: "OS_PLATFORM_MISMATCH", detail: "Windows profile requires Win32 and Sec-CH-UA-Platform Windows" }
+            }
+            if !p.user_agent.contains("Windows NT") {
+                fail CoherenceError { code: "OS_UA_MISMATCH", detail: "Windows profile UA must contain Windows NT" }
+            }
+        }
+        TargetOs.MacOs => {
+            if p.navigator_platform != "MacIntel" || p.sec_ch_ua_platform != "macOS" {
+                fail CoherenceError { code: "OS_PLATFORM_MISMATCH", detail: "macOS profile requires MacIntel and Sec-CH-UA-Platform macOS" }
+            }
+            if !p.user_agent.contains("Macintosh") {
+                fail CoherenceError { code: "OS_UA_MISMATCH", detail: "macOS profile UA must contain Macintosh" }
+            }
+        }
+    }
+    // Screen geometry invariants (measured passing geometry: 1080 > 1048 > 963)
+    if p.screen.height == 0 || p.screen.width == 0 {
+        fail CoherenceError { code: "ZERO_SCREEN", detail: "screen dimensions must be non-zero" }
+    }
+    if p.screen.avail_height > p.screen.height || p.screen.avail_width > p.screen.width {
+        fail CoherenceError { code: "AVAIL_EXCEEDS_SCREEN", detail: "availHeight/availWidth cannot exceed screen height/width" }
+    }
+    if p.screen.inner_height > p.screen.outer_height || p.screen.inner_width > p.screen.outer_width {
+        fail CoherenceError { code: "INNER_EXCEEDS_OUTER", detail: "inner viewport cannot exceed outer window dimensions" }
+    }
+    if p.screen.outer_height > p.screen.avail_height {
+        fail CoherenceError { code: "OUTER_EXCEEDS_AVAIL", detail: "outerHeight should fit within availHeight" }
+    }
+    // WebGL coherence (blank/null WebGL or tiny MAX_TEXTURE_SIZE is a tell)
+    if p.webgl.unmasked_vendor.is_empty() || p.webgl.unmasked_renderer.is_empty() {
+        fail CoherenceError { code: "BLANK_WEBGL", detail: "WebGL unmasked vendor and renderer must be populated" }
+    }
+    if p.webgl.max_texture_size < 8192 {
+        fail CoherenceError { code: "LOW_WEBGL_TEX", detail: "MAX_TEXTURE_SIZE must be >= 8192 (16384 recommended)" }
+    }
+    // Timezone fail-closed (Camoucat rule: never silently leak empty/unknown TZ)
+    if p.timezone.is_empty() {
+        fail CoherenceError { code: "EMPTY_TIMEZONE", detail: "timezone must be resolved (GeoIP or explicit) before launch" }
+    }
+    if p.hardware_concurrency == 0 || p.hardware_concurrency > 64 {
+        fail CoherenceError { code: "BAD_CONCURRENCY", detail: "hardwareConcurrency out of realistic desktop bounds" }
+    }
+}
+
+pub fn seal_identity(move p: IdentityProfile) -> IdentityProfile fails { CoherenceError } {
+    validate_identity(p)?
+    let out = p
+    out.sealed = true
+    out
+}
+
+// GREASE Sec-CH-UA header derived coherently from chrome_major.
+pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
+    let major = std.text.show(p.chrome_major)
+    "\"Not:A-Brand\";v=\"99\", \"Google Chrome\";v=\"$major\", \"Chromium\";v=\"$major\""
+}
+
+// Coherent worker/service-worker sync payload so Dedicated/Shared/Service Workers
+// never desync platform, timezone, or concurrency from the main realm.
+pub fn worker_sync_json(p: IdentityProfile) -> str {
+    std.json.encode(p)
+}
+
+test "linux profile validates and seals cleanly" {
+    let p = linux_desktop_profile("America/Los_Angeles", 480)
+    let sealed = seal_identity(move p)?
+    assert sealed.sealed == true
+    assert sealed.webdriver == false
+    assert format_sec_ch_ua(sealed).contains("145")
+}
+
+test "inconsistent os and platform fails closed" {
+    let bad = linux_desktop_profile("America/Los_Angeles", 480)
+    bad.navigator_platform = "Win32"
+    let failed = try {
+        validate_identity(bad)?
+        false
+    } catch {
+        CoherenceError { code, .. } => code == "OS_PLATFORM_MISMATCH"
+    }
+    assert failed == true
+}
+
+test "inverted screen geometry fails closed" {
+    let bad = linux_desktop_profile("Europe/Paris", -60)
+    bad.screen.inner_height = 1060
+    let failed = try {
+        validate_identity(bad)?
+        false
+    } catch {
+        CoherenceError { code, .. } => code == "INNER_EXCEEDS_OUTER"
+    }
+    assert failed == true
+}
+
+test "self-identifying ua fails closed" {
+    let bad = linux_desktop_profile("America/New_York", 300)
+    bad.user_agent = "Mozilla/5.0 (X11; Linux x86_64) Chrome/151.0.0.0 blood-browser/0.1"
+    let failed = try {
+        validate_identity(bad)?
+        false
+    } catch {
+        CoherenceError { code, .. } => code == "SELF_ID_UA"
+    }
+    assert failed == true
+}

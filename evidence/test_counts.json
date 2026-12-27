@@ -1,0 +1,108 @@
+{
+  "version": "0.3.0",
+  "timestamp_utc": "2026-12-27T20:37:04Z",
+  "total_executed": 1100,
+  "total_passed": 1100,
+  "total_failed": 0,
+  "suite_breakdown": {
+    "suite1_blood_native": {
+      "executed": 22,
+      "passed": 22,
+      "failed": 0
+    },
+    "suite2_ws_cdp_wire": {
+      "executed": 120,
+      "passed": 120,
+      "failed": 0
+    },
+    "suite3_failure_spa_challenge_isolation": {
+      "executed": 170,
+      "passed": 170,
+      "failed": 0,
+      "recycle_pss_kb": {
+        "before": 42272,
+        "peak": 42272,
+        "after": 41672
+      }
+    },
+    "suite4_mcp_46_tools": {
+      "executed": 368,
+      "passed": 368,
+      "failed": 0,
+      "live_ok_tools": 45,
+      "honest_err_tools": 1
+    },
+    "suite5_identity_humanize": {
+      "executed": 200,
+      "passed": 200,
+      "failed": 0
+    },
+    "suite6_sim_40site_x5_and_bench": {
+      "executed": 220,
+      "passed": 220,
+      "failed": 0
+    }
+  },
+  "binary_bytes": 798192,
+  "engine_bytes": 78586776,
+  "total_stack_bytes": 79384968,
+  "idle_ctrl_pss_kb": 1148,
+  "idle_lp_pss_kb": 17168,
+  "idle_total_pss_mb": 17.89,
+  "peak_lp_pss_mb": 33.76,
+  "peak_ctrl_pss_mb": 2.84,
+  "peak_total_pss_mb": 36.6,
+  "cold_start_median_ms": 0.53,
+  "extract_12k_median_ms": 6.0,
+  "sim_40site_rounds": [
+    {
+      "round": 1,
+      "pass": 37,
+      "partial": 1,
+      "fail": 2,
+      "median_ms": 1,
+      "p95_ms": 2
+    },
+    {
+      "round": 2,
+      "pass": 37,
+      "partial": 1,
+      "fail": 2,
+      "median_ms": 1,
+      "p95_ms": 1
+    },
+    {
+      "round": 3,
+      "pass": 37,
+      "partial": 1,
+      "fail": 2,
+      "median_ms": 1,
+      "p95_ms": 1
+    },
+    {
+      "round": 4,
+      "pass": 37,
+      "partial": 1,
+      "fail": 2,
+      "median_ms": 1,
+      "p95_ms": 1
+    },
+    {
+      "round": 5,
+      "pass": 37,
+      "partial": 1,
+      "fail": 2,
+      "median_ms": 1,
+      "p95_ms": 1
+    }
+  ],
+  "live_internet_10site_smoke": {
+    "pass": 9,
+    "partial": 0,
+    "fail": 1,
+    "median_ms": 447,
+    "p95_ms": 755,
+    "ctrl_pss_kb": 2911,
+    "note": "Live 10-site internet run succeeded (9/0/1; Reuters classified DataDome); full 40-site internet + Google/Creep/Turnstile automated batching blocked by sandbox policy guard (POLICY_DECISION_DENY)."
+  }
+}

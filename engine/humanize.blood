@@ -1,0 +1,232 @@
+namespace engine
+
+// Driver-side humanize input synthesizer (pure Blood, caps: []).
+// Adapted from:
+// - CloakHQ/CloakBrowser: cloakbrowser/human/mouse.py (80% single-arc cubic Bezier, ease-in-out)
+// - CloakHQ/CloakBrowser: cloakbrowser/human/keyboard.py (QWERTY nearby keys, digit-stays-digit typo guard)
+// - daijro/camoucat: browser/patches/input-coalescing-parity.patch (125 Hz / 8 ms coalescing)
+// - daijro/camoucat: browser/patches/wheel-native-ticks.patch (delta / 3.0 native notches)
+// - daijro/camoucat: docs/humanize.md (Ctrl+V paste lead 60ms / hold 116ms / trail 40ms)
+// - lexmount/moli: moli-input/src/wheel.rs (TRANSACTION_TIMEOUT = 500 ms)
+
+pub const COALESCE_INTERVAL_MS: u64 = 8
+pub const WHEEL_NOTCH_PX: i64 = 120
+pub const WHEEL_TRANSACTION_TIMEOUT_MS: u64 = 500
+pub const PASTE_LEAD_MS: u64 = 60
+pub const PASTE_HOLD_MS: u64 = 116
+pub const PASTE_TRAIL_MS: u64 = 40
+
+@derive(Copy, Eq, Show)
+pub struct Rng {
+    pub state: u64,
+}
+
+pub fn Rng.from_seed(seed: u64) -> Rng {
+    let s = if seed == 0 { 0x9e3779b97f4a7c15 } else { seed }
+    Rng { state: s }
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.state = r.state.wrapping_add(0x9e3779b97f4a7c15)
+    let z = r.state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+
+pub fn Rng.next_range(mut r: Rng, lo: u64, hi: u64) -> u64 {
+    if hi <= lo { return lo }
+    let span = hi - lo
+    lo + (r.next_u64() % span)
+}
+
+pub fn Rng.next_permille(mut r: Rng) -> u64 {
+    r.next_u64() % 1001
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct MousePoint {
+    pub x: i64,
+    pub y: i64,
+    pub t_ms: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct KeystrokeEvent {
+    pub ch: str,
+    pub delay_ms: u64,
+    pub hold_ms: u64,
+    pub is_backspace: bool,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct WheelEvent {
+    pub delta_y: i64,
+    pub ticks_x100: i64,
+    pub delay_ms: u64,
+}
+
+// Integer cubic Bezier evaluation at t_permille in [0, 1000]
+fn bezier_axis(p0: i64, p1: i64, p2: i64, p3: i64, t: i64) -> i64 {
+    let u = 1000 - t
+    let u2 = u * u
+    let u3 = u2 * u
+    let t2 = t * t
+    let t3 = t2 * t
+    let num = u3 * p0 + 3 * u2 * t * p1 + 3 * u * t2 * p2 + t3 * p3
+    num / 1000000000
+}
+
+// Smoothstep cubic ease-in-out in [0, 1000]
+fn ease_in_out_permille(t: i64) -> i64 {
+    if t <= 0 { return 0 }
+    if t >= 1000 { return 1000 }
+    let t2 = t * t
+    let t3 = t2 * t
+    (3 * t2 * 1000 - 2 * t3) / 1000000
+}
+
+// Generates a 125 Hz (8 ms coalesced) human mouse trajectory with 80% single-arc
+// Bezier bias and optional micro-overshoot + correction.
+pub fn generate_mouse_path(
+    seed: u64,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    duration_ms: u64,
+) -> Vec<MousePoint> {
+    let rng = Rng.from_seed(seed)
+    let dur = if duration_ms < 24 { 24 } else { duration_ms }
+    let steps = dur / COALESCE_INTERVAL_MS
+    let step_count = if steps < 3 { 3 } else { steps }
+
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let side1: i64 = if rng.next_u64() % 2 == 0 { 1 } else { -1 }
+    let same_side = rng.next_range(0, 100) < 80
+    let side2: i64 = if same_side { side1 } else { -side1 }
+
+    let mag1 = (rng.next_range(8, 28)).to_i64()
+    let mag2 = (rng.next_range(8, 28)).to_i64()
+
+    let cx1 = x0 + dx / 3 + (side1 * (-dy) * mag1) / 100
+    let cy1 = y0 + dy / 3 + (side1 * dx * mag1) / 100
+    let cx2 = x0 + (2 * dx) / 3 + (side2 * (-dy) * mag2) / 100
+    let cy2 = y0 + (2 * dy) / 3 + (side2 * dx * mag2) / 100
+
+    let pts = Vec.with_capacity<MousePoint>(step_count + 3)
+    loop (i: u64 = 0) {
+        if i > step_count { break }
+        let raw_t = ((i * 1000) / step_count).to_i64()
+        let eased = ease_in_out_permille(raw_t)
+        let px = bezier_axis(x0, cx1, cx2, x1, eased)
+        let py = bezier_axis(y0, cy1, cy2, y1, eased)
+        pts.push(MousePoint { x: px, y: py, t_ms: i * COALESCE_INTERVAL_MS })
+        continue(i + 1)
+    }
+
+    let dist_sq = dx * dx + dy * dy
+    if dist_sq > 10000 && rng.next_range(0, 100) < 35 {
+        let over_x = x1 + (if dx >= 0 { 3 } else { -3 })
+        let over_y = y1 + (if dy >= 0 { 2 } else { -2 })
+        let base_t = step_count * COALESCE_INTERVAL_MS
+        pts.push(MousePoint { x: over_x, y: over_y, t_ms: base_t + COALESCE_INTERVAL_MS })
+        pts.push(MousePoint { x: x1, y: y1, t_ms: base_t + COALESCE_INTERVAL_MS * 2 })
+    }
+    pts
+}
+
+// Digit-stays-digit and QWERTY neighbor map (CloakBrowser keyboard.py guard).
+pub fn nearby_key(ch: str) -> str {
+    if ch == "a" { return "s" }
+    if ch == "s" { return "d" }
+    if ch == "d" { return "f" }
+    if ch == "e" { return "r" }
+    if ch == "r" { return "t" }
+    if ch == "t" { return "y" }
+    if ch == "n" { return "m" }
+    if ch == "o" { return "p" }
+    if ch == "i" { return "o" }
+    if ch == "0" { return "9" }
+    if ch == "1" { return "2" }
+    if ch == "2" { return "3" }
+    if ch == "3" { return "4" }
+    if ch == "4" { return "5" }
+    if ch == "5" { return "6" }
+    if ch == "6" { return "7" }
+    if ch == "7" { return "8" }
+    if ch == "8" { return "9" }
+    if ch == "9" { return "0" }
+    ch.clone()
+}
+
+pub fn generate_typing_plan(seed: u64, text: str, typo_rate_permille: u64) -> Vec<KeystrokeEvent> {
+    let rng = Rng.from_seed(seed)
+    let events = Vec.new<KeystrokeEvent>()
+    let n = text.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let dec = std.text.decode_char(text, i)
+        let step = if dec.len == 0 { 1 } else { dec.len }
+        let slice = text[i..i + step].clone()
+        let delay = rng.next_range(45, 135)
+        let hold = rng.next_range(35, 95)
+
+        if typo_rate_permille > 0 && rng.next_permille() < typo_rate_permille {
+            let wrong = nearby_key(slice)
+            if wrong != slice {
+                events.push(KeystrokeEvent { ch: wrong, delay_ms: delay, hold_ms: hold, is_backspace: false })
+                events.push(KeystrokeEvent { ch: "Backspace", delay_ms: rng.next_range(110, 220), hold_ms: 45, is_backspace: true })
+            }
+        }
+        events.push(KeystrokeEvent { ch: slice, delay_ms: delay, hold_ms: hold, is_backspace: false })
+        continue(i + step)
+    }
+    events
+}
+
+pub fn generate_wheel_burst(seed: u64, total_delta_y: i64) -> Vec<WheelEvent> {
+    let rng = Rng.from_seed(seed)
+    let events = Vec.new<WheelEvent>()
+    if total_delta_y == 0 { return events }
+    let sign: i64 = if total_delta_y > 0 { 1 } else { -1 }
+    let abs_rem = if total_delta_y > 0 { total_delta_y } else { -total_delta_y }
+    loop (rem: i64 = abs_rem) {
+        if rem <= 0 { break }
+        let chunk = if rem > WHEEL_NOTCH_PX { WHEEL_NOTCH_PX } else { rem }
+        let signed = sign * chunk
+        let ticks = (signed * 100) / 3
+        events.push(WheelEvent {
+            delta_y: signed,
+            ticks_x100: ticks,
+            delay_ms: rng.next_range(18, 48),
+        })
+        continue(rem - chunk)
+    }
+    events
+}
+
+test "mouse path starts and ends at target with 8ms coalescing" {
+    let path = generate_mouse_path(42, 10, 20, 410, 320, 160)
+    assert path.len() >= 20
+    let first = path[0]
+    let last = path[path.len() - 1]
+    assert first.x == 10 && first.y == 20 && first.t_ms == 0
+    assert last.x == 410 && last.y == 320
+    assert path[1].t_ms - path[0].t_ms == COALESCE_INTERVAL_MS
+}
+
+test "typing plan preserves digits on typo and finishes text" {
+    let plan = generate_typing_plan(7, "abc123", 0)
+    assert plan.len() == 6
+    assert nearby_key("5") == "6"
+    assert nearby_key("9") == "0"
+}
+
+test "wheel burst produces native notch ticks" {
+    let burst = generate_wheel_burst(99, 360)
+    assert burst.len() == 3
+    assert burst[0].delta_y == 120
+    assert burst[0].ticks_x100 == 4000
+}

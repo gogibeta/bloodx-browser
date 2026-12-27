@@ -1,0 +1,269 @@
+namespace engine
+
+// 3-tier hybrid router, single-browser-resident supervisor state machine,
+// bounded tab pool (MAX_TABS=5), isolated BrowserContext teardown discipline,
+// and wildcard URL matcher for network_responses.
+//
+// Adapted from:
+// - gogibeta/molipanda: src/engine.rs (3-tier router, auto-escalate, auto-demote, single-browser-resident)
+// - gogibeta/molipanda: src/cdp.rs (first-tab isolated BrowserContext recycle, wildcard_match)
+// - G-man3207/Hemoglobin: resting.blood (bounded resting/active tab eviction preventing 1.4 GiB pool leak)
+
+pub const MAX_TABS: u64 = 5
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum EngineMode {
+    Auto,
+    NativeOnly,
+    FallbackOnly,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ActiveTier {
+    Tier1Native,
+    Tier2Media,
+    Tier3Fallback,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TabRecord {
+    pub id: u64,
+    pub url: str,
+    pub title: str,
+    pub tier: ActiveTier,
+    pub isolated_context_id: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TransitionPlan {
+    pub target_tier: ActiveTier,
+    pub shutdown_tier1: bool,
+    pub shutdown_tier3: bool,
+    pub recycle_isolated_context: bool,
+    pub migrate_cookies: bool,
+    pub reason: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RouterState {
+    pub mode: EngineMode,
+    pub active_tier: ActiveTier,
+    pub tier1_resident: bool,
+    pub tier3_resident: bool,
+    pub next_tab_id: u64,
+    pub active_tab_id: u64,
+    pub tabs: Vec<TabRecord>,
+    pub total_escalations: u64,
+    pub total_demotions: u64,
+    pub total_context_recycles: u64,
+}
+
+pub fn router_new(mode: EngineMode) -> RouterState {
+    RouterState {
+        mode: mode,
+        active_tier: ActiveTier.Tier1Native,
+        tier1_resident: true,
+        tier3_resident: false,
+        next_tab_id: 1,
+        active_tab_id: 0,
+        tabs: Vec.new<TabRecord>(),
+        total_escalations: 0,
+        total_demotions: 0,
+        total_context_recycles: 0,
+    }
+}
+
+pub fn classify_media_url(url: str) -> bool {
+    let u = ascii_lower(url)
+    u.contains("youtube.com/watch")
+        || u.contains("youtu.be/")
+        || u.contains("twitch.tv/")
+        || u.contains("open.spotify.com/")
+        || u.contains("netflix.com/")
+        || u.contains("vimeo.com/")
+        || u.contains("meet.google.com/")
+}
+
+// Computes the single-browser-resident transition for a navigation target.
+// Enforces:
+// 1. Tier 1 and Tier 3 are NEVER resident simultaneously.
+// 2. Entering Tier 3 ALWAYS triggers first-tab isolated BrowserContext recycle.
+// 3. Leaving a heavy media site for a normal site ALWAYS auto-demotes back to Tier 1.
+pub fn plan_navigation(mut state: RouterState, url: str, force_tier3: bool) -> TransitionPlan {
+    let wants_tier3 = match state.mode {
+        EngineMode.FallbackOnly => true,
+        EngineMode.NativeOnly => false,
+        EngineMode.Auto => force_tier3 || classify_media_url(url),
+    }
+
+    if wants_tier3 {
+        let already_t3 = state.active_tier == ActiveTier.Tier3Fallback && state.tier3_resident
+        let shut_t1 = state.tier1_resident
+        state.active_tier = ActiveTier.Tier3Fallback
+        state.tier1_resident = false
+        state.tier3_resident = true
+        if !already_t3 {
+            state.total_escalations += 1
+        }
+        state.total_context_recycles += 1
+        return TransitionPlan {
+            target_tier: ActiveTier.Tier3Fallback,
+            shutdown_tier1: shut_t1,
+            shutdown_tier3: false,
+            recycle_isolated_context: true,
+            migrate_cookies: shut_t1,
+            reason: if force_tier3 { "reactive escalation (SPA/WAF)" } else { "heavy media route -> isolated Tier 3 context" },
+        }
+    }
+
+    // Auto-demote back to Tier 1 (prevents 3,830 MB stuck-Tier-3 regression!)
+    let shut_t3 = state.tier3_resident
+    if shut_t3 {
+        state.total_demotions += 1
+    }
+    state.active_tier = ActiveTier.Tier1Native
+    state.tier1_resident = true
+    state.tier3_resident = false
+    TransitionPlan {
+        target_tier: ActiveTier.Tier1Native,
+        shutdown_tier1: false,
+        shutdown_tier3: shut_t3,
+        recycle_isolated_context: false,
+        migrate_cookies: shut_t3,
+        reason: if shut_t3 { "auto-demote to lightweight Tier 1 + dispose Tier 3" } else { "Tier 1 native" },
+    }
+}
+
+pub fn open_tab(mut state: RouterState, url: str, title: str, ctx_id: str) -> u64 {
+    // Enforce strict MAX_TABS=5 cap (prevents blood-browser's 1.4 GiB pool leak)
+    if state.tabs.len() >= MAX_TABS {
+        let kept = Vec.with_capacity<TabRecord>(MAX_TABS)
+        let i: u64 = 1
+        loop (i: u64 = 1) {
+            if i >= state.tabs.len() { break }
+            kept.push(state.tabs[i].clone())
+            continue(i + 1)
+        }
+        state.tabs = move kept
+    }
+    let tid = state.next_tab_id
+    state.next_tab_id += 1
+    state.active_tab_id = tid
+    state.tabs.push(TabRecord {
+        id: tid,
+        url: url.clone(),
+        title: title.clone(),
+        tier: state.active_tier,
+        isolated_context_id: ctx_id.clone(),
+    })
+    tid
+}
+
+// Closes a specific tab by ID (fixes molipanda-blood-experimental's pop-last bug).
+pub fn close_tab_by_id(mut state: RouterState, tab_id: u64) -> bool {
+    let kept = Vec.with_capacity<TabRecord>(state.tabs.len())
+    let removed = false
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            removed = true
+        } else {
+            kept.push(state.tabs[i].clone())
+        }
+        continue(i + 1)
+    }
+    if removed {
+        state.tabs = move kept
+        if state.active_tab_id == tab_id {
+            state.active_tab_id = if state.tabs.is_empty() { 0 } else { state.tabs[state.tabs.len() - 1].id }
+        }
+    }
+    removed
+}
+
+pub fn switch_tab_by_id(mut state: RouterState, tab_id: u64) -> bool {
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            state.active_tab_id = tab_id
+            return true
+        }
+        continue(i + 1)
+    }
+    false
+}
+
+// Glob wildcard matcher (* and ?) for network_responses URL filtering.
+pub fn wildcard_match(pattern: str, text: str) -> bool {
+    let p_len = pattern.len()
+    let t_len = text.len()
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_p: u64 = 0
+    let has_star = false
+    let star_t: u64 = 0
+
+    loop () {
+        if ti >= t_len { break }
+        if pi < p_len && (pattern.byte(pi) == 63 || pattern.byte(pi) == text.byte(ti)) {
+            pi += 1
+            ti += 1
+        } else if pi < p_len && pattern.byte(pi) == 42 {
+            star_p = pi
+            has_star = true
+            star_t = ti
+            pi += 1
+        } else if has_star {
+            star_t += 1
+            pi = star_p + 1
+            ti = star_t
+        } else {
+            return false
+        }
+    }
+    loop () {
+        if pi < p_len && pattern.byte(pi) == 42 {
+            pi += 1
+        } else {
+            break
+        }
+    }
+    pi == p_len
+}
+
+test "single-browser-resident escalation and auto-demotion invariant" {
+    let r = router_new(EngineMode.Auto)
+    let p1 = plan_navigation(mut r, "https://www.youtube.com/watch?v=abc", false)
+    assert p1.target_tier == ActiveTier.Tier3Fallback
+    assert p1.shutdown_tier1 == true
+    assert p1.recycle_isolated_context == true
+    assert r.tier1_resident == false && r.tier3_resident == true
+
+    let p2 = plan_navigation(mut r, "https://example.com", false)
+    assert p2.target_tier == ActiveTier.Tier1Native
+    assert p2.shutdown_tier3 == true
+    assert p2.migrate_cookies == true
+    assert r.tier1_resident == true && r.tier3_resident == false
+    assert r.total_escalations == 1 && r.total_demotions == 1
+}
+
+test "bounded tab pool evicts oldest and closes by exact id" {
+    let r = router_new(EngineMode.Auto)
+    let t1 = open_tab(mut r, "https://a.com", "A", "")
+    let t2 = open_tab(mut r, "https://b.com", "B", "")
+    let _t3 = open_tab(mut r, "https://c.com", "C", "")
+    let _t4 = open_tab(mut r, "https://d.com", "D", "")
+    let _t5 = open_tab(mut r, "https://e.com", "E", "")
+    let _t6 = open_tab(mut r, "https://f.com", "F", "")
+    assert r.tabs.len() == MAX_TABS
+    assert close_tab_by_id(mut r, t1) == false
+    assert close_tab_by_id(mut r, t2) == true
+    assert r.tabs.len() == 4
+}
+
+test "wildcard_match filters graphql and api urls" {
+    assert wildcard_match("*api*/v?/users*", "https://site.com/api/v2/users?page=1") == true
+    assert wildcard_match("*graphql*", "https://site.com/api/graphql") == true
+    assert wildcard_match("*graphql*", "https://site.com/static/logo.png") == false
+}
