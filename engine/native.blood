@@ -1,0 +1,419 @@
+namespace engine
+
+// BloodX Engine — native page core (pure Blood, caps: []).
+//
+// This is the PRIMARY BloodX path, based on moli identity logic plus
+// Camoucat/Cloak/aicontrol lessons, rebuilt as a small native engine:
+// URL parsing, coherent HTTP request building from the sealed identity,
+// HTTP response/chunked decoding, DOM extraction (snapshot.blood),
+// JS-lite static script-state extraction (below), challenge
+// classification, and the native-vs-fallback decision.
+//
+// JS-lite honesty: BloodX does NOT execute JavaScript yet. It extracts
+// what script-heavy pages already embed in HTML — __NEXT_DATA__ /
+// JSON-LD / noscript / meta refresh / canonical — which covers many
+// SSR/SSG pages with zero JS engine RAM. Pages that still render thin,
+// challenge-walled, or JS-shell-only escalate to the OPTIONAL external
+// CDP fallback (controller), never silently.
+//
+// Transport honesty: this crate is pure (no Net/Fs). The controller owns
+// sockets. Native https needs a verified Blood TLS client (pkg/http
+// spike); until then https routes to the CDP fallback when configured
+// and is reported honestly when it is not. See README "Native vs fallback".
+
+@derive(Eq, Show, std.Json)
+pub struct UrlParts {
+    pub scheme: str,
+    pub host: str,
+    pub port: u64,
+    pub path: str,
+    pub host_header: str,
+}
+
+pub fn parse_url(url: str) -> UrlParts {
+    let t = url.trim()
+    if t.starts_with("data:") {
+        return UrlParts { scheme: "data", host: "", port: 0, path: t[5..t.len()].clone(), host_header: "" }
+    }
+    if t.starts_with("about:") {
+        return UrlParts { scheme: "about", host: "", port: 0, path: t.clone(), host_header: "" }
+    }
+    let scheme_end = try { t.find("://")? } catch { _ => 0 }
+    if scheme_end == 0 {
+        return UrlParts { scheme: "", host: "", port: 0, path: t.clone(), host_header: "" }
+    }
+    let scheme = ascii_lower(t[0..scheme_end].clone())
+    let rest = t[scheme_end + 3..t.len()].clone()
+    let slash = try { rest.find("/")? } catch { _ => rest.len() }
+    let authority = rest[0..slash].clone()
+    let path = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    // Strip any userinfo; BloodX never sends URL credentials.
+    let at = try { authority.find("@")? } catch { _ => 0 }
+    let hostport = if at > 0 { authority[at + 1..authority.len()].clone() } else { authority.clone() }
+    let colon = try { hostport.find(":")? } catch { _ => hostport.len() }
+    let host = ascii_lower(hostport[0..colon].clone())
+    let def_port: u64 = if scheme == "https" { 443 } else { 80 }
+    let port = if colon < hostport.len() {
+        try { std.num.parse_u64(hostport[colon + 1..hostport.len()].clone())? } catch { _ => def_port }
+    } else {
+        def_port
+    }
+    UrlParts {
+        scheme: scheme,
+        host: host,
+        port: if port == 0 || port > 65535 { def_port } else { port },
+        path: if path.is_empty() { "/" } else { path },
+        host_header: hostport,
+    }
+}
+
+// IPv4 literal / localhost to u32 for std.sys.Net. 0 = not an IP literal
+// (hostname: native DNS is not in the verified std surface yet, so the
+// controller routes hostname http to the CDP fallback honestly).
+pub fn ipv4_to_u32(host: str) -> u64 {
+    if host == "localhost" || host == "127.0.0.1" {
+        return 2130706433
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 { return 0 }
+    let a = try { std.num.parse_u64(parts[0])? } catch { _ => return 0 }
+    let b = try { std.num.parse_u64(parts[1])? } catch { _ => return 0 }
+    let c = try { std.num.parse_u64(parts[2])? } catch { _ => return 0 }
+    let d = try { std.num.parse_u64(parts[3])? } catch { _ => return 0 }
+    if a > 255 || b > 255 || c > 255 || d > 255 { return 0 }
+    (a << 24) | (b << 16) | (c << 8) | d
+}
+
+fn hex_val(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_u64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_u64() }
+    999
+}
+
+pub fn percent_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = s.byte(i)
+        if b == 37 && i + 2 < n {
+            let hi = hex_val(s.byte(i + 1))
+            let lo = hex_val(s.byte(i + 2))
+            if hi < 16 && lo < 16 {
+                out.push_byte((hi * 16 + lo).to_u8())
+                continue(i + 3)
+            }
+        }
+        out.push_byte(if b == 43 { 32 } else { b })
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+// Coherent native HTTP/1.1 request: every header derives from the one
+// sealed IdentityProfile (UA, language, client hints), identity encoding
+// only (no gzip/br claim BloodX cannot decode natively yet).
+pub fn build_http_request(parts: UrlParts, p: IdentityProfile) -> str {
+    let sec_ch = format_sec_ch_ua(p)
+    "GET ${parts.path} HTTP/1.1\r\nHost: ${parts.host_header}\r\nUser-Agent: ${p.user_agent}\r\nAccept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8\r\nAccept-Language: ${p.accept_language}\r\nAccept-Encoding: identity\r\nSec-CH-UA: $sec_ch\r\nSec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"${p.sec_ch_ua_platform}\"\r\nUpgrade-Insecure-Requests: 1\r\nConnection: close\r\n\r\n"
+}
+
+pub fn decode_chunked(body: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(body.len())
+    let n = body.len()
+    let pos: u64 = 0
+    loop (pos: u64 = 0) {
+        if pos >= n { break }
+        let eol = try { body.find_from("\r\n", pos)? } catch { _ => break }
+        let size_line = body[pos..eol].trim()
+        let semi = try { size_line.find(";")? } catch { _ => size_line.len() }
+        let hex = size_line[0..semi].trim()
+        if hex.is_empty() { break }
+        let size: u64 = 0
+        let valid = true
+        loop (i: u64 = 0) {
+            if i >= hex.len() { break }
+            let v = hex_val(hex.byte(i))
+            if v >= 16 {
+                valid = false
+                break
+            }
+            size = size * 16 + v
+            continue(i + 1)
+        }
+        if !valid || size == 0 { break }
+        let start = eol + 2
+        if start >= n { break }
+        let end = if start + size > n { n } else { start + size }
+        out.push_str(body[start..end])
+        continue(end + 2)
+    }
+    try { out.to_str()? } catch { _ => body.clone() }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HttpResponse {
+    pub status: u64,
+    pub location: str,
+    pub content_encoding: str,
+    pub body: str,
+}
+
+fn header_value(headers_lower: str, raw_headers: str, name: str) -> str {
+    let key = "$name:"
+    let idx = try { headers_lower.find(key)? } catch { _ => return "" }
+    let start = idx + key.len()
+    if start >= raw_headers.len() { return "" }
+    let eol = try { raw_headers.find_from("\r\n", start)? } catch { _ => raw_headers.len() }
+    raw_headers[start..eol].trim()
+}
+
+pub fn parse_http_response(raw: str) -> HttpResponse {
+    let sep = try { raw.find("\r\n\r\n")? } catch { _ => raw.len() }
+    if sep >= raw.len() {
+        return HttpResponse { status: 0, location: "", content_encoding: "", body: "" }
+    }
+    let headers = raw[0..sep].clone()
+    let headers_lower = ascii_lower(headers)
+    let body_raw = raw[sep + 4..raw.len()].clone()
+    let first_eol = try { headers.find("\r\n")? } catch { _ => headers.len() }
+    let status_line = headers[0..first_eol].clone()
+    let tokens = status_line.split(" ")
+    let status = if tokens.len() >= 2 {
+        try { std.num.parse_u64(tokens[1].trim())? } catch { _ => 0 }
+    } else {
+        0
+    }
+    let chunked = header_value(headers_lower, headers, "transfer-encoding").contains("chunked")
+    HttpResponse {
+        status: status,
+        location: header_value(headers_lower, headers, "location"),
+        content_encoding: ascii_lower(header_value(headers_lower, headers, "content-encoding")),
+        body: if chunked { decode_chunked(body_raw) } else { body_raw },
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct JsLite {
+    pub script_count: u64,
+    pub has_next_data: bool,
+    pub has_json_ld: bool,
+    pub embedded_state: str,
+    pub noscript_text: str,
+    pub meta_refresh_url: str,
+    pub canonical_url: str,
+    pub meta_description: str,
+}
+
+fn script_block_after(html: str, lower: str, marker: str) -> str {
+    let idx = try { lower.find(marker)? } catch { _ => return "" }
+    let gt = try { lower.find_from(">", idx)? } catch { _ => return "" }
+    let end = try { lower.find_from("</script>", gt + 1)? } catch { _ => return "" }
+    html[gt + 1..end].trim()
+}
+
+fn quoted_attr_near(html: str, lower: str, marker: str, attr: str) -> str {
+    let idx = try { lower.find(marker)? } catch { _ => return "" }
+    let window_end = if idx + 400 > lower.len() { lower.len() } else { idx + 400 }
+    let window_lower = lower[idx..window_end].clone()
+    let key = "$attr="
+    let k = try { window_lower.find(key)? } catch { _ => return "" }
+    let start = idx + k + key.len()
+    if start >= html.len() { return "" }
+    let q = html.byte(start)
+    if q != 34 && q != 39 { return "" }
+    let qstr = if q == 34 { "\"" } else { "'" }
+    let end = try { html.find_from(qstr, start + 1)? } catch { _ => return "" }
+    html.decode_entities(html[start + 1..end].clone())
+}
+
+fn cap_str(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s }
+    s[0..max_len].clone()
+}
+
+// JS-lite: static script-state extraction, zero JS execution, zero stubs.
+pub fn extract_js_lite(html: str, lower: str) -> JsLite {
+    let next_data = script_block_after(html, lower, "__next_data__")
+    let json_ld = script_block_after(html, lower, "application/ld+json")
+    let embedded = if !next_data.is_empty() {
+        cap_str(collapse_ws_utf8(next_data), 4000)
+    } else {
+        cap_str(collapse_ws_utf8(json_ld), 4000)
+    }
+    let noscript_raw = extract_between(html, lower, "<noscript", "</noscript>")
+    let refresh_content = quoted_attr_near(html, lower, "http-equiv=\"refresh\"", "content")
+    let refresh_url = if refresh_content.contains("url=") {
+        let uidx = try { ascii_lower(refresh_content).find("url=")? } catch { _ => refresh_content.len() }
+        if uidx + 4 < refresh_content.len() {
+            refresh_content[uidx + 4..refresh_content.len()].trim()
+        } else {
+            ""
+        }
+    } else {
+        ""
+    }
+    JsLite {
+        script_count: count_sub(lower, "<script"),
+        has_next_data: !next_data.is_empty(),
+        has_json_ld: !json_ld.is_empty(),
+        embedded_state: embedded,
+        noscript_text: cap_str(noscript_raw, 2000),
+        meta_refresh_url: refresh_url,
+        canonical_url: quoted_attr_near(html, lower, "rel=\"canonical\"", "href"),
+        meta_description: quoted_attr_near(html, lower, "name=\"description\"", "content"),
+    }
+}
+
+pub fn extract_images(raw: str, lower_raw: str, base_url: str, max_items: u64) -> Vec<LinkItem> {
+    let out = Vec.new<LinkItem>()
+    loop (pos: u64 = 0) {
+        if out.len() >= max_items { break }
+        let s = try { lower_raw.find_from("<img", pos)? } catch { _ => break }
+        let gt = try { lower_raw.find_from(">", s + 4)? } catch { _ => break }
+        let tag = raw[s..gt + 1].clone()
+        let tag_lower = lower_raw[s..gt + 1].clone()
+        let src = resolve_url(base_url, quoted_attr_near(tag, tag_lower, "<img", "src"))
+        if !src.is_empty() {
+            out.push(LinkItem {
+                text: quoted_attr_near(tag, tag_lower, "<img", "alt"),
+                href: src,
+            })
+        }
+        continue(gt + 1)
+    }
+    out
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NativePage {
+    pub page: ExtractedPage,
+    pub js: JsLite,
+    pub challenge: ChallengeReport,
+    pub needs_fallback: bool,
+    pub fallback_reason: str,
+}
+
+// Full native render: DOM extract + JS-lite enrichment + challenge +
+// fallback decision. Embedded SSR state / noscript text enriches thin
+// body text before the thin/JS-shell decision, so SSR pages stay native.
+pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
+    let lower = ascii_lower(html)
+    let js = extract_js_lite(html, lower)
+    let page = parse_html_page(url, status, html)
+    let challenge = classify_page(url, status, page.title, page.text, html)
+    if page.text.len() < 1000 && !js.embedded_state.is_empty() {
+        page.text = collapse_ws_utf8("${page.text} ${js.embedded_state}")
+        page.markdown = "${page.markdown}\n\n${js.embedded_state}"
+    }
+    if page.text.len() < 1000 && !js.noscript_text.is_empty() {
+        page.text = collapse_ws_utf8("${page.text} ${js.noscript_text}")
+    }
+    let decision = should_escalate(challenge, page.text.len(), js.script_count)
+    let needs = decision.escalate || status == 403 || status == 429 || status == 503
+    NativePage {
+        page: move page,
+        js: js,
+        challenge: challenge,
+        needs_fallback: needs,
+        fallback_reason: if decision.escalate {
+            decision.reason
+        } else if needs {
+            "http $status on native path -> cdp fallback"
+        } else {
+            ""
+        },
+    }
+}
+
+// Native snapshot with the same [@N]/[eN] ref shape as the fallback
+// snapshot. Refs are data-bx-id positions in document order; interactive
+// tools re-snapshot on the fallback before acting.
+pub fn native_snapshot(page: ExtractedPage) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("- document ")
+    out.push_str(page.title)
+    let n: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= page.headings.len() || n >= 120 { break }
+        out.push_str("\n  - heading ")
+        out.push_str(page.headings[i])
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= page.links.len() || n >= 120 { break }
+        n += 1
+        out.push_str("\n  - link [@")
+        out.push_str(std.text.show(n))
+        out.push_str("] ")
+        out.push_str(page.links[i].text)
+        out.push_str(" [e")
+        out.push_str(std.text.show(n))
+        out.push_str("]")
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= page.forms.len() || n >= 120 { break }
+        n += 1
+        out.push_str("\n  - ")
+        out.push_str(page.forms[i].tag)
+        out.push_str(" [@")
+        out.push_str(std.text.show(n))
+        out.push_str("] ")
+        out.push_str(page.forms[i].name)
+        out.push_str(" [e")
+        out.push_str(std.text.show(n))
+        out.push_str("]")
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn empty_page() -> ExtractedPage {
+    ExtractedPage {
+        url: "",
+        status: 0,
+        title: "",
+        text: "",
+        markdown: "",
+        links: Vec.new<LinkItem>(),
+        headings: Vec.new<str>(),
+        forms: Vec.new<FormField>(),
+        table_rows: Vec.new<Vec<str>>(),
+    }
+}
+
+test "parse_url and ipv4 literal handling" {
+    let p = parse_url("https://Example.COM:8443/search?q=bloodx")
+    assert p.scheme == "https" && p.host == "example.com" && p.port == 8443
+    assert p.path == "/search?q=bloodx" && p.host_header == "Example.COM:8443"
+    let local = parse_url("http://127.0.0.1:19333/ok")
+    assert local.port == 19333 && ipv4_to_u32(local.host) == 2130706433
+    assert ipv4_to_u32("example.com") == 0
+    assert ipv4_to_u32("999.1.1.1") == 0
+    assert percent_decode("a%20b+c%3D") == "a b c="
+}
+
+test "http response parse decodes chunked and redirect" {
+    let raw = "HTTP/1.1 302 Found\r\nLocation: https://example.com/next\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+    let resp = parse_http_response(raw)
+    assert resp.status == 302
+    assert resp.location == "https://example.com/next"
+    assert resp.body == "hello world"
+    let req = build_http_request(parse_url("http://127.0.0.1/ok"), linux_desktop_profile("America/New_York", 300))
+    assert req.contains("User-Agent: Mozilla/5.0")
+    assert req.contains("Sec-CH-UA-Platform: \"Linux\"")
+    assert !req.contains("bloodx")
+}
+
+test "js-lite extracts next data and native page stays native" {
+    let html = "<html><head><title>Shop</title><meta name=\"description\" content=\"Widgets\"></head><body><div id=\"__next\"></div><script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"product\":\"BloodX Widget price 19\"}}</script><script src=\"a.js\"></script><script src=\"b.js\"></script></body></html>"
+    let np = native_extract("http://127.0.0.1/shop", 200, html)
+    assert np.js.has_next_data == true
+    assert np.js.meta_description == "Widgets"
+    assert np.page.text.contains("BloodX Widget")
+    assert np.needs_fallback == false
+    let shell = native_extract("http://127.0.0.1/app", 200, "<html><head><title>App</title></head><body><script src=a.js></script><script src=b.js></script><script src=c.js></script></body></html>")
+    assert shell.needs_fallback == true
+}

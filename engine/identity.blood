@@ -1,6 +1,6 @@
 namespace engine
 
-// Coherent single-object browser identity profile.
+// BloodX Engine identity: coherent single-object browser identity profile.
 // Adapted from:
 // - lexmount/moli: moli-browser-profile/src/identity.rs (BrowserIdentityProfile)
 // - gogibeta/molipanda: patches/moli-1.1.32-linux-webgl-native.patch (OS-matched WindowSurfaceProfile)
@@ -165,7 +165,7 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
         fail CoherenceError { code: "NOISE_FORBIDDEN", detail: "fake canvas/audio noise triggers CreepJS lies" }
     }
     let ua_low = p.user_agent.clone()
-    if ua_low.contains("HeadlessChrome") || ua_low.contains("blood-browser") || ua_low.contains("Hemoglobin") || ua_low.contains("Lightpanda") {
+    if ua_low.contains("HeadlessChrome") || ua_low.contains("blood-browser") || ua_low.contains("bloodx") || ua_low.contains("BloodX") || ua_low.contains("molipanda-blood") || ua_low.contains("Hemoglobin") || ua_low.contains("Lightpanda") {
         fail CoherenceError { code: "SELF_ID_UA", detail: "user agent must not self-identify as headless/custom bot" }
     }
     match p.os {
@@ -230,6 +230,67 @@ pub fn seal_identity(move p: IdentityProfile) -> IdentityProfile fails { Coheren
     out
 }
 
+// hardwareConcurrency coherence: the sealed profile must claim the host's
+// real core count (a fixed 8 on a 4- or 32-core host is a measurable leak),
+// bounded to realistic desktop values. Unknown host (0) keeps the default 8.
+pub fn coherent_cores(host_cores: u64) -> u64 {
+    if host_cores == 0 { return 8 }
+    if host_cores > 64 { return 64 }
+    host_cores
+}
+
+// Applies host core count to a profile BEFORE sealing. For a remote CDP
+// fallback host, pass that host's count (controller: BLOODX_CORES override).
+pub fn with_host_cores(move p: IdentityProfile, host_cores: u64) -> IdentityProfile {
+    let out = p
+    out.hardware_concurrency = coherent_cores(host_cores)
+    out
+}
+
+fn push_gap(mut buf: std.bytes.Bytes, gap: str) {
+    if !buf.is_empty() {
+        buf.push_byte(44)
+    }
+    buf.push_str(gap)
+}
+
+// Surfaces live-vs-profile identity gaps measured in the fallback engine
+// (health tool): cores/platform/webdriver must match the sealed profile;
+// voices/fonts are surfaced honestly (zero live voices/fonts while the
+// profile claims some is a gap) and are NEVER faked with JS stubs.
+// Returns "none" when coherent, else a comma-separated gap list.
+pub fn coherence_gaps(
+    p: IdentityProfile,
+    live_cores: u64,
+    live_voices: u64,
+    live_fonts: u64,
+    live_platform: str,
+    live_webdriver: bool,
+) -> str {
+    let buf = std.bytes.Bytes.new()
+    if live_webdriver {
+        push_gap(mut buf, "webdriver_true")
+    }
+    if live_cores == 0 {
+        push_gap(mut buf, "cores_unknown")
+    } else if live_cores != p.hardware_concurrency {
+        push_gap(mut buf, "cores_mismatch")
+    }
+    if !live_platform.is_empty() && live_platform != p.navigator_platform {
+        push_gap(mut buf, "platform_mismatch")
+    }
+    if live_voices == 0 && p.voice_count > 0 {
+        push_gap(mut buf, "voices_zero")
+    }
+    if live_fonts == 0 && p.font_count > 0 {
+        push_gap(mut buf, "fonts_zero")
+    }
+    if buf.is_empty() {
+        return "none"
+    }
+    try { buf.to_str()? } catch { _ => "unknown" }
+}
+
 // GREASE Sec-CH-UA header derived coherently from chrome_major.
 pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
     let major = std.text.show(p.chrome_major)
@@ -277,6 +338,37 @@ test "inverted screen geometry fails closed" {
 test "self-identifying ua fails closed" {
     let bad = linux_desktop_profile("America/New_York", 300)
     bad.user_agent = "Mozilla/5.0 (X11; Linux x86_64) Chrome/151.0.0.0 blood-browser/0.1"
+    let failed = try {
+        validate_identity(bad)?
+        false
+    } catch {
+        CoherenceError { code, .. } => code == "SELF_ID_UA"
+    }
+    assert failed == true
+}
+
+test "host cores clamp and apply before sealing" {
+    assert coherent_cores(0) == 8
+    assert coherent_cores(4) == 4
+    assert coherent_cores(32) == 32
+    assert coherent_cores(256) == 64
+    let p = with_host_cores(linux_desktop_profile("America/New_York", 300), 4)
+    assert p.hardware_concurrency == 4
+    let sealed = seal_identity(move p)?
+    assert sealed.hardware_concurrency == 4
+}
+
+test "coherence gaps surface cores voices fonts platform webdriver" {
+    let p = with_host_cores(linux_desktop_profile("America/New_York", 300), 4)
+    assert coherence_gaps(p, 4, 4, 8, "Linux x86_64", false) == "none"
+    let gaps = coherence_gaps(p, 8, 0, 0, "Win32", true)
+    assert gaps.contains("cores_mismatch")
+    assert gaps.contains("voices_zero")
+    assert gaps.contains("fonts_zero")
+    assert gaps.contains("platform_mismatch")
+    assert gaps.contains("webdriver_true")
+    let bad = linux_desktop_profile("America/New_York", 300)
+    bad.user_agent = "Mozilla/5.0 (X11; Linux x86_64) Chrome/145.0.0.0 bloodx/0.4"
     let failed = try {
         validate_identity(bad)?
         false

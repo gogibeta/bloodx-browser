@@ -1,6 +1,52 @@
 namespace controller
 
-// Linux /proc/<pid>/smaps_rollup PSS/RSS reader and Auto-GeoIP timezone resolver.
+// Linux /proc/<pid>/smaps_rollup PSS/RSS reader, Auto-GeoIP timezone
+// resolver, BLOODX_* env lookup with MOLIPANDA_* backward-compat fallback,
+// and host core-count detection for identity coherence.
+
+// BloodX env lookup: BLOODX_* wins, legacy MOLIPANDA_* is the fallback.
+// Empty/whitespace values count as unset so a blank export cannot shadow
+// a real legacy value.
+pub fn env_bloodx(primary: str, legacy: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(primary) is .Some(v) {
+        if !v.trim().is_empty() { return v }
+    }
+    if std.sys.Env.var(legacy) is .Some(v) {
+        if !v.trim().is_empty() { return v }
+    }
+    ""
+}
+
+// Four-name chain, e.g. BLOODX_STEALTH_CDP > BLOODX_TIER3_CDP >
+// MOLIPANDA_STEALTH_CDP > MOLIPANDA_TIER3_CDP.
+pub fn env_bloodx4(a: str, b: str, c: str, d: str) -> str needs { std.sys.Env } {
+    let first = env_bloodx(a, b)
+    if !first.is_empty() { return first }
+    env_bloodx(c, d)
+}
+
+// Host logical core count: BLOODX_CORES (legacy MOLIPANDA_CORES) override
+// for a remote stealth host, else count "processor" entries in
+// /proc/cpuinfo. Returns 0 when unknown (profile keeps its default).
+pub fn host_core_count() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let override = env_bloodx("BLOODX_CORES", "MOLIPANDA_CORES")
+    if !override.is_empty() {
+        let n = try { std.num.parse_u64(override.trim())? } catch { _ => 0 }
+        if n > 0 { return n }
+    }
+    let cpuinfo = try { std.sys.Fs.read_text("/proc/cpuinfo")? } catch { _ => "" }
+    if cpuinfo.is_empty() { return 0 }
+    let lines = cpuinfo.lines()
+    let count: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= lines.len() { break }
+        if lines[i].starts_with("processor") {
+            count += 1
+        }
+        continue(i + 1)
+    }
+    count
+}
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct MemMetrics {
@@ -72,11 +118,10 @@ pub fn tz_offset_min(tz: str) -> i64 {
 }
 
 pub fn resolve_effective_timezone() -> (str, i64) needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("MOLIPANDA_TIMEZONE") is .Some(tz) {
-        if !tz.trim().is_empty() {
-            let t = tz.trim()
-            return (t.clone(), tz_offset_min(t))
-        }
+    let env_tz = env_bloodx("BLOODX_TIMEZONE", "MOLIPANDA_TIMEZONE")
+    if !env_tz.trim().is_empty() {
+        let t = env_tz.trim()
+        return (t.clone(), tz_offset_min(t))
     }
     if std.sys.Env.var("TZ") is .Some(tz) {
         let t = tz.trim()
@@ -85,8 +130,14 @@ pub fn resolve_effective_timezone() -> (str, i64) needs { std.sys.Env, std.sys.F
         }
     }
     if std.sys.Env.var("HOME") is .Some(home) {
-        let cache_path = "$home/.cache/molipanda/tz_cache.json"
+        // BloodX cache first, pre-rename molipanda cache as fallback.
+        let cache_path = "$home/.cache/bloodx/tz_cache.json"
         let cached = try { std.sys.Fs.read_text(cache_path)? } catch { _ => "" }
+        let cached = if cached.is_empty() {
+            try { std.sys.Fs.read_text("$home/.cache/molipanda/tz_cache.json")? } catch { _ => "" }
+        } else {
+            cached
+        }
         if !cached.is_empty() {
             let cur = std.json.Cursor.new(std.bytes.of_str(cached))
             let tz = try { cur.field("timezone")?.as_str()? } catch { _ => "" }

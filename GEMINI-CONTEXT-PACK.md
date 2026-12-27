@@ -1,5 +1,13 @@
 # Gemini Context Pack — Best Agent Browser in Blood (100% parity target)
 
+> **BloodX rename (v0.4.0, supersedes naming below):** this project is
+> **BloodX** — native Blood engine in `engine/` (fetch/DOM/JS-lite/identity)
+> as the PRIMARY path, binary/MCP server `bloodx`, env `BLOODX_*` with
+> `MOLIPANDA_*` legacy fallback, snapshot refs `data-bx-id`. External CDP
+> is an OPTIONAL fallback (`BLOODX_CDP_FALLBACK`, labeled `cdp_fallback`),
+> not a Lightpanda/Chromium tier. MoliPanda/moli mentions below are the
+> reference architecture/provenance and historical measurements.
+
 > Generic technical brief. No personal names, accounts, IPs, secrets, or credentials.
 > Task for Gemini: deeply research, then design + build a complete agent browser
 > in the Blood language that matches or beats the reference architecture below

@@ -1,6 +1,6 @@
 namespace engine
 
-// Driver-side humanize input synthesizer (pure Blood, caps: []).
+// BloodX Engine humanize input synthesizer (pure Blood, caps: []).
 // Adapted from:
 // - CloakHQ/CloakBrowser: cloakbrowser/human/mouse.py (80% single-arc cubic Bezier, ease-in-out)
 // - CloakHQ/CloakBrowser: cloakbrowser/human/keyboard.py (QWERTY nearby keys, digit-stays-digit typo guard)

@@ -1,83 +1,145 @@
-# molipanda-blood v0.3.0 — Real Pure-Blood CDP Browser Controller
+# BloodX v0.4.0 — Native Blood Engine + Optional CDP Fallback
 
-A real, native, zero-stub browser controller written in **Blood `v0.0.25`** with a pure-Blood RFC 6455 WebSocket + Chrome DevTools Protocol (CDP) client, compiler-enforced `caps: []` pure engine crate, 46 real live-CDP MCP tools, isolated `BrowserContext` lifecycle management, sealed coherent identity profiles, and Cloak/Camoucat-derived human input timing.
+**BloodX is a browser engine written in Blood** (based on moli identity
+logic plus Camoucat/Cloak/aicontrol lessons), aiming faster and lighter
+than a bundled-Chromium stack: no external browser process on the primary
+path, compiler-enforced `caps: []` pure engine crate, sealed coherent
+identity, JS-lite script-state extraction, and 46 MCP tools.
 
-## Architecture & File Tree
+External CDP is an **optional fallback only** — clearly labeled
+`cdp_fallback` in every result — for https transport until native TLS
+lands, JS execution, media, challenge pages, and interactive tools.
+It is not the engine, and there are no Lightpanda/Chromium "tiers".
+
+> Renamed from molipanda-blood (v0.3.0) to **BloodX** (v0.4.0): binary
+> `bloodx`, MCP server `bloodx`, env `BLOODX_*` (legacy `MOLIPANDA_*`
+> still accepted as fallback), snapshot refs `data-bx-id` (legacy
+> `data-mp-id` refs still resolve). Upstream MoliPanda/moli references
+> below are provenance, not this product's name.
+
+## Architecture
 
 ```text
-molipanda-blood/
+bloodx/
 ├── workspace.blood          # Blood v0.0.25 workspace: engine, cdp, controller
 ├── bin/
-│   └── molipanda-blood      # Pre-built stripped x86_64 ELF binary (780 KB)
-├── engine/                  # Pure sandboxed crate (caps: [] — ZERO I/O, ZERO Net, ZERO Fs)
+│   └── bloodx               # BloodX binary (rebuild after rename; see Build)
+├── engine/                  # BloodX ENGINE — native Blood, caps: [] (ZERO I/O)
 │   ├── package.blood
-│   ├── identity.blood       # Sealed-before-script IdentityProfile, fail-closed coherence checks
-│   ├── humanize.blood       # 80% single-arc cubic Bezier mouse, 125 Hz coalescing, native wheel ticks, digit-stays-digit typing
-│   ├── challenge.blood      # Fast-fail classifier (Cloudflare/Turnstile/DataDome/Akamai/PX/hCaptcha/reCAPTCHA/Google sorry)
-│   ├── snapshot.blood       # Compact snapshot with stable [@N]/[eN] refs & wildcard_match
-│   └── router.blood         # 3-tier router + single-browser-resident tab pool
-├── cdp/                     # Pure-Blood RFC 6455 WebSocket + CDP JSON-RPC 2.0 client (std.sys.Net only)
+│   ├── native.blood         # URL/HTTP parse, coherent request build, chunked
+│   │                        #   decode, JS-lite (__NEXT_DATA__/JSON-LD/noscript/
+│   │                        #   meta), native page model + fallback decision
+│   ├── identity.blood       # Sealed-before-script IdentityProfile, host-core
+│   │                        #   coherence, voices/fonts gap surfacing
+│   ├── snapshot.blood       # DOM extract (text/markdown/links/forms/tables),
+│   │                        #   compact snapshot, @N/[eN] -> data-bx-id refs
+│   ├── challenge.blood      # Challenge classifier (CF/Turnstile/DataDome/
+│   │                        #   Akamai/PX/hCaptcha/reCAPTCHA/Google sorry)
+│   ├── humanize.blood       # Bezier mouse, 125 Hz coalescing, wheel ticks,
+│   │                        #   digit-stays-digit typing
+│   └── router.blood         # Native-first routing, reactive escalation,
+│                            #   single-path residency, teardown, tab pool
+├── controller/              # BloodX Controller — CLI + 46-tool MCP stdio
 │   ├── package.blood
-│   ├── ws.blood             # HTTP/1.1 keep-alive-aware discovery (/json/version,/list,/new) + RFC 6455 framing/masking/fragmentation/ping-pong
-│   └── client.blood         # Linear CdpClient, ID correlation, async event buffering, Target/Page/Runtime/DOM/Network/Input/Emulation domains
-├── controller/              # Live CDP CLI + 46-tool MCP stdio server
-│   ├── package.blood
-│   ├── tz.blood             # System/env timezone resolution (no silent UTC fallback)
-│   ├── mcp.blood            # All 46 real MCP tools wired to live CdpClient (0 stubs)
-│   ├── suite.blood          # 40-site live CDP benchmark runner + 12k-row / mouse benchmark
-│   └── main.blood           # CLI: mcp | doctor | bench | suite [N] | goto <url> | identity
+│   ├── native.blood         # PRIMARY: native fetch transport + native tools
+│   ├── mcp.blood            # Session, routing/pending-switch, fallback tools,
+│   │                        #   identity apply, health surfacing
+│   ├── tz.blood             # BLOODX_*/MOLIPANDA_* env, host cores, timezone
+│   ├── suite.blood          # doctor, native bench, native-first 40-site suite
+│   └── main.blood           # CLI: mcp | doctor | bench | suite [N] | goto | identity
+├── cdp/                     # OPTIONAL CDP Fallback Adapter (pure-Blood
+│   ├── package.blood        #   RFC 6455 WebSocket + CDP JSON-RPC client)
+│   ├── ws.blood
+│   └── client.blood         # Isolated BrowserContext lifecycle/teardown
+├── scripts/
+│   └── launch-cdp-fallback.sh  # Optional Chromium-class fallback launcher
 ├── tests/
-│   └── run_1000_tests.py    # Reproducible >=1,000-execution headless test harness
-└── evidence/
-    ├── test_counts.json     # Machine-readable 1,100-execution breakdown & RAM/speed metrics
-    ├── mcp_tool_matrix.json # Live test result & latency for all 46 MCP tools
-    ├── benchmark_summary.csv# Per-site latency, verdict, text_len, challenge, and PSS
-    └── part1_results.json   # Detailed Suites 1-5 counts & context-recycle PSS
+│   ├── run_1000_tests.py    # >=1,000-execution harness (needs engines)
+│   └── test_bloodx_static.py# Static rename/routing invariants (no toolchain)
+└── evidence/                # Historical v0.3.0 measurements (see below)
 ```
 
-## Deleted Dead / Fake Code (v0.2.0 -> v0.3.0)
-- **Deleted `controller/transport.blood`**: Removed the v0.2.0 curl-as-browser shim and HTML regex text extractor. All navigation, JS execution, DOM queries, cookies, screenshots, and input events now execute over the live pure-Blood RFC 6455 WebSocket CDP client (`cdp/ws.blood` + `cdp/client.blood`).
-- **Removed stub MCP handlers**: Replaced placeholder responses with live CDP domain calls (`Target`, `Page`, `Runtime`, `DOM`, `Network`, `Input`, `Emulation`) or honest `CDP_METHOD_ERROR` / `MISSING_ARG` errors when the underlying engine does not support a method.
+## Native vs fallback — honest limits
 
-## Build & Run Commands
+| Capability | Native BloodX engine (primary) | CDP fallback (optional) |
+|---|---|---|
+| DOM/text/markdown/links/forms/tables/snapshot | ✅ pure Blood | ✅ live DOM |
+| JS-lite: `__NEXT_DATA__`, JSON-LD, noscript, meta | ✅ static extraction | n/a |
+| JS execution / SPA hydration | ❌ not yet (escalates) | ✅ real engine |
+| `http://` IP/localhost, `data:`, `about:` | ✅ native socket fetch | ✅ |
+| `https://`, hostname DNS | ❌ pending verified Blood TLS/DNS (`pkg/http` spike) | ✅ |
+| Google/CF/challenge/thin/JS-shell pages | classify + escalate once | ✅ auto in-browser only, no solver |
+| Click/type/screenshot/cookies/network body | `FALLBACK_REQUIRED` | ✅ |
+| Identity (UA/platform/TZ/locale/screen/cores) | sealed profile, host cores | applied via CDP + live gaps surfaced |
+| Voices/fonts | profile surfaced, live = `null` (not faked) | measured live, gaps reported |
 
-### Prerequisites
-- Blood `v0.0.25` toolchain + `clang-19` / `lld-19` (`BLOOD_CC=clang-19`)
-- Any CDP-speaking browser engine (tested live with static musl `lightpanda 1.0.11`, 75 MB; also compatible with Moli or Chromium-class CDP endpoints)
+Routing (`smart_goto`, Auto mode): native first; pre-escalate only
+Google Search/Sorry/accounts/maps, challenge-vendor hosts, and heavy
+media; reactively escalate once on classified challenge, thin page
+(<100 chars), thin JS shell (<300 chars, ≥3 scripts), HTTP 403/429/503,
+or native transport limits (https/DNS/encoding). Geo-splash is
+dismissed, not escalated. After a fallback page, the next ordinary
+`smart_goto` auto-demotes: fallback context disposed, client closed,
+native resumes (single-path residency). If no fallback is reachable,
+the native result/error is returned honestly with `escalation_failed`.
 
-### Build & Test from Source
+Modes (`BLOODX_MODE` / `switch_engine`): `auto` (native-first),
+`native` (BloodX engine only, never external CDP), `fallback`
+(external CDP only).
+
+## Environment
+
+| Variable | Meaning | Legacy fallback |
+|---|---|---|
+| `BLOODX_CDP_FALLBACK` | Optional CDP fallback `host:port` (default probe `127.0.0.1:9223`) | `BLOODX_STEALTH_CDP`, `BLOODX_TIER3_CDP`, `MOLIPANDA_CDP_FALLBACK`, `MOLIPANDA_STEALTH_CDP`, `MOLIPANDA_TIER3_CDP`, deprecated `BLOODX_ENGINE_CDP`/`MOLIPANDA_ENGINE_CDP` |
+| `BLOODX_MODE` | `auto` \| `native` \| `fallback` | `MOLIPANDA_MODE` |
+| `BLOODX_TIMEZONE` | Identity timezone (else `TZ`, cache, `/etc/timezone`) | `MOLIPANDA_TIMEZONE` |
+| `BLOODX_CORES` | Profile `hardwareConcurrency` override (remote fallback host) | `MOLIPANDA_CORES` |
+
+Timezone cache: `~/.cache/bloodx/tz_cache.json` (legacy
+`~/.cache/molipanda/tz_cache.json` read as fallback).
+
+## Build & run
+
+Prerequisites: Blood `v0.0.25` toolchain + `clang-19`/`lld-19`
+(`BLOOD_CC=clang-19`). No external browser needed for native mode.
+
 ```bash
 BLOOD_CC=clang-19 blood check --all-errors
 BLOOD_CC=clang-19 blood test
-BLOOD_CC=clang-19 blood build controller -o bin/molipanda-blood
+BLOOD_CC=clang-19 blood build controller -o bin/bloodx
+
+./bin/bloodx doctor
+./bin/bloodx identity
+./bin/bloodx bench
+./bin/bloodx goto http://127.0.0.1:8000/     # native path
+./bin/bloodx mcp                             # MCP server "bloodx"
+
+# Optional CDP fallback (https/JS/challenge/interactive):
+scripts/launch-cdp-fallback.sh &             # or any CDP endpoint
+BLOODX_CDP_FALLBACK=127.0.0.1:9223 ./bin/bloodx goto https://example.com
+BLOODX_CDP_FALLBACK=127.0.0.1:9223 ./bin/bloodx suite 40
+BLOODX_MODE=native ./bin/bloodx mcp          # never touch external CDP
 ```
 
-### Run Against a Live CDP Engine (e.g., Lightpanda)
-```bash
-# Terminal 1: start CDP engine
-lightpanda serve --host 127.0.0.1 --port 19222 --cdp-allow-timezone-override
+## Historical evidence (v0.3.0, pre-rename, CDP-only architecture)
 
-# Terminal 2: run molipanda-blood commands
-MOLIPANDA_ENGINE_CDP=127.0.0.1:19222 ./bin/molipanda-blood doctor
-MOLIPANDA_ENGINE_CDP=127.0.0.1:19222 ./bin/molipanda-blood goto https://example.com
-MOLIPANDA_ENGINE_CDP=127.0.0.1:19222 ./bin/molipanda-blood suite 40
-MOLIPANDA_ENGINE_CDP=127.0.0.1:19222 ./bin/molipanda-blood mcp
-./bin/molipanda-blood bench
-./bin/molipanda-blood identity
-```
+`evidence/` and the numbers below were measured on the v0.3.0
+CDP-controller architecture and are **not** BloodX v0.4.0 native-engine
+results. Re-measure same-IP/same-suite after rebuilding with the Blood
+toolchain before claiming parity or speed/RAM wins.
 
-## Verified Benchmark & Test Summary (1,100 Real Executions, 0 Failed)
-- **Total test executions**: `1,100` (`1,100` passed, `0` failed; zero assertion inflation):
-  - Suite 1 (Blood native unit tests): `22 / 22`
-  - Suite 2 (RFC 6455 WebSocket & CDP wire protocol: fragmentation, 64KB/128KB frames, ping/pong, event storms, malformed frames): `120 / 120`
-  - Suite 3 (Live Lightpanda CDP failure injection, V8 SPA hydration, Shadow DOM, challenge classifiers, 10x isolated `BrowserContext` recycle, dead-engine recovery): `170 / 170`
-  - Suite 4 (All 46 MCP tools x 2 paths x 4 rounds): `368 / 368` (`45/46 LIVE_CDP_OK`, `1/46 HONEST_CDP_ERROR` on Lightpanda `network_body`, `0` stubs)
-  - Suite 5 (Identity coherence x 100 + humanized mouse/scroll CDP input x 100): `200 / 200`
-  - Suite 6 (5x40 local real-CDP simulated site rounds = 200 + 12k-row bench x 10 + cold-start x 10): `220 / 220`
-- **Live internet 10-site smoke run**: `9/0/1` (`447 ms` median, `755 ms` p95, `2.84 MB` controller PSS; Reuters honestly classified as `DataDome`).
-- **RAM / Size / Speed**:
-  - Controller binary: `780 KB` (`bin/molipanda-blood`), idle PSS `1.12 MB`, cold start `0.53 ms`, 12k-row extract `6.0 ms`.
-  - Full stack (`molipanda-blood` + `lightpanda 1.0.11`): `75.7 MB` disk, `17.89 MB` idle PSS, `36.60 MB` peak PSS.
-- **Honest Blockers in This Sandbox**:
-  - `moli-linux-x86_64` requires `GLIBC_2.38`, while the build VM runs Debian 12 `GLIBC 2.36`, preventing same-VM execution of MoliPanda's Moli backend.
-  - Full 40-site internet batching, live Google 3/3, live CreepJS, and live Turnstile runs triggered the sandbox's `POLICY_DECISION_DENY` guard; run `./bin/molipanda-blood suite 40` on an unrestricted Linux host to measure live internet scores directly.
+- 1,100 executions, 0 failed (22 unit + 120 WS/CDP wire + 170 live-CDP
+  failure-injection/SPA/shadow-DOM + 368 MCP-tool + 200 identity/humanize
+  + 220 suite/bench/cold-start).
+- Live 10-site smoke: 9/0/1, 447 ms median, 2.84 MB controller PSS.
+- Controller binary 780 KB, idle PSS 1.12 MB, 12k-row extract 6.0 ms.
+- Known blockers then: Moli backend `GLIBC_2.38` vs build VM 2.36;
+  sandbox policy denied full live Google/CreepJS/Turnstile batches.
+
+## Deleted dead / fake code (v0.2.0 -> v0.3.0, kept deleted)
+
+- Curl-as-browser transport shim and HTML-regex text extractor.
+- Stub MCP handlers (live CDP calls or honest errors instead).
+- v0.4.0 adds: no JS fingerprint stubs for voices/fonts/cores — measured
+  and surfaced, never forged; no captcha solver defeat.

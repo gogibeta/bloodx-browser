@@ -1,12 +1,17 @@
 namespace controller
 
-// CLI entrypoint for molipanda-blood v0.3.0 (real pure-Blood CDP WebSocket browser controller).
+// BloodX CLI entrypoint v0.4.0.
+// BloodX engine is native Blood (engine/); external CDP is optional fallback.
 // Commands:
-//   mcp           - Run 46-tool line-buffered MCP stdio server over live CDP WebSocket
-//   doctor        - Verify live CDP discovery, identity coherence, timezone, and PSS/RSS
-//   bench         - Run 12,000-row extraction + 1,000 humanized mouse path benchmark
-//   suite [N]     - Run 40-site suite over live CDP WebSocket (default 40)
-//   goto <url>    - Navigate via live CDP WebSocket and print rendered JSON + challenge status
+//   mcp           - Run 46-tool MCP stdio server (native-first)
+//   doctor        - Verify native engine, identity coherence, timezone,
+//                   host cores, fallback config/probe, and PSS/RSS
+//   bench         - Run 12,000-row native extraction + 1,000 humanized
+//                   mouse path benchmark
+//   suite [N]     - Run 40-site suite native-first with CDP fallback
+//                   escalation when configured (default 40)
+//   goto <url>    - Native-first navigate; escalate to CDP fallback on
+//                   google/challenge/thin/JS-shell/https when configured
 //   identity      - Print sealed coherent IdentityProfile JSON
 
 pub fn main() fails { std.sys.IoError } {
@@ -25,32 +30,43 @@ pub fn main() fails { std.sys.IoError } {
             run_local_bench()?
         } else if cmd == "suite" {
             let lim: u64 = if args.len() >= 2 { try { std.num.parse_u64(args[1])? } catch { _ => 40 } } else { 40 }
-            run_cdp_site_suite(lim)?
+            run_site_suite(lim)?
         } else if cmd == "goto" && args.len() >= 2 {
             let s = session_new()
-            let c_res = try { Option<cdp.CdpClient>.Some(connect_live_cdp(s)?) } catch {
-                cdp.CdpError { code, detail } => {
-                    let e = "${err_json(code, detail)}\n"
-                    std.sys.Stdio.write_out(std.bytes.of_str(e).view_of())?
-                    return
+            let args_json = "{\"url\":${cdp.json_quote(args[1])}}"
+            let out = dispatch_native_tool(mut s, "smart_goto", args_json)
+            if s.pending_switch {
+                let p_url = s.pending_url.clone()
+                let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
+                if probe.is_empty() {
+                    out = pending_failure_json(s, "no cdp fallback at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK to an external cdp endpoint; native bloodx result is final)")
+                    clear_pending(mut s)
+                } else {
+                    commit_pending(mut s)
+                    let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch {
+                        cdp.CdpError { code, detail } => {
+                            let e = "${err_json(code, detail)}\n"
+                            std.sys.Stdio.write_out(std.bytes.of_str(e).view_of())?
+                            return
+                        }
+                    }
+                    match move conn {
+                        .Some(c) => {
+                            out = dispatch_live_tool(mut s, mut c, "smart_goto", "{\"url\":${cdp.json_quote(p_url)}}")
+                            teardown_fallback_client(move c)
+                        }
+                        .None => {}
+                    }
                 }
             }
-            match move c_res {
-                .Some(c) => {
-                    let res = dispatch_live_tool(mut s, mut c, "smart_goto", "{\"url\":${cdp.json_quote(args[1])}}")
-                    cdp.cdp_recycle_isolated_context(mut c)
-                    cdp.cdp_close(move c)
-                    let out = "$res\n"
-                    std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
-                }
-                .None => {}
-            }
+            let line = "$out\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
         } else if cmd == "identity" {
             let s = session_new()
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else {
-            let usage = "molipanda-blood 0.3.0 — usage: mcp | doctor | bench | suite [N] | goto <url> | identity\n"
+            let usage = "bloodx 0.4.0 — usage: mcp | doctor | bench | suite [N] | goto <url> | identity\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
     }

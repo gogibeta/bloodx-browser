@@ -1,6 +1,8 @@
 namespace cdp
 
-// Pure-Blood Chrome DevTools Protocol (CDP) client over RFC 6455 WebSocket.
+// BloodX CDP Fallback Adapter: pure-Blood Chrome DevTools Protocol client
+// over RFC 6455 WebSocket. OPTIONAL external fallback only — the BloodX
+// engine itself is native (engine/ crate) and needs no CDP endpoint.
 // Implements:
 // - HTTP discovery (/json/version, /json/list)
 // - Message-ID correlation + asynchronous event buffering (Network/Runtime/Page/Log)
@@ -151,7 +153,7 @@ pub fn cdp_call_raw(
 }
 
 // Opens a fresh isolated BrowserContext + page Target + flat session attachment.
-// Enforces the MoliPanda isolated-context teardown invariant on every session!
+// Enforces the BloodX isolated-context teardown invariant on every fallback session!
 pub fn cdp_open_isolated_page(mut client: CdpClient, initial_url: str) -> str needs { std.sys.Net } fails { CdpError } {
     // 1. Create disposable isolated BrowserContext
     let ctx_resp = try { cdp_call_raw(mut client, "Target.createBrowserContext", "{}", false)? } catch { _ => "" }
@@ -251,7 +253,7 @@ pub fn cdp_set_timezone(mut client: CdpClient, tz: str) -> str needs { std.sys.N
     cdp_call_raw(mut client, "Emulation.setTimezoneOverride", "{\"timezoneId\":${json_quote(tz)}}", true)?
 }
 
-// Tier1 engines (Lightpanda) may ignore Emulation.setUserAgentOverride for
+// Some fallback engines may ignore Emulation.setUserAgentOverride for
 // navigator.userAgent / wire headers (UA leak). Network domain override +
 // extra headers seal both. userAgentMetadata keeps Client Hints coherent.
 pub fn cdp_set_network_identity(

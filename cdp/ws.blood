@@ -1,5 +1,7 @@
 namespace cdp
 
+// BloodX CDP Fallback Adapter transport (optional external fallback only).
+
 // Pure-Blood RFC 6455 WebSocket client + HTTP/1.1 local CDP discovery over std.sys.Net.
 // Zero FFI, zero curl, zero external TLS (loopback CDP ws://127.0.0.1:PORT).
 // Supports:
@@ -273,7 +275,7 @@ pub fn http_get_local(ip_u32: u32, port: u16, path: str, timeout_secs: i64) -> s
         let n = try { std.sys.Net.recv_upto(fd, mut tmp, 4096)? } catch { _ => 0 }
         if n == 0 { break }
         raw.push_bytes(tmp.view_of())
-        // Stop immediately once Content-Length bytes of body have arrived (handles keep-alive servers like Lightpanda)
+        // Stop immediately once Content-Length bytes of body have arrived (handles keep-alive CDP servers)
         let cur_s = try { raw.to_str()? } catch { _ => "" }
         if header_end < 0 {
             let found_sep = try { cur_s.find("\r\n\r\n")? } catch { _ => 999999999 }

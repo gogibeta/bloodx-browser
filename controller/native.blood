@@ -1,0 +1,321 @@
+namespace controller
+
+// BloodX native path: fetch transport + native MCP tool dispatch.
+//
+// PRIMARY path. Navigation runs in the native BloodX engine (engine/
+// crate): coherent HTTP/1.1 fetch from the sealed identity, DOM extract,
+// JS-lite script-state extraction, challenge classification. No external
+// browser process, no CDP, low RAM.
+//
+// Transport limits, stated plainly (never faked):
+// - http:// IP-literal/localhost: native socket fetch (this file).
+// - data:/about: native.
+// - https:// and hostname http: native TLS/DNS are not in the verified
+//   Blood std surface yet (pkg/http TLS spike pending), so smart_goto
+//   escalates to the OPTIONAL CDP fallback when configured and reports
+//   NATIVE_TLS_UNAVAILABLE / NATIVE_DNS_UNAVAILABLE honestly when not.
+// - JS execution, screenshots, trusted input, cookies/network bodies:
+//   CDP fallback tools (FALLBACK_REQUIRED in native-only mode).
+
+@derive(Eq, Show)
+pub struct FetchOutcome {
+    pub ok: bool,
+    pub status: u64,
+    pub final_url: str,
+    pub html: str,
+    pub error_code: str,
+    pub error_detail: str,
+    pub needs_fallback: bool,
+}
+
+fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOutcome {
+    FetchOutcome {
+        ok: false,
+        status: 0,
+        final_url: url,
+        html: "",
+        error_code: code,
+        error_detail: detail,
+        needs_fallback: needs_fallback,
+    }
+}
+
+fn native_http_once(s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) -> FetchOutcome needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
+    let ts = std.os.Timespec { sec: 5, nsec: 0 }
+    let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
+        _ => return fetch_fail(parts.path, "NATIVE_CONNECT_FAILED", "native tcp connect failed to ${parts.host_header}", true)
+    }
+    let req = engine.build_http_request(parts, s.profile)
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        true
+    } catch { _ => false }
+    if !sent {
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        return fetch_fail(parts.path, "NATIVE_SEND_FAILED", "native http send failed", true)
+    }
+    let raw = std.bytes.Bytes.with_capacity(16384)
+    let tmp = std.bytes.Bytes.with_capacity(8192)
+    loop (iters: u64 = 0) {
+        if iters > 512 || raw.len() > 2000000 { break }
+        tmp.clear()
+        let n = try { std.sys.Net.recv_upto(fd, mut tmp, 8192)? } catch { _ => 0 }
+        if n == 0 { break }
+        raw.push_bytes(tmp.view_of())
+        continue(iters + 1)
+    }
+    let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+    let raw_str = try { raw.to_str()? } catch {
+        _ => return fetch_fail(parts.path, "NATIVE_BAD_UTF8", "native http response not utf-8", true)
+    }
+    let resp = engine.parse_http_response(raw_str)
+    if resp.status == 0 {
+        return fetch_fail(parts.path, "NATIVE_BAD_HTTP", "native http response missing status/headers", true)
+    }
+    if resp.content_encoding.contains("gzip") || resp.content_encoding.contains("br") {
+        return fetch_fail(parts.path, "NATIVE_ENCODING_UNSUPPORTED", "server sent ${resp.content_encoding} despite identity accept-encoding; cdp fallback can decode", true)
+    }
+    FetchOutcome {
+        ok: true,
+        status: resp.status,
+        final_url: "",
+        html: resp.body,
+        error_code: "",
+        error_detail: resp.location,
+        needs_fallback: false,
+    }
+}
+
+// Native fetch with redirect following (max 5). error_detail carries the
+// Location header on redirect responses from native_http_once.
+pub fn native_fetch(s: BrowserSession, url: str) -> FetchOutcome needs { std.sys.Net } {
+    let current = normalize_nav_url(url)
+    loop (hop: u64 = 0) {
+        if hop > 5 {
+            return fetch_fail(current, "NATIVE_TOO_MANY_REDIRECTS", "native fetch exceeded 5 redirects", true)
+        }
+        let parts = engine.parse_url(current)
+        if parts.scheme == "about" {
+            return FetchOutcome { ok: true, status: 200, final_url: current, html: "<html><head><title></title></head><body></body></html>", error_code: "", error_detail: "", needs_fallback: false }
+        }
+        if parts.scheme == "data" {
+            let comma = try { parts.path.find(",")? } catch { _ => parts.path.len() }
+            if comma >= parts.path.len() {
+                return fetch_fail(current, "NATIVE_BAD_DATA_URL", "data url missing comma", false)
+            }
+            let meta = engine.ascii_lower(parts.path[0..comma].clone())
+            if meta.contains("base64") {
+                return fetch_fail(current, "NATIVE_BASE64_UNSUPPORTED", "base64 data urls need cdp fallback", true)
+            }
+            let html = engine.percent_decode(parts.path[comma + 1..parts.path.len()].clone())
+            return FetchOutcome { ok: true, status: 200, final_url: current, html: html, error_code: "", error_detail: "", needs_fallback: false }
+        }
+        if parts.scheme == "https" {
+            return fetch_fail(current, "NATIVE_TLS_UNAVAILABLE", "native https transport pending verified blood tls client (pkg/http spike); optional cdp fallback covers https", true)
+        }
+        if parts.scheme != "http" {
+            return fetch_fail(current, "NATIVE_SCHEME_UNSUPPORTED", "native fetch supports http/data/about, got ${parts.scheme}", true)
+        }
+        let ip = engine.ipv4_to_u32(parts.host)
+        if ip == 0 {
+            return fetch_fail(current, "NATIVE_DNS_UNAVAILABLE", "native dns pending verified blood resolver; hostname http needs cdp fallback", true)
+        }
+        let out = native_http_once(s, parts, ip)
+        if !out.ok {
+            out.final_url = current.clone()
+            return out
+        }
+        let is_redirect = out.status == 301 || out.status == 302 || out.status == 303 || out.status == 307 || out.status == 308
+        if is_redirect && !out.error_detail.is_empty() {
+            let next = engine.resolve_url(current, out.error_detail)
+            if next.is_empty() {
+                out.final_url = current.clone()
+                out.error_detail = ""
+                return out
+            }
+            current = next
+            continue(hop + 1)
+        }
+        out.final_url = current.clone()
+        out.error_detail = ""
+        return out
+    }
+    fetch_fail(current, "NATIVE_TOO_MANY_REDIRECTS", "native fetch exceeded 5 redirects", true)
+}
+
+fn history_push(mut s: BrowserSession, url: str) {
+    if s.history_pos > 0 && s.history_pos <= s.history.len() && s.history[s.history_pos - 1] == url {
+        return
+    }
+    let kept = Vec.with_capacity<str>(s.history_pos + 1)
+    loop (i: u64 = 0) {
+        if i >= s.history_pos || i >= s.history.len() { break }
+        kept.push(s.history[i].clone())
+        continue(i + 1)
+    }
+    kept.push(url.clone())
+    s.history = move kept
+    s.history_pos = s.history.len()
+}
+
+// Native navigation: fetch -> BloodX engine extract -> session state.
+// smart=true allows pending-switch escalation to the CDP fallback.
+pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { std.sys.Net } {
+    let target = normalize_nav_url(url)
+    if smart {
+        let (tier, reason) = engine.desired_tier(s.router, target, false)
+        if tier == engine.ActiveTier.CdpFallback {
+            request_switch(mut s, tier, target.clone(), reason, "", "smart_goto", args_json)
+            return err_json("PENDING_FALLBACK", reason)
+        }
+    }
+    let t0 = std.perf.now_ns()
+    let out = native_fetch(s, target)
+    let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+    if !out.ok {
+        let detail = "${out.error_code}: ${out.error_detail}"
+        if smart && out.needs_fallback && s.router.mode == engine.EngineMode.Auto {
+            request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), detail, err_json(out.error_code, out.error_detail), "smart_goto", args_json)
+            return err_json("PENDING_FALLBACK", detail)
+        }
+        return err_json(out.error_code, "${out.error_detail} (set BLOODX_CDP_FALLBACK for optional cdp fallback, or use smart_goto in auto mode)")
+    }
+    let np = engine.native_extract(out.final_url, out.status, out.html)
+    let report = np.challenge.clone()
+    let needs_fb = np.needs_fallback
+    let fb_reason = np.fallback_reason.clone()
+    s.current_url = out.final_url.clone()
+    s.current_title = np.page.title.clone()
+    s.current_text = np.page.text.clone()
+    s.current_markdown = np.page.markdown.clone()
+    s.current_html = out.html.clone()
+    s.current_status = out.status
+    s.last_challenge = report.clone()
+    s.last_elapsed_ms = elapsed_ms
+    s.current_images = engine.extract_images(out.html, engine.ascii_lower(out.html), out.final_url, 60)
+    s.native_page = np.page
+    if push_history {
+        history_push(mut s, out.final_url)
+    }
+    let _tab = engine.open_tab(mut s.router, out.final_url, s.current_title.clone(), "")
+    let result = goto_result_json(s, report, elapsed_ms, needs_fb, fb_reason.clone(), "")
+    if smart && needs_fb && s.router.mode == engine.EngineMode.Auto {
+        request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), fb_reason.clone(), result, "smart_goto", args_json)
+        return err_json("PENDING_FALLBACK", fb_reason)
+    }
+    result
+}
+
+pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
+    let mem = read_self_mem()
+    let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
+    let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.4.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+}
+
+// Dispatches MCP tools on the native BloodX engine. Fallback-only tools
+// return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
+// in NativeOnly mode this honest error is the final answer).
+pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let args = std.json.Cursor.new(std.bytes.of_str(args_json))
+
+    if name == "goto" || name == "smart_goto" {
+        let url = cur_str(args, "url")
+        if url.is_empty() { return err_json("MISSING_ARG", "url is required") }
+        return native_navigate(mut s, url, name == "smart_goto", true, args_json)
+    }
+    if name == "back" {
+        if s.history_pos <= 1 {
+            return err_json("NO_HISTORY", "no previous native history entry")
+        }
+        s.history_pos -= 1
+        return native_navigate(mut s, s.history[s.history_pos - 1].clone(), false, false, args_json)
+    }
+    if name == "forward" {
+        if s.history_pos >= s.history.len() {
+            return err_json("NO_HISTORY", "no next native history entry")
+        }
+        s.history_pos += 1
+        return native_navigate(mut s, s.history[s.history_pos - 1].clone(), false, false, args_json)
+    }
+    if name == "reload" {
+        if s.current_url.is_empty() { return err_json("NO_PAGE", "no native page loaded") }
+        return native_navigate(mut s, s.current_url.clone(), false, false, args_json)
+    }
+    if name == "text" {
+        return s.current_text.clone()
+    }
+    if name == "markdown" {
+        if !s.current_markdown.is_empty() { return s.current_markdown.clone() }
+        return "# ${s.current_title}\n\n${s.current_text}"
+    }
+    if name == "html" {
+        return s.current_html.clone()
+    }
+    if name == "snapshot" {
+        let max_c = cur_u64(args, "max_chars", 8000)
+        return engine.compact_snapshot(engine.native_snapshot(s.native_page), max_c)
+    }
+    if name == "links" {
+        return std.json.encode(s.native_page.links)
+    }
+    if name == "images" {
+        return std.json.encode(s.current_images)
+    }
+    if name == "headings" {
+        return std.json.encode(s.native_page.headings)
+    }
+    if name == "forms" {
+        return std.json.encode(s.native_page.forms)
+    }
+    if name == "table_rows" {
+        return std.json.encode(s.native_page.table_rows)
+    }
+    if name == "find" {
+        let q = cur_str(args, "query")
+        if q.is_empty() { return err_json("MISSING_ARG", "query is required") }
+        let found = engine.ascii_lower(s.current_text).contains(engine.ascii_lower(q))
+        return "{\"ok\":true,\"query\":${cdp.json_quote(q)},\"found\":${if found { "true" } else { "false" }},\"path\":\"native\"}"
+    }
+    if name == "extract" {
+        return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text_len\":${std.text.show(s.current_text.len())},\"path\":\"native\",\"challenge\":${std.json.encode(s.last_challenge)}}"
+    }
+    if name == "captcha_status" {
+        return std.json.encode(s.last_challenge)
+    }
+    if name == "health" || name == "setup_verify" {
+        return native_health_json(mut s)
+    }
+    if name == "tabs" {
+        return std.json.encode(s.router.tabs)
+    }
+    if name == "wait" {
+        let sel = cur_str(args, "selector")
+        if !sel.is_empty() {
+            let resolved = engine.resolve_selector(sel)
+            let present = s.current_html.contains(resolved) || s.current_html.contains(sel)
+            return "{\"ok\":true,\"selector\":${cdp.json_quote(resolved)},\"present\":${if present { "true" } else { "false" }},\"waited_ms\":0,\"path\":\"native\"}"
+        }
+        return "{\"ok\":true,\"readyState\":\"complete\",\"waited_ms\":0,\"path\":\"native\"}"
+    }
+    if name == "viewport" {
+        let w = cur_u64(args, "width", s.viewport_width)
+        let h = cur_u64(args, "height", s.viewport_height)
+        if w == 0 || h == 0 { return err_json("BAD_VIEWPORT", "width/height must be non-zero") }
+        s.viewport_width = w
+        s.viewport_height = h
+        return "{\"ok\":true,\"width\":${std.text.show(w)},\"height\":${std.text.show(h)},\"path\":\"native\",\"note\":\"native layout viewport recorded; sealed identity screen unchanged\"}"
+    }
+    if name == "switch_engine" {
+        let m = engine.ascii_lower(cur_str(args, "mode"))
+        if m == "native" || m == "native_only" { s.router.mode = engine.EngineMode.NativeOnly }
+        else if m == "fallback" || m == "fallback_only" || m == "stealth" { s.router.mode = engine.EngineMode.FallbackOnly }
+        else { s.router.mode = engine.EngineMode.Auto }
+        if s.router.mode == engine.EngineMode.FallbackOnly && s.client_tier != engine.ActiveTier.CdpFallback {
+            request_switch(mut s, engine.ActiveTier.CdpFallback, s.current_url.clone(), "switch_engine fallback: connect optional cdp fallback", "", "__switch__", "")
+        }
+        return switch_result_json(s)
+    }
+    err_json("FALLBACK_REQUIRED", "tool $name needs the optional cdp fallback (js execution/input/screenshot/network); set BLOODX_CDP_FALLBACK and use auto/fallback mode, native bloodx engine remains primary")
+}

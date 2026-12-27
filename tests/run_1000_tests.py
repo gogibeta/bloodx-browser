@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-molipanda-blood v0.3.0 — Comprehensive >=1,000-Execution Real Headless Test & Benchmark Harness.
+BloodX v0.4.0 — Comprehensive >=1,000-Execution Real Headless Test & Benchmark Harness.
 Zero assertion inflation: every counted execution is one distinct test invocation, live CDP
 navigation, live MCP JSON-RPC call, live TCP/WebSocket wire-protocol exchange, or live benchmark run.
 Outputs machine-readable evidence into evidence/.
@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "bin" / "molipanda-blood"
+BIN = ROOT / "bin" / "bloodx"
 LIGHTPANDA = Path("/tmp/engines/lightpanda")
 MOLIPANDA_REF = Path("/tmp/engines/molipanda-ref")
 BLOOD_BIN = Path("/tmp/blood-toolchain/blood")
@@ -144,7 +144,7 @@ class LiveLightpanda:
 
 class McpClient:
     def __init__(self, cdp_addr: str):
-        env = dict(os.environ, MOLIPANDA_ENGINE_CDP=cdp_addr)
+        env = dict(os.environ, BLOODX_CDP_FALLBACK=cdp_addr)
         self.proc = subprocess.Popen(
             [str(BIN), "mcp"],
             env=env,
@@ -511,7 +511,7 @@ def main():
         ("bad_ctrl_frag", False, 5),
     ]
     s2_exec = s2_pass = s2_fail = 0
-    env_ws = dict(os.environ, MOLIPANDA_ENGINE_CDP=f"127.0.0.1:{WS_PORT}")
+    env_ws = dict(os.environ, BLOODX_CDP_FALLBACK=f"127.0.0.1:{WS_PORT}")
     for mode, expect_ok, reps in ws_modes:
         mock_ws.mode = mode
         mode_ok = 0
@@ -606,7 +606,7 @@ def main():
     # 10 negative error-handling checks (bad host, closed port, engine death + recovery)
     for bad_url in [
         "http://127.0.0.1:1/dead",
-        "http://nonexistent.molipanda-test.invalid/",
+        "http://nonexistent.bloodx-test.invalid/",
         "not-a-url",
         "",
         "http://127.0.0.1:1/refused2",
@@ -627,7 +627,7 @@ def main():
         # Call against dead port -> must fail honestly with NO_CDP_ENGINE / CONNECT_FAILED
         p_dead = subprocess.run(
             [str(BIN), "goto", "https://example.com"],
-            env=dict(os.environ, MOLIPANDA_ENGINE_CDP="127.0.0.1:19999"),
+            env=dict(os.environ, BLOODX_CDP_FALLBACK="127.0.0.1:19999"),
             capture_output=True, text=True, timeout=5,
         )
         if '"ok":false' in p_dead.stdout:
@@ -669,7 +669,7 @@ def main():
         "find": {"query": "Fixture"},
         "click": {"selector": "#btn"},
         "type": {"selector": "#q", "text": "blood"},
-        "fill": {"selector": "#q", "value": "molipanda"},
+        "fill": {"selector": "#q", "value": "bloodx"},
         "press_key": {"key": "Tab"},
         "scroll": {"dy": 120},
         "mouse_wheel": {"dx": 0, "dy": 100},

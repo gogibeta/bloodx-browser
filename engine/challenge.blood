@@ -1,6 +1,7 @@
 namespace engine
 
-// Challenge detection, classification, geo-splash policy, and Tier-3 escalation probe.
+// BloodX engine challenge detection, classification, geo-splash policy,
+// and CDP-fallback escalation probe.
 // Strictly NO captcha solver defeat: detects, classifies, reports, fast-fails unsupported
 // challenges, waits on Cloudflare auto-pass interstitials, and dismisses geo-splashes.
 //
@@ -30,7 +31,7 @@ pub enum ChallengeAction {
     Allow,
     WaitInterstitial,
     DismissGeoSplash,
-    EscalateTier3,
+    EscalateFallback,
     FastFailReport,
 }
 
@@ -148,9 +149,9 @@ pub fn classify_page(
     if ((t.contains("access denied") || body.contains("access denied")) && body.contains("reference #")) || body.contains("pardon our interruption") {
         return ChallengeReport {
             kind: ChallengeKind.Akamai,
-            action: ChallengeAction.EscalateTier3,
+            action: ChallengeAction.EscalateFallback,
             fast_fail: false,
-            reason: "Akamai/WAF access denied; escalate to Tier 3 stealth engine",
+            reason: "Akamai/WAF access denied; escalate to cdp fallback",
         }
     }
     if html_l.contains("awswaf") || body.contains("confirm you are human") {
@@ -176,9 +177,9 @@ pub fn classify_page(
     if body.contains("your browser is not supported") || body.contains("browser is no longer supported") || body.contains("please enable javascript") || body.contains("javascript is required") {
         return ChallengeReport {
             kind: ChallengeKind.UnsupportedBrowser,
-            action: ChallengeAction.EscalateTier3,
+            action: ChallengeAction.EscalateFallback,
             fast_fail: false,
-            reason: "Browser/JS incompatibility wall; escalate to Tier 3",
+            reason: "Browser/JS incompatibility wall; escalate to cdp fallback",
         }
     }
 
@@ -186,7 +187,7 @@ pub fn classify_page(
     if status == 200 && text.trim().len() < 40 && count_sub(html_l, "<script") >= 3 {
         return ChallengeReport {
             kind: ChallengeKind.EmptySpaShell,
-            action: ChallengeAction.EscalateTier3,
+            action: ChallengeAction.EscalateFallback,
             fast_fail: false,
             reason: "Empty SPA shell (<40 chars with >=3 scripts); escalate to JS engine",
         }
@@ -243,7 +244,7 @@ test "classify detects cloudflare interstitial and hcaptcha fast-fail" {
 test "classify detects empty spa shell for escalation" {
     let spa = classify_page("https://app.example.com", 200, "App", "", "<html><script src=a.js></script><script src=b.js></script><script src=c.js></script></html>")
     assert spa.kind == ChallengeKind.EmptySpaShell
-    assert spa.action == ChallengeAction.EscalateTier3
+    assert spa.action == ChallengeAction.EscalateFallback
 }
 
 test "google organic check ignores aclk ads" {

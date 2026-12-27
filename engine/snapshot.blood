@@ -1,9 +1,10 @@
 namespace engine
 
-// UTF-8-safe HTML extractor, RFC 3986 relative URL resolver, ARIA snapshot compactor,
+// BloodX Engine DOM: UTF-8-safe HTML extractor, RFC 3986 relative URL resolver,
+// ARIA snapshot compactor,
 // snapshot diff engine, and multi-format ref selector resolver.
 //
-// Replaces molipanda-blood-experimental/engine/dom.blood (which had 8-entity decode,
+// Replaces the pre-BloodX engine/dom.blood (which had 8-entity decode,
 // byte-corrupting floor_char_boundary loops, 3x redundant lower(), and broken last_slash).
 //
 // Uses first-party pkg/html.decode_entities (all 2,231 WHATWG entities).
@@ -368,7 +369,9 @@ pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
 }
 
 // Adapted from gogibeta/molipanda/src/cdp.rs (v0.7.2 Rakazo JEV/DREX bridge):
-// resolves @1, [1], [@1], e1, @e1, [e1] -> [data-mp-id="1"], leaving CSS selectors untouched.
+// resolves @1, [1], [@1], e1, @e1, [e1] -> [data-bx-id="1"], leaving CSS
+// selectors untouched. The legacy [data-mp-id="1"] form is kept as a
+// selector-list fallback so refs from a pre-rename snapshot still resolve.
 pub fn resolve_selector(sel: str) -> str {
     let t = sel.trim()
     if t.is_empty() { return "" }
@@ -395,7 +398,7 @@ pub fn resolve_selector(sel: str) -> str {
         continue(i + 1)
     }
     if all_digits {
-        "[data-mp-id=\"$inner\"]"
+        "[data-bx-id=\"$inner\"],[data-mp-id=\"$inner\"]"
     } else {
         t
     }
@@ -413,13 +416,13 @@ test "parse_html_page decodes entities, preserves utf8, and resolves nested urls
     assert page.table_rows[0].len() == 2
 }
 
-test "resolve_selector handles all rakazo and molipanda ref formats" {
-    assert resolve_selector("@12") == "[data-mp-id=\"12\"]"
-    assert resolve_selector("[12]") == "[data-mp-id=\"12\"]"
-    assert resolve_selector("[@12]") == "[data-mp-id=\"12\"]"
-    assert resolve_selector("e12") == "[data-mp-id=\"12\"]"
-    assert resolve_selector("@e12") == "[data-mp-id=\"12\"]"
-    assert resolve_selector("[e12]") == "[data-mp-id=\"12\"]"
+test "resolve_selector handles all rakazo and bloodx ref formats" {
+    assert resolve_selector("@12") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
+    assert resolve_selector("[12]") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
+    assert resolve_selector("[@12]") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
+    assert resolve_selector("e12") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
+    assert resolve_selector("@e12") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
+    assert resolve_selector("[e12]") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
     assert resolve_selector("button.submit") == "button.submit"
 }
 

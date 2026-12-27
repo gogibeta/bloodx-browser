@@ -1,5 +1,10 @@
 # Blood Research — patterns for building a browser in Blood
 
+> BloodX note (v0.4.0): this repo is **BloodX**, a native Blood engine
+> (`engine/`, primary) with an optional external CDP fallback adapter
+> (`cdp/`, `BLOODX_CDP_FALLBACK`). MoliPanda mentions below are reference
+> comparisons, not this product's architecture or name.
+
 Date: 2026-12-27. Sources: 39 X posts read via FxEmbed `/api/2/status/{id}`
 (descriptive UA, never x.com browser; all 39 returned 200), blood-lang.org +
 its `llms.txt`, and web search for package/guide detail. Post claims are
