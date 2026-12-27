@@ -47,7 +47,7 @@ bloodx/
 │   │                        #   digit-stays-digit typing
 │   └── router.blood         # Native-first routing, reactive escalation,
 │                            #   single-path residency, teardown, tab pool
-├── controller/              # BloodX Controller — CLI + 46-tool MCP stdio
+├── controller/              # BloodX Controller — CLI + 56-tool MCP stdio
 │   ├── package.blood
 │   ├── native.blood         # PRIMARY: native fetch transport + native tools
 │   ├── mcp.blood            # Session, routing/pending-switch, fallback tools,
@@ -151,3 +151,18 @@ toolchain before claiming parity or speed/RAM wins.
 - Stub MCP handlers (live CDP calls or honest errors instead).
 - v0.4.0 adds: no JS fingerprint stubs for voices/fonts/cores — measured
   and surfaced, never forged; no captcha solver defeat.
+
+## Scrape (Context.dev-compatible pattern)
+
+MCP tools: `scrape`, `scrape_batch`, `scrape_markdown/html/screenshot/images/bytes/json/parse/network`.
+Same shape as docs.context.dev/scrape: `formats{...}`, `networkParams.urls`
+wildcard (`*` only, case-sensitive, full URL, 1-10 patterns), `sharedParams`
+{waitFor ms|selector, actions perform/scroll/waitFor/wait max 5, mainContentOnly,
+viewport, theme}, `parseParams.rules`, `jsonParams.schema`, `highlightsParams.query`.
+Network limits 20 / 2MiB each / 8MiB total; fields url/status/contentType
+(omitted if none)/body/encoding; extra `parse_json:true` adds parsed `json`.
+Per-format `{requested,success,data,error_code,message}`, `isPartial`,
+`metadata`, `actionsApplied`, `cache_metadata`. Unsupported hosted fields
+(country/customProxy/profile) are listed in `unsupported_fields`, never faked.
+Comparison harness: `tests/compare_context_dev.py` (key via secure connector
+helper only, never in env/chat/logs).

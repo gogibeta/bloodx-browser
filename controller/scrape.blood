@@ -1,0 +1,493 @@
+namespace controller
+
+// BloodX scrape: Context.dev-compatible scrape pattern (docs.context.dev/scrape/*)
+// implemented natively over BloodX + CDP fallback. One visit, many formats:
+// markdown/html/screenshot/images/bytes/parse/highlights/json/product/network/changes.
+// Network: formats.network + networkParams.urls wildcard (only * is special,
+// case-sensitive, full-URL), waitFor ms|selector, actions perform/scroll/waitFor/wait
+// (max 5), limits 20 responses / 2MiB each / 8MiB total, fields
+// url/status/contentType?(omitted if none)/body/encoding, parse_json extra.
+// Per-format envelope {requested,success,data,error_code?,message?}, isPartial,
+// metadata, actionsApplied, cache_metadata. Better than hosted: local, no credits,
+// parse_json, deterministic json/parse, honest unsupported fields listed.
+
+pub const SCRAPE_FORMATS: str = "markdown,html,screenshot,images,bytes,parse,highlights,json,product,network,changes"
+
+fn sc_bool(args: str, key: str) -> bool {
+    args.contains("\"$key\":true") || args.contains("\"$key\": true")
+}
+fn sc_has(args: str, key: str) -> bool { args.contains("\"$key\"") }
+
+fn sc_str_at(args: str, key: str, start: u64) -> str {
+    let needle = "\"$key\""
+    let idx = try { args.find_from(needle, start)? } catch { _ => return "" }
+    let colon = try { args.find_from(":", idx + needle.len())? } catch { _ => return "" }
+    let q = try { args.find_from("\"", colon)? } catch { _ => return "" }
+    let out = std.bytes.Bytes.new()
+    let i = q + 1
+    loop () {
+        if i >= args.len() { break }
+        let b = args.byte(i)
+        if b == 92 && i + 1 < args.len() {
+            let n = args.byte(i + 1)
+            if n == 110 { out.push_byte(10) } else if n == 116 { out.push_byte(9) }
+            else if n == 114 { out.push_byte(13) } else { out.push_byte(n) }
+            i += 2
+        } else if b == 34 {
+            break
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+fn sc_str(args: str, key: str) -> str { sc_str_at(args, key, 0) }
+
+fn sc_u64_at(args: str, key: str, start: u64, fallback: u64) -> u64 {
+    let needle = "\"$key\""
+    let idx = try { args.find_from(needle, start)? } catch { _ => return fallback }
+    let colon = try { args.find_from(":", idx + needle.len())? } catch { _ => return fallback }
+    let i = colon + 1
+    loop () { if i < args.len() && args.byte(i) == 32 { i += 1 } else { break } }
+    let j = i
+    loop () { if j < args.len() && args.byte(j) >= 48 && args.byte(j) <= 57 { j += 1 } else { break } }
+    if j == i { return fallback }
+    try { std.num.parse_u64(args[i..j].clone())? } catch { _ => fallback }
+}
+fn sc_u64(args: str, key: str, fallback: u64) -> u64 { sc_u64_at(args, key, 0, fallback) }
+
+// Extract a JSON string array for key (first occurrence).
+fn sc_str_array(args: str, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let needle = "\"$key\""
+    let idx = try { args.find(needle)? } catch { _ => return out }
+    let open = try { args.find_from("[", idx)? } catch { _ => return out }
+    let i = open + 1
+    loop () {
+        if i >= args.len() { break }
+        let b = args.byte(i)
+        if b == 93 { break }
+        if b == 34 {
+            let buf = std.bytes.Bytes.new()
+            i += 1
+            loop () {
+                if i >= args.len() { break }
+                let c = args.byte(i)
+                if c == 92 && i + 1 < args.len() { buf.push_byte(args.byte(i + 1)); i += 2 }
+                else if c == 34 { i += 1; break }
+                else { buf.push_byte(c); i += 1 }
+            }
+            out.push(try { buf.to_str()? } catch { _ => "" })
+        } else { i += 1 }
+    }
+    out
+}
+
+// Balanced {...} or [...] substring starting at first open after key.
+fn sc_balanced(args: str, key: str) -> str {
+    let needle = "\"$key\""
+    let idx = try { args.find(needle)? } catch { _ => return "" }
+    let colon = try { args.find_from(":", idx + needle.len())? } catch { _ => return "" }
+    let i = colon + 1
+    loop () { if i < args.len() && (args.byte(i) == 32 || args.byte(i) == 10) { i += 1 } else { break } }
+    if i >= args.len() { return "" }
+    let open_b = args.byte(i)
+    if open_b != 123 && open_b != 91 { return "" }
+    let depth: i64 = 0
+    let in_str = false
+    let j = i
+    loop () {
+        if j >= args.len() { break }
+        let b = args.byte(j)
+        if in_str {
+            if b == 92 { j += 1 } else if b == 34 { in_str = false }
+        } else if b == 34 { in_str = true }
+        else if b == 123 || b == 91 { depth += 1 }
+        else if b == 125 || b == 93 {
+            depth -= 1
+            if depth == 0 { return args[i..j + 1].clone() }
+        }
+        j += 1
+    }
+    ""
+}
+
+// Context.dev network wildcard: only * special, case-sensitive, full URL.
+pub fn context_wildcard_match(pattern: str, text: str) -> bool {
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_p: u64 = 0
+    let has_star = false
+    let star_t: u64 = 0
+    loop () {
+        if ti >= text.len() { break }
+        if pi < pattern.len() && pattern.byte(pi) == text.byte(ti) { pi += 1; ti += 1 }
+        else if pi < pattern.len() && pattern.byte(pi) == 42 { star_p = pi; has_star = true; star_t = ti; pi += 1 }
+        else if has_star { star_t += 1; pi = star_p + 1; ti = star_t }
+        else { return false }
+    }
+    loop () { if pi < pattern.len() && pattern.byte(pi) == 42 { pi += 1 } else { break } }
+    pi == pattern.len()
+}
+
+fn sc_format_obj(requested: bool, ok: bool, data_json: str, err_code: str, err_msg: str) -> str {
+    if !requested { return "{\"requested\":false,\"success\":null,\"data\":null}" }
+    if ok { return "{\"requested\":true,\"success\":true,\"data\":$data_json}" }
+    "{\"requested\":true,\"success\":false,\"data\":null,\"error_code\":${cdp.json_quote(err_code)},\"message\":${cdp.json_quote(err_msg)}}"
+}
+
+fn sc_validation(msg: str) -> str {
+    "{\"error_code\":\"INPUT_VALIDATION_ERROR\",\"message\":${cdp.json_quote(msg)},\"request_id\":\"bloodx-local\"}"
+}
+
+fn sc_b64(data: str) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    loop () {
+        if i >= data.len() { break }
+        let a = data.byte(i).to_u64()
+        let b = if i + 1 < data.len() { data.byte(i + 1).to_u64() } else { 0 }
+        let c = if i + 2 < data.len() { data.byte(i + 2).to_u64() } else { 0 }
+        out.push_byte(alpha.byte(a / 4))
+        out.push_byte(alpha.byte(((a % 4) * 16) + (b / 16)))
+        if i + 1 < data.len() { out.push_byte(alpha.byte(((b % 16) * 4) + (c / 64))) } else { out.push_byte(61) }
+        if i + 2 < data.len() { out.push_byte(alpha.byte(c % 64)) } else { out.push_byte(61) }
+        i += 3
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+fn sc_eval(mut client: cdp.CdpClient, js: str) -> str needs { std.sys.Net } {
+    try { cdp.cdp_evaluate_str(mut client, js)? } catch { _ => "" }
+}
+
+// Apply one browser action; returns actionsApplied JSON entry.
+fn sc_action(mut s: BrowserSession, mut client: cdp.CdpClient, seg: str, pos: u64) -> (str, bool) needs { std.sys.Net } {
+    let typ = sc_str(seg, "type")
+    if typ == "wait" {
+        let ms = sc_u64(seg, "milliseconds", 0)
+        if ms > 30000 { return ("{\"instruction\":\"wait\",\"status\":\"failed\",\"error\":\"milliseconds > 30000\"}", false) }
+        cdp.cdp_sleep_ms(mut client, ms)
+        return ("{\"instruction\":\"wait ${std.text.show(ms)}ms\",\"status\":\"applied\",\"method\":\"wait\"}", true)
+    }
+    if typ == "waitFor" {
+        let sel = sc_str(seg, "selector")
+        let waited: u64 = 0
+        loop () {
+            let f = sc_eval(mut client, "String(!!document.querySelector(${cdp.json_quote(sel)}))")
+            if f == "true" { break }
+            if waited >= 10000 { return ("{\"instruction\":${cdp.json_quote("waitFor $sel")},\"status\":\"failed\",\"error\":\"selector not found\"}", false) }
+            cdp.cdp_sleep_ms(mut client, 200)
+            waited += 200
+        }
+        return ("{\"instruction\":${cdp.json_quote("waitFor $sel")},\"status\":\"applied\",\"method\":\"waitFor\"}", true)
+    }
+    if typ == "scroll" {
+        let dir = sc_str(seg, "direction")
+        let max_scrolls = sc_u64(seg, "maxScrolls", 1)
+        let amount_s = sc_str(seg, "amount")
+        let amount_n = sc_u64(seg, "amount", 0)
+        let sel = sc_str(seg, "selector")
+        let n = if max_scrolls == 0 { 1 } else if max_scrolls > 50 { 50 } else { max_scrolls }
+        let dy = if amount_s == "max" { 100000 } else if amount_n > 0 { amount_n } else { 900 }
+        let signed: i64 = if dir == "up" { 0 - dy.to_i64() } else { dy.to_i64() }
+        loop (i: u64 = 0) {
+            if i >= n { break }
+            if sel.is_empty() {
+                let _ = sc_eval(mut client, "window.scrollBy(0,${std.text.show(signed)});'ok'")
+            } else {
+                let _ = sc_eval(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(e)e.scrollBy(0,${std.text.show(signed)});return 'ok';})()")
+            }
+            cdp.cdp_sleep_ms(mut client, 350)
+            continue(i + 1)
+        }
+        return ("{\"instruction\":\"scroll\",\"status\":\"applied\",\"method\":\"scroll\"}", true)
+    }
+    if typ == "perform" {
+        let action = sc_str(seg, "action")
+        if action.is_empty() || action.len() > 500 {
+            return ("{\"instruction\":${cdp.json_quote(action)},\"status\":\"failed\",\"error\":\"action required <=500 chars\"}", false)
+        }
+        // Deterministic natural-language subset: Click X / Type "v" in X [and press Enter] / Select "v" in X
+        let js = "(function(){var a=${cdp.json_quote(action)};var low=a.toLowerCase();var q=a.match(/\"([^\"]*)\"/);var quoted=q?q[1]:'';function vis(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;}function find(label){var els=Array.from(document.querySelectorAll('a,button,input,select,textarea,[role=button],[role=link],label'));var best=null;for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.getAttribute('placeholder')||'')+' '+(e.name||'')+' '+(e.id||'')).toLowerCase();if(label&&t.includes(label.toLowerCase())&&vis(e)){best=e;break;}}return best;}if(low.startsWith('select')){var sels=Array.from(document.querySelectorAll('select'));for(var i=0;i<sels.length;i++){var opts=Array.from(sels[i].options);for(var j=0;j<opts.length;j++){if(opts[j].text.trim().toLowerCase()===quoted.toLowerCase()||opts[j].value===quoted){sels[i].value=opts[j].value;sels[i].dispatchEvent(new Event('change',{bubbles:true}));return 'applied|select';}}}return 'failed|option not found';}if(low.startsWith('type')){var inp=document.querySelector('input[type=search],input[type=text],input:not([type]),textarea');if(!inp)return 'failed|input not found';inp.focus();inp.value=quoted;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));if(low.includes('enter')){inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));var f=inp.closest('form');if(f)f.requestSubmit?f.requestSubmit():f.submit();}return 'applied|type';}var label=a.replace(/^(click|press|tap)\\s+(the\\s+)?/i,'').replace(/\\s+(button|link|tab)$/i,'').trim();var el=find(label)||find(a);if(!el){if(low.includes('otherwise do nothing'))return 'applied|noop';return 'failed|target not found: '+label;}el.scrollIntoView();el.click();return 'applied|click';})()"
+        let r = sc_eval(mut client, js)
+        let ok = r.starts_with("applied")
+        let method = if r.contains("|") { r.split("|")[1] } else { "perform" }
+        if ok {
+            cdp.cdp_sleep_ms(mut client, 500)
+            return ("{\"instruction\":${cdp.json_quote(action)},\"status\":\"applied\",\"method\":${cdp.json_quote(method)}}", true)
+        }
+        return ("{\"instruction\":${cdp.json_quote(action)},\"status\":\"failed\",\"error\":${cdp.json_quote(r)}}", false)
+    }
+    ("{\"instruction\":${cdp.json_quote(typ)},\"status\":\"failed\",\"error\":\"unknown action type at position ${std.text.show(pos)}\"}", false)
+}
+
+
+fn sc_want(args: str, preset: str, has_formats: bool, name: str) -> bool {
+    if !preset.is_empty() { return preset == name }
+    if !has_formats { return name == "markdown" }
+    sc_bool(args, name)
+}
+
+pub fn dispatch_scrape_live(mut s: BrowserSession, mut client: cdp.CdpClient, args_json: str, preset: str) -> str needs { std.sys.Net, std.sys.Fs } {
+    let url = sc_str(args_json, "url")
+    if url.is_empty() { return sc_validation("url is required") }
+    let has_formats = sc_has(args_json, "formats")
+    let w_markdown = sc_want(args_json, preset, has_formats, "markdown")
+    let w_html = sc_want(args_json, preset, has_formats, "html")
+    let w_shot = sc_want(args_json, preset, has_formats, "screenshot")
+    let w_images = sc_want(args_json, preset, has_formats, "images")
+    let w_bytes = sc_want(args_json, preset, has_formats, "bytes")
+    let w_parse = sc_want(args_json, preset, has_formats, "parse")
+    let w_high = sc_want(args_json, preset, has_formats, "highlights")
+    let w_json = sc_want(args_json, preset, has_formats, "json")
+    let w_product = sc_want(args_json, preset, has_formats, "product")
+    let w_network = sc_want(args_json, preset, has_formats, "network")
+    let w_changes = sc_want(args_json, preset, has_formats, "changes")
+    if has_formats && preset.is_empty() && !w_markdown && !w_html && !w_shot && !w_images && !w_bytes && !w_parse && !w_high && !w_json && !w_product && !w_network && !w_changes {
+        return sc_validation("formats must set at least one flag true")
+    }
+    // Param/format pairing validation (Context.dev rule)
+    let pairs = ["markdownParams:markdown", "screenshotParams:screenshot", "imageParams:images", "parseParams:parse", "highlightsParams:highlights", "jsonParams:json", "productParams:product", "networkParams:network", "changesParams:changes"]
+    loop (i: u64 = 0) {
+        if i >= pairs.len() { break }
+        let kv = pairs[i].split(":")
+        if sc_has(args_json, kv[0]) && !sc_want(args_json, preset, has_formats, kv[1]) && preset.is_empty() {
+            return sc_validation("${kv[0]} requires formats.${kv[1]} true")
+        }
+        continue(i + 1)
+    }
+    let patterns = sc_str_array(args_json, "urls")
+    if w_network {
+        if patterns.len() == 0 || patterns.len() > 10 { return sc_validation("networkParams.urls must have 1 to 10 patterns") }
+        loop (i: u64 = 0) {
+            if i >= patterns.len() { break }
+            if patterns[i].len() > 2048 { return sc_validation("network pattern > 2048 chars") }
+            continue(i + 1)
+        }
+        if sc_has(args_json, "profile") { return sc_validation("network does not support sharedParams.profile") }
+    }
+    if w_parse && !sc_has(args_json, "parseParams") && preset.is_empty() { return sc_validation("parseParams required with formats.parse") }
+    if w_high && sc_str(args_json, "query").is_empty() { return sc_validation("highlightsParams.query required") }
+    if w_json && !sc_has(args_json, "schema") { return sc_validation("jsonParams.schema required") }
+    if sc_str(args_json, "instructions").len() > 2000 { return sc_validation("jsonParams.instructions > 2000 chars") }
+
+    // sharedParams: viewport/theme/headers(best effort via CDP)
+    let vw = sc_u64(args_json, "width", 0)
+    let vh = sc_u64(args_json, "height", 0)
+    if vw > 0 || vh > 0 {
+        let _ = try { cdp.cdp_set_viewport(mut client, if vw == 0 { 1440 } else { vw }, if vh == 0 { 900 } else { vh }, 100)? } catch { _ => "" }
+    }
+    let theme = sc_str(args_json, "theme")
+    if theme == "dark" || theme == "light" {
+        let _ = try { cdp.cdp_call_raw(mut client, "Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"$theme\"}]}", true)? } catch { _ => "" }
+    }
+
+    // Capture from before navigation: clear buffered events first.
+    client.events = Vec.new<cdp.CdpEvent>()
+    let t0 = std.perf.now_ns()
+    let nav = try { cdp_goto_and_extract(mut s, mut client, url)? } catch {
+        cdp.CdpError { code, detail } => return "{\"error_code\":\"WEBSITE_ACCESS_ERROR\",\"message\":${cdp.json_quote(detail)},\"request_id\":\"bloodx-local\"}"
+    }
+    let (report, _elapsed) = nav
+
+    // Actions (max 5), in order, network capture runs through them.
+    let actions_applied = Vec.new<str>()
+    let action_failed = false
+    let action_fail_pos: u64 = 0
+    if sc_has(args_json, "actions") {
+        let aidx = try { args_json.find("\"actions\"")? } catch { _ => args_json.len() }
+        let rest = args_json[aidx..args_json.len()].clone()
+        // split segments on "type" occurrences
+        let segs = Vec.new<str>()
+        let scan: u64 = 0
+        loop () {
+            let tpos = try { rest.find_from("\"type\"", scan)? } catch { _ => break }
+            let next = try { rest.find_from("\"type\"", tpos + 6)? } catch { _ => rest.len() }
+            segs.push(rest[tpos..next].clone())
+            scan = next
+            if segs.len() > 20 { break }
+        }
+        if segs.len() > 5 { return sc_validation("sharedParams.actions max 5") }
+        loop (i: u64 = 0) {
+            if i >= segs.len() { break }
+            if action_failed {
+                actions_applied.push("{\"instruction\":\"\",\"status\":\"skipped\"}")
+            } else {
+                let (entry, ok) = sc_action(mut s, mut client, segs[i], i + 1)
+                actions_applied.push(entry)
+                if !ok { action_failed = true; action_fail_pos = i + 1 }
+            }
+            continue(i + 1)
+        }
+        // refresh page state after actions WITHOUT reloading (reload would
+        // invalidate captured network requestIds and lose action-triggered bodies)
+        s.current_url = sc_eval(mut client, "location.href")
+        s.current_title = sc_eval(mut client, "document.title || ''")
+        s.current_text = sc_eval(mut client, "(document.body?document.body.innerText:'').replace(/\\s+/g,' ').trim()")
+        s.current_html = sc_eval(mut client, "document.documentElement ? document.documentElement.outerHTML.slice(0,120000) : ''")
+    }
+
+    // waitFor: ms or selector; default 500ms capture settle for network.
+    let wait_sel = sc_str(args_json, "waitFor")
+    let wait_ms = sc_u64(args_json, "waitFor", 999999)
+    let partial_wait = false
+    if !wait_sel.is_empty() && wait_ms == 999999 {
+        let waited: u64 = 0
+        loop () {
+            let f = sc_eval(mut client, "String(!!document.querySelector(${cdp.json_quote(wait_sel)}))")
+            if f == "true" { break }
+            if waited >= 15000 { partial_wait = true; break }
+            cdp.cdp_sleep_ms(mut client, 200)
+            waited += 200
+        }
+    } else if wait_ms != 999999 {
+        cdp.cdp_sleep_ms(mut client, if wait_ms > 30000 { 30000 } else { wait_ms })
+    } else if w_network {
+        cdp.cdp_sleep_ms(mut client, 500)
+    }
+    // one evaluate to flush buffered network events
+    let _flush = sc_eval(mut client, "document.readyState")
+
+    let final_url = s.current_url.clone()
+    let title = s.current_title.clone()
+    let text = s.current_text.clone()
+    let html = s.current_html.clone()
+    let main_only = sc_bool(args_json, "mainContentOnly")
+    let md_text = if main_only {
+        let m = sc_eval(mut client, "(function(){var e=document.querySelector('article,main,[role=main]');return e?(e.innerText||'').replace(/\\s+/g,' ').trim():'';})()")
+        if m.len() > 40 { m } else { text.clone() }
+    } else { text.clone() }
+    let markdown = "# $title\n\n$md_text"
+    let blocked = report.kind != engine.ChallengeKind.None && report.kind != engine.ChallengeKind.GeoSplash
+    let page_err = if action_failed { "ACTION_FAILED" } else if blocked { "WEBSITE_BLOCKED" } else { "" }
+    let page_msg = if action_failed { "Browser action ${std.text.show(action_fail_pos)} failed, so the page does not reflect the requested actions." } else if blocked { report.reason.clone() } else { "" }
+
+    // Network capture assembly
+    let network_data = "[]"
+    let parse_json = sc_bool(args_json, "parse_json") || sc_bool(args_json, "parseJson")
+    if w_network && !action_failed {
+        let buf = std.bytes.Bytes.new()
+        buf.push_byte(91)
+        let count: u64 = 0
+        let total: u64 = 0
+        let seen = Vec.new<str>()
+        loop (i: u64 = 0) {
+            if i >= client.events.len() || count >= 20 { break }
+            let ev = client.events[i]
+            if ev.method == "Network.responseReceived" {
+                let c = std.json.Cursor.new(std.bytes.of_str(ev.raw_json))
+                let rid = try { c.field("params")?.field("requestId")?.as_str()? } catch { _ => "" }
+                let u = try { c.field("params")?.field("response")?.field("url")?.as_str()? } catch { _ => "" }
+                let status = try { c.field("params")?.field("response")?.field("status")?.as_u64()? } catch { _ => 0 }
+                let ctype = try { c.field("params")?.field("response")?.field("mimeType")?.as_str()? } catch { _ => "" }
+                let dup = false
+                loop (k: u64 = 0) { if k >= seen.len() { break }
+                if seen[k] == rid { dup = true }
+                continue(k + 1) }
+                if !dup && !u.is_empty() && !u.starts_with("data:") {
+                    let matched = false
+                    loop (p: u64 = 0) { if p >= patterns.len() { break }
+                    if context_wildcard_match(patterns[p], u) { matched = true }
+                    continue(p + 1) }
+                    if matched {
+                        seen.push(rid.clone())
+                        let body_resp = try { cdp.cdp_call_raw(mut client, "Network.getResponseBody", "{\"requestId\":${cdp.json_quote(rid)}}", true)? } catch { _ => "" }
+                        let bc = std.json.Cursor.new(std.bytes.of_str(body_resp))
+                        let body = try { bc.field("result")?.field("body")?.as_str()? } catch { _ => "" }
+                        let b64 = body_resp.contains("\"base64Encoded\":true") || body_resp.contains("\"base64Encoded\": true")
+                        if body.len() <= 2097152 && total + body.len() <= 8388608 {
+                            if count > 0 { buf.push_byte(44) }
+                            let ct_part = if ctype.is_empty() { "" } else { ",\"contentType\":${cdp.json_quote(ctype)}" }
+                            let json_part = if parse_json && !b64 && (body.trim().starts_with("{") || body.trim().starts_with("[")) { ",\"json\":$body" } else { "" }
+                            buf.push_str("{\"url\":${cdp.json_quote(u)},\"status\":${std.text.show(status)}$ct_part,\"body\":${cdp.json_quote(body)},\"encoding\":\"${if b64 { "base64" } else { "utf8" }}\"$json_part}")
+                            count += 1
+                            total += body.len()
+                        }
+                    }
+                }
+            }
+            continue(i + 1)
+        }
+        buf.push_byte(93)
+        network_data = try { buf.to_str()? } catch { _ => "[]" }
+    }
+
+    // Other formats
+    let images_json = sc_eval(mut client, "JSON.stringify(Array.from(document.images).slice(0,100).map(i=>({url:i.currentSrc||i.src,alt:i.alt||null,width:i.naturalWidth||null,height:i.naturalHeight||null})))")
+    let shot_data = if w_shot {
+        let full = sc_str(args_json, "area") == "fullPage" || sc_bool(args_json, "fullPage")
+        let resp = try { cdp.cdp_call_raw(mut client, "Page.captureScreenshot", "{\"format\":\"png\",\"captureBeyondViewport\":${if full { "true" } else { "false" }}}", true)? } catch { _ => "" }
+        let d = sc_str(resp, "data")
+        if d.is_empty() { "" } else { "data:image/png;base64,$d" }
+    } else { "" }
+    let bytes_obj = "{\"contentType\":\"text/html\",\"base64\":${cdp.json_quote(sc_b64(html))}}"
+    let highlights_json = if w_high {
+        let q = engine.ascii_lower(sc_str(args_json, "query"))
+        let max_c = sc_u64(args_json, "maxCharacters", 4000)
+        let low = engine.ascii_lower(text)
+        let pos = try { low.find(q)? } catch { _ => text.len() }
+        if pos >= text.len() { "[]" } else {
+            let start = if pos > 500 { pos - 500 } else { 0 }
+            let end = if start + max_c < text.len() { start + max_c } else { text.len() }
+            "[${cdp.json_quote(text[start..end].clone())}]"
+        }
+    } else { "[]" }
+    let parse_json_out = if w_parse {
+        let rules = sc_balanced(args_json, "rules")
+        if rules.is_empty() { "{\"type\":\"custom\",\"data\":{}}" } else {
+            let js = "(function(rules){function val(el,out){if(!el)return null;if(out==='html')return el.innerHTML;if(out&&out.startsWith('@'))return el.getAttribute(out.slice(1));if(out&&typeof out==='object')return run(out,el);return (el.innerText||el.textContent||'').trim();}function run(rs,root){var o={};for(var k in rs){var r=rs[k];if(typeof r==='string'){var parts=r.split('@');var sel=parts[0];var el=root.querySelector(sel);o[k]=parts.length>1?(el?el.getAttribute(parts[1]):null):(el?(el.innerText||'').trim():null);}else{var els=Array.from(root.querySelectorAll(r.selector));if(r.type==='list'){o[k]=els.map(function(e){return val(e,r.output||'text');});}else{o[k]=val(els[0]||null,r.output||'text');}}}return o;}return JSON.stringify(run(rules,document));})($rules)"
+            let d = sc_eval(mut client, js)
+            if d.is_empty() { "{}" } else { d }
+        }
+    } else { "{}" }
+    let json_out = if w_json {
+        let schema = sc_balanced(args_json, "schema")
+        let js = "(function(schema){var props=(schema&&schema.properties)||{};var ld=null;try{var s=document.querySelector('script[type=\"application/ld+json\"]');if(s)ld=JSON.parse(s.textContent);}catch(e){}var body=(document.body?document.body.innerText:'');var email=(body.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/)||[null])[0];var price=(body.match(/[$£€]\\s?[0-9][0-9,]*(\\.[0-9]{2})?/)||[null])[0];var out={};for(var k in props){var lk=k.toLowerCase();if(ld&&ld[k]!==undefined)out[k]=ld[k];else if(lk.includes('title')||lk==='name')out[k]=document.title||null;else if(lk.includes('email'))out[k]=email;else if(lk.includes('url')||lk.includes('link'))out[k]=location.href;else if(lk.includes('price'))out[k]=price;else if(lk.includes('description'))out[k]=(document.querySelector('meta[name=description]')||{}).content||null;else out[k]=null;}return JSON.stringify(out);})($schema)"
+        let d = sc_eval(mut client, js)
+        if d.is_empty() { "{}" } else { d }
+    } else { "{}" }
+    let product_out = sc_eval(mut client, "(function(){var ld=null;try{var ss=document.querySelectorAll('script[type=\"application/ld+json\"]');for(var i=0;i<ss.length;i++){var j=JSON.parse(ss[i].textContent);var arr=Array.isArray(j)?j:[j];for(var k=0;k<arr.length;k++){if(arr[k]['@type']==='Product')ld=arr[k];}}}catch(e){}if(!ld)return JSON.stringify({isProductPage:false,product:null});var off=ld.offers||{};if(Array.isArray(off))off=off[0]||{};return JSON.stringify({isProductPage:true,product:{name:ld.name||null,description:ld.description||null,brand:(ld.brand&&ld.brand.name)||ld.brand||null,sku:ld.sku||null,price:off.price||null,currency:off.priceCurrency||null,availability:off.availability||null,imageUrl:Array.isArray(ld.image)?ld.image[0]:(ld.image||null),images:Array.isArray(ld.image)?ld.image.slice(0,7):(ld.image?[ld.image]:[])}});})()")
+    let metadata = sc_eval(mut client, "(function(){function m(n){var e=document.querySelector('meta[name=\"'+n+'\"],meta[property=\"'+n+'\"]');return e?e.content:null;}var o={title:document.title||null,description:m('description'),language:document.documentElement.lang||null,canonicalUrl:(document.querySelector('link[rel=canonical]')||{}).href||null,author:m('author'),siteName:m('og:site_name'),image:m('og:image'),favicon:(document.querySelector('link[rel~=icon]')||{}).href||null,headings:Array.from(document.querySelectorAll('h1,h2,h3')).slice(0,100).map(h=>({level:Number(h.tagName[1]),text:(h.innerText||'').trim()}))};Object.keys(o).forEach(k=>{if(o[k]===null)delete o[k];});return JSON.stringify(o);})()")
+    let elapsed = (std.perf.now_ns() - t0) / 1_000_000
+    let any_fail = !page_err.is_empty() || partial_wait || (w_shot && shot_data.is_empty())
+    let is_partial = any_fail && (w_markdown || w_html || w_network)
+    let actions_json = std.text.join(actions_applied, ",")
+    let unsupported = Vec.new<str>()
+    if sc_has(args_json, "country") { unsupported.push("\"country\"") }
+    if sc_has(args_json, "customProxy") { unsupported.push("\"customProxy\"") }
+    if sc_has(args_json, "profile") { unsupported.push("\"profile\"") }
+    "{\"url\":${cdp.json_quote(final_url)},\"status\":${std.text.show(s.current_status)},\"elapsed_ms\":${std.text.show(elapsed)},\"path\":\"cdp_fallback\",\"markdown\":${sc_format_obj(w_markdown, page_err.is_empty(), cdp.json_quote(markdown), page_err, page_msg)},\"html\":${sc_format_obj(w_html, page_err.is_empty(), cdp.json_quote(html), page_err, page_msg)},\"screenshot\":${sc_format_obj(w_shot, page_err.is_empty() && !shot_data.is_empty(), cdp.json_quote(shot_data), if page_err.is_empty() { "INTERNAL_ERROR" } else { page_err }, page_msg)},\"images\":${sc_format_obj(w_images, page_err.is_empty(), if images_json.is_empty() { "[]" } else { images_json }, page_err, page_msg)},\"bytes\":${sc_format_obj(w_bytes, page_err.is_empty(), bytes_obj, page_err, page_msg)},\"parsed\":${if w_parse { "{\"type\":\"custom\",\"requested\":true,\"success\":${if page_err.is_empty() { "true" } else { "false" }},\"data\":${if page_err.is_empty() { parse_json_out } else { "null" }}}" } else { "{\"type\":\"custom\",\"requested\":false,\"success\":null,\"data\":null}" }},\"highlights\":${sc_format_obj(w_high, page_err.is_empty(), highlights_json, page_err, page_msg)},\"json\":${sc_format_obj(w_json, page_err.is_empty(), json_out, page_err, page_msg)},\"product\":${sc_format_obj(w_product, page_err.is_empty(), if product_out.is_empty() { "{\"isProductPage\":false,\"product\":null}" } else { product_out }, page_err, page_msg)},\"network\":${sc_format_obj(w_network, page_err.is_empty(), network_data, page_err, page_msg)},\"changes\":${sc_format_obj(w_changes, page_err.is_empty(), "{\"status\":\"new\",\"previousScrapeAt\":null,\"contentHash\":null,\"checks\":{\"content\":null,\"etag\":null},\"diff\":null,\"note\":\"bloodx local: no stored history yet\"}", page_err, page_msg)},\"metadata\":${if metadata.is_empty() { "{}" } else { metadata }},\"actionsApplied\":[$actions_json],\"cache_metadata\":{\"status\":\"miss\",\"age_ms\":0},\"unsupported_fields\":[${std.text.join(unsupported, ",")}]${if is_partial { ",\"isPartial\":true" } else { "" }},\"request_id\":\"bloodx-local\"}"
+}
+
+pub fn dispatch_scrape_batch_live(mut s: BrowserSession, mut client: cdp.CdpClient, args_json: str) -> str needs { std.sys.Net, std.sys.Fs } {
+    let urls = sc_str_array(args_json, "urls")
+    if urls.len() == 0 { return sc_validation("urls array required (batch scrape)") }
+    if urls.len() > 100 { return sc_validation("bloodx batch max 100 urls per call (hosted batch is async)") }
+    let results = Vec.new<str>()
+    loop (i: u64 = 0) {
+        if i >= urls.len() { break }
+        // reuse same formats/params, swap url: build args by replacing first url value
+        let f0 = sc_balanced(args_json, "formats")
+        let f = if f0.is_empty() { "{\"markdown\":true}" } else { f0 }
+        let n0 = sc_balanced(args_json, "networkParams")
+        let n = if n0.is_empty() { "{}" } else { n0 }
+        let sp0 = sc_balanced(args_json, "sharedParams")
+        let sp = if sp0.is_empty() { "{}" } else { sp0 }
+        let one = "{\"url\":${cdp.json_quote(urls[i])},\"formats\":$f,\"networkParams\":$n,\"sharedParams\":$sp}"
+        results.push(dispatch_scrape_live(mut s, mut client, one, ""))
+        continue(i + 1)
+    }
+    "{\"success\":true,\"count\":${std.text.show(urls.len())},\"results\":[${std.text.join(results, ",")}]}"
+}
+
+test "context wildcard only star case sensitive full url" {
+    assert context_wildcard_match("https://quotes.toscrape.com/api/quotes*", "https://quotes.toscrape.com/api/quotes?page=2") == true
+    assert context_wildcard_match("https://quotes.toscrape.com/api/quotes*", "https://quotes.toscrape.com/quotes") == false
+    assert context_wildcard_match("*/graphql*", "https://api.example.com/v2/graphql") == true
+    assert context_wildcard_match("*/API/*", "https://x.com/api/") == false
+    assert context_wildcard_match("https://api.example.com/v1/cart", "https://api.example.com/v1/cart?id=9") == false
+    assert context_wildcard_match("*api*/v?/users*", "https://site.com/api/v2/users") == false
+}

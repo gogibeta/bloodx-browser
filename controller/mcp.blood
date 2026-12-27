@@ -1,6 +1,6 @@
 namespace controller
 
-// BloodX Controller: 46-tool MCP stdio server & native-first session manager.
+// BloodX Controller: 56-tool MCP stdio server & native-first session manager.
 //
 // PRIMARY path is the native BloodX engine (engine/ crate, pure Blood:
 // fetch/DOM/JS-lite/identity) via dispatch_native_tool (native.blood).
@@ -366,14 +366,24 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("extract", "Extract structured title, URL, headings, links, forms, and challenge via CDP", ""),
         tool_def("captcha_status", "Classify active rendered page challenge (no solver defeat)", ""),
         tool_def("health", "Check native BloodX engine / CDP fallback, identity coherence (cores/voices/fonts), and PSS/RSS", ""),
-        tool_def("setup_verify", "Verify BloodX native engine, fallback config, identity coherence, timezone, and 46 MCP tools", ""),
+        tool_def("setup_verify", "Verify BloodX native engine, fallback config, identity coherence, timezone, and MCP tools", ""),
+        tool_def("scrape", "Context.dev-compatible scrape one visit many formats: formats{markdown,html,screenshot,images,bytes,parse,highlights,json,product,network,changes} + networkParams.urls wildcard + sharedParams{waitFor,actions,mainContentOnly,viewport,theme} + parseParams/jsonParams/highlightsParams", "\"url\":{\"type\":\"string\"},\"formats\":{\"type\":\"object\"},\"networkParams\":{\"type\":\"object\"},\"sharedParams\":{\"type\":\"object\"},\"parseParams\":{\"type\":\"object\"},\"jsonParams\":{\"type\":\"object\"},\"highlightsParams\":{\"type\":\"object\"},\"screenshotParams\":{\"type\":\"object\"},\"markdownParams\":{\"type\":\"object\"},\"imageParams\":{\"type\":\"object\"},\"productParams\":{\"type\":\"object\"},\"changesParams\":{\"type\":\"object\"},\"maxAgeMs\":{\"type\":\"integer\"},\"timeoutOpts\":{\"type\":\"object\"}"),
+        tool_def("scrape_batch", "Batch scrape urls array with same formats/params (max 100/call)", "\"urls\":{\"type\":\"array\"},\"formats\":{\"type\":\"object\"},\"networkParams\":{\"type\":\"object\"},\"sharedParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_markdown", "Scrape markdown format only", "\"url\":{\"type\":\"string\"},\"sharedParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_html", "Scrape html format only", "\"url\":{\"type\":\"string\"},\"sharedParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_screenshot", "Scrape screenshot data URL only", "\"url\":{\"type\":\"string\"},\"screenshotParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_images", "Scrape images only", "\"url\":{\"type\":\"string\"},\"imageParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_bytes", "Scrape bytes base64 only", "\"url\":{\"type\":\"string\"}"),
+        tool_def("scrape_json", "Scrape json extraction (jsonParams.schema) only", "\"url\":{\"type\":\"string\"},\"jsonParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_parse", "Scrape custom parser parseParams.rules only", "\"url\":{\"type\":\"string\"},\"parseParams\":{\"type\":\"object\"}"),
+        tool_def("scrape_network", "Scrape network responses only: networkParams.urls wildcard, parse_json", "\"url\":{\"type\":\"string\"},\"networkParams\":{\"type\":\"object\"},\"sharedParams\":{\"type\":\"object\"},\"parse_json\":{\"type\":\"boolean\"}"),
     ]
     let joined = std.text.join(tools, ",")
     "{\"tools\":[$joined]}"
 }
 
 pub fn count_mcp_tools() -> u64 {
-    46
+    56
 }
 
 fn err_json(code: str, detail: str) -> str {
@@ -391,6 +401,16 @@ pub fn dispatch_live_tool(
 ) -> str needs { std.sys.Net, std.sys.Fs } {
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
+    if name == "scrape" { return dispatch_scrape_live(mut s, mut client, args_json, "") }
+    if name == "scrape_batch" { return dispatch_scrape_batch_live(mut s, mut client, args_json) }
+    if name == "scrape_markdown" { return dispatch_scrape_live(mut s, mut client, args_json, "markdown") }
+    if name == "scrape_html" { return dispatch_scrape_live(mut s, mut client, args_json, "html") }
+    if name == "scrape_screenshot" { return dispatch_scrape_live(mut s, mut client, args_json, "screenshot") }
+    if name == "scrape_images" { return dispatch_scrape_live(mut s, mut client, args_json, "images") }
+    if name == "scrape_bytes" { return dispatch_scrape_live(mut s, mut client, args_json, "bytes") }
+    if name == "scrape_json" { return dispatch_scrape_live(mut s, mut client, args_json, "json") }
+    if name == "scrape_parse" { return dispatch_scrape_live(mut s, mut client, args_json, "parse") }
+    if name == "scrape_network" { return dispatch_scrape_live(mut s, mut client, args_json, "network") }
     if name == "goto" || name == "smart_goto" {
         let url = cur_str(args, "url")
         if url.is_empty() { return err_json("MISSING_ARG", "url is required") }
@@ -764,21 +784,43 @@ pub fn dispatch_live_tool(
         }
     }
     if name == "network_responses" {
+        // Context.dev pattern: pattern|patterns|urls wildcard (* only,
+        // case-sensitive), bodies, limits 20/2MiB/8MiB, parse_json.
+        let pats = sc_str_array(args_json, "urls")
+        if pats.len() == 0 { pats = sc_str_array(args_json, "patterns") }
         let pat = cur_str(args, "pattern")
-        let use_pat = if pat.is_empty() { "*" } else { pat }
+        if pats.len() == 0 { pats.push(if pat.is_empty() { "*" } else { pat }) }
+        let parse_json = sc_bool(args_json, "parse_json") || sc_bool(args_json, "parseJson")
         let buf = std.bytes.Bytes.new()
         buf.push_byte(91)
         let matched: u64 = 0
+        let total: u64 = 0
         loop (i: u64 = 0) {
-            if i >= client.events.len() || matched >= 50 { break }
+            if i >= client.events.len() || matched >= 20 { break }
             let ev = client.events[i]
             if ev.method == "Network.responseReceived" {
                 let c = std.json.Cursor.new(std.bytes.of_str(ev.raw_json))
+                let rid = try { c.field("params")?.field("requestId")?.as_str()? } catch { _ => "" }
                 let u = try { c.field("params")?.field("response")?.field("url")?.as_str()? } catch { _ => "" }
-                if !u.is_empty() && engine.wildcard_match(use_pat, u) {
-                    if matched > 0 { buf.push_byte(44) }
-                    buf.push_str(ev.raw_json)
-                    matched += 1
+                let status = try { c.field("params")?.field("response")?.field("status")?.as_u64()? } catch { _ => 0 }
+                let ctype = try { c.field("params")?.field("response")?.field("mimeType")?.as_str()? } catch { _ => "" }
+                let m = false
+                loop (p: u64 = 0) { if p >= pats.len() { break }
+                if context_wildcard_match(pats[p], u) { m = true }
+                continue(p + 1) }
+                if m && !u.is_empty() {
+                    let br = try { cdp.cdp_call_raw(mut client, "Network.getResponseBody", "{\"requestId\":${cdp.json_quote(rid)}}", true)? } catch { _ => "" }
+                    let bc = std.json.Cursor.new(std.bytes.of_str(br))
+                    let body = try { bc.field("result")?.field("body")?.as_str()? } catch { _ => "" }
+                    let b64 = br.contains("\"base64Encoded\":true")
+                    if body.len() <= 2097152 && total + body.len() <= 8388608 {
+                        if matched > 0 { buf.push_byte(44) }
+                        let ct = if ctype.is_empty() { "" } else { ",\"contentType\":${cdp.json_quote(ctype)}" }
+                        let jp = if parse_json && !b64 && (body.trim().starts_with("{") || body.trim().starts_with("[")) { ",\"json\":$body" } else { "" }
+                        buf.push_str("{\"url\":${cdp.json_quote(u)},\"status\":${std.text.show(status)}$ct,\"body\":${cdp.json_quote(body)},\"encoding\":\"${if b64 { "base64" } else { "utf8" }}\"$jp}")
+                        matched += 1
+                        total += body.len()
+                    }
                 }
             }
             continue(i + 1)
@@ -1030,11 +1072,11 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
     let _teardown = engine.plan_teardown(mut s.router)
 }
 
-test "bloodx mcp exposes all 46 tools with schemas" {
+test "bloodx mcp exposes all 56 tools with schemas" {
     let list_json = mcp_tools_list_json()
     assert list_json.contains("\"smart_goto\"")
     assert list_json.contains("\"screenshot\"")
     assert list_json.contains("\"network_responses\"")
     assert list_json.contains("\"setup_verify\"")
-    assert count_mcp_tools() == 46
+    assert count_mcp_tools() == 56
 }

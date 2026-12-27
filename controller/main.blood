@@ -3,7 +3,7 @@ namespace controller
 // BloodX CLI entrypoint v0.4.0.
 // BloodX engine is native Blood (engine/); external CDP is optional fallback.
 // Commands:
-//   mcp           - Run 46-tool MCP stdio server (native-first)
+//   mcp           - Run 56-tool MCP stdio server (native-first)
 //   doctor        - Verify native engine, identity coherence, timezone,
 //                   host cores, fallback config/probe, and PSS/RSS
 //   bench         - Run 12,000-row native extraction + 1,000 humanized
