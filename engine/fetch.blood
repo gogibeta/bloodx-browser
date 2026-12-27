@@ -27,11 +27,11 @@ pub fn normalize_url(url: str) -> str {
 pub fn fetch_once(url: str, cookie: str) -> Fetched needs { http.Call } fails { http.ClientError } {
     let req = http.ClientRequest.get(normalize_url(url))
     req = req.with_max_response_bytes(8388608)
-    req = try { req.with_header("User-Agent", user_agent())? } catch { _ => req }
-    req = try { req.with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { _ => req }
-    req = try { req.with_header("Accept-Language", "en-US,en;q=0.9")? } catch { _ => req }
+    req = try { req.clone().with_header("User-Agent", user_agent())? } catch { _ => req }
+    req = try { req.clone().with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { _ => req }
+    req = try { req.clone().with_header("Accept-Language", "en-US,en;q=0.9")? } catch { _ => req }
     if cookie.len() > 0 {
-        req = try { req.with_header("Cookie", cookie)? } catch { _ => req }
+        req = try { req.clone().with_header("Cookie", cookie)? } catch { _ => req }
     }
     let resp = http.Call.execute(req)?
     let status = resp.status.to_u64()

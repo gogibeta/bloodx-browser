@@ -203,7 +203,7 @@ pub fn extract_links(html: str, low: str, base: str) -> Vec<str> {
                 if q == 34 || q == 39 {
                     let vend = try { html.find_from(html[vstart..vstart + 1], vstart + 1)? } catch { std.NotFound { .. } => html.len() }
                     if vend > vstart + 1 && vend < html.len() {
-                        let href = decode_entities(html[vstart + 1..vend])
+                        let href = decode_entities(html[vstart + 1..vend].clone())
                         let abs = resolve_url(base, href)
                         if abs.len() > 0 && !links.contains(abs) {
                             links.push(move abs)
