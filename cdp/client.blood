@@ -251,6 +251,36 @@ pub fn cdp_set_timezone(mut client: CdpClient, tz: str) -> str needs { std.sys.N
     cdp_call_raw(mut client, "Emulation.setTimezoneOverride", "{\"timezoneId\":${json_quote(tz)}}", true)?
 }
 
+// Tier1 engines (Lightpanda) may ignore Emulation.setUserAgentOverride for
+// navigator.userAgent / wire headers (UA leak). Network domain override +
+// extra headers seal both. userAgentMetadata keeps Client Hints coherent.
+pub fn cdp_set_network_identity(
+    mut client: CdpClient,
+    ua: str,
+    platform: str,
+    accept_lang: str,
+    sec_ch_ua: str,
+    sec_ch_platform: str,
+) -> str needs { std.sys.Net } fails { CdpError } {
+    let meta = "{\"brands\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99\"},{\"brand\":\"Google Chrome\",\"version\":\"145\"},{\"brand\":\"Chromium\",\"version\":\"145\"}],\"fullVersionList\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99.0.0.0\"},{\"brand\":\"Google Chrome\",\"version\":\"145.0.7632.117\"},{\"brand\":\"Chromium\",\"version\":\"145.0.7632.117\"}],\"platform\":${json_quote(sec_ch_platform)},\"platformVersion\":\"6.12.0\",\"architecture\":\"x86\",\"model\":\"\",\"mobile\":false,\"bitness\":\"64\",\"wow64\":false}"
+    let params = "{\"userAgent\":${json_quote(ua)},\"acceptLanguage\":${json_quote(accept_lang)},\"platform\":${json_quote(platform)},\"userAgentMetadata\":$meta}"
+    let _ = try { cdp_call_raw(mut client, "Network.setUserAgentOverride", params, true)? } catch { _ => "" }
+    let headers = "{\"User-Agent\":${json_quote(ua)},\"Accept-Language\":${json_quote(accept_lang)},\"Sec-CH-UA\":${json_quote(sec_ch_ua)},\"Sec-CH-UA-Mobile\":\"?0\",\"Sec-CH-UA-Platform\":${json_quote(sec_ch_platform)}}"
+    cdp_call_raw(mut client, "Network.setExtraHTTPHeaders", "{\"headers\":$headers}", true)?
+}
+
+pub fn cdp_set_locale(mut client: CdpClient, locale: str) -> str needs { std.sys.Net } fails { CdpError } {
+    cdp_call_raw(mut client, "Emulation.setLocaleOverride", "{\"locale\":${json_quote(locale)}}", true)?
+}
+
+// Real sleep: in-page timer awaited via Runtime.evaluate awaitPromise.
+// (No busy poll; engine idles, controller blocks on WS read.)
+pub fn cdp_sleep_ms(mut client: CdpClient, ms: u64) needs { std.sys.Net } {
+    if ms == 0 { return }
+    let expr = "new Promise(r=>setTimeout(()=>r('ok'),${std.text.show(ms)}))"
+    let _ = try { cdp_evaluate_str(mut client, expr)? } catch { _ => "" }
+}
+
 pub fn cdp_dispatch_mouse(mut client: CdpClient, event_type: str, x: i64, y: i64, button: str, click_count: u64) -> str needs { std.sys.Net } fails { CdpError } {
     let params = "{\"type\":${json_quote(event_type)},\"x\":${std.text.show(x)},\"y\":${std.text.show(y)},\"button\":${json_quote(button)},\"clickCount\":${std.text.show(click_count)}}"
     cdp_call_raw(mut client, "Input.dispatchMouseEvent", params, true)?

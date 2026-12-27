@@ -42,7 +42,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     let (tz, offset) = resolve_effective_timezone()
     let raw_p = engine.linux_desktop_profile(tz, offset)
     let sealed = try { engine.seal_identity(move raw_p)? } catch {
-        _ => engine.linux_desktop_profile("America/Los_Angeles", 480)
+        _ => engine.linux_desktop_profile("America/New_York", 300)
     }
     let t1_env = match std.sys.Env.var("MOLIPANDA_ENGINE_CDP") { .Some(v) => v, .None => "" }
     let t3_env = match std.sys.Env.var("MOLIPANDA_TIER3_CDP") { .Some(v) => v, .None => "" }
@@ -92,10 +92,14 @@ pub fn connect_live_cdp(s: BrowserSession) -> cdp.CdpClient needs { std.sys.Net 
         }
         .None => {}
     }
-    // Apply sealed coherent identity via native CDP Emulation (zero JS stubs!)
+    // Apply sealed coherent identity via native CDP (zero JS stubs!)
+    // Order matters: Network identity first (Tier1 ignores Emulation UA),
+    // then Emulation UA/viewport/TZ/locale, all before first navigation.
+    let _ = try { cdp.cdp_set_network_identity(mut client, s.profile.user_agent, s.profile.navigator_platform, s.profile.accept_language, engine.format_sec_ch_ua(s.profile), s.profile.sec_ch_ua_platform)? } catch { _ => "" }
     let _ = try { cdp.cdp_set_user_agent(mut client, s.profile.user_agent, s.profile.navigator_platform, s.profile.accept_language)? } catch { _ => "" }
     let _ = try { cdp.cdp_set_viewport(mut client, s.profile.screen.inner_width, s.profile.screen.inner_height, s.profile.screen.device_pixel_ratio_x100)? } catch { _ => "" }
     let _ = try { cdp.cdp_set_timezone(mut client, s.profile.timezone)? } catch { _ => "" }
+    let _ = try { cdp.cdp_set_locale(mut client, s.profile.locale)? } catch { _ => "" }
     // Register any user init_scripts
     loop (i: u64 = 0) {
         if i >= s.init_scripts.len() { break }
@@ -125,13 +129,23 @@ pub fn cdp_goto_and_extract(
     let t0 = std.perf.now_ns()
     let _ = cdp.cdp_navigate(mut client, target)?
 
-    // Wait briefly for JS hydration / DOM content (poll document.readyState & body length)
+    // Hydration wait with REAL sleep between polls (was no-sleep busy poll:
+    // 6 instant polls raced Chromium SPA render -> thin-shell FAILs).
+    // Fast path: complete + rich text breaks immediately (speed kept).
+    // Slow path: poll 250ms up to ~6s, break on stable text length.
+    let prev_len: u64 = 0
+    let stable: u64 = 0
     loop (poll: u64 = 0) {
-        if poll >= 6 { break }
-        let state = try { cdp.cdp_evaluate_str(mut client, "document.readyState")? } catch { _ => "" }
-        let blen_s = try { cdp.cdp_evaluate_str(mut client, "String((document.body && document.body.innerText || '').length)")? } catch { _ => "0" }
-        let blen = try { std.num.parse_u64(blen_s.trim())? } catch { _ => 0 }
-        if state == "complete" && blen >= 200 { break }
+        if poll >= 24 { break }
+        let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String((document.body && (document.body.innerText||document.body.textContent) || '').length)")? } catch { _ => "" }
+        let parts = probe.split("|")
+        let state = if parts.len() >= 1 { parts[0].trim() } else { "" }
+        let blen = if parts.len() >= 2 { try { std.num.parse_u64(parts[1].trim())? } catch { _ => 0 } } else { 0 }
+        if state == "complete" && blen >= 1000 { break }
+        if blen > 0 && blen == prev_len { stable += 1 } else { stable = 0 }
+        prev_len = blen
+        if poll >= 3 && state == "complete" && stable >= 2 { break }
+        cdp.cdp_sleep_ms(mut client, 250)
         continue(poll + 1)
     }
 
@@ -486,17 +500,29 @@ pub fn dispatch_live_tool(
     }
     if name == "wait" {
         let sel = cur_str(args, "selector")
+        let ms = cur_u64(args, "ms", 0)
         if !sel.is_empty() {
             let resolved = engine.resolve_selector(sel)
-            let found = try { cdp.cdp_evaluate_str(mut client, "String(!!document.querySelector(${cdp.json_quote(resolved)}))")? } catch {
-                cdp.CdpError { code, detail } => return err_json(code, detail)
+            // Poll with real sleep until present or ms budget (default 5s)
+            let budget = if ms == 0 { 5000 } else { ms }
+            let waited: u64 = 0
+            let found = "false"
+            loop () {
+                let f = try { cdp.cdp_evaluate_str(mut client, "String(!!document.querySelector(${cdp.json_quote(resolved)}))")? } catch {
+                    cdp.CdpError { code, detail } => return err_json(code, detail)
+                }
+                found = f
+                if found == "true" || waited >= budget { break }
+                cdp.cdp_sleep_ms(mut client, 200)
+                waited += 200
             }
-            return "{\"ok\":true,\"selector\":${cdp.json_quote(resolved)},\"present\":$found}"
+            return "{\"ok\":true,\"selector\":${cdp.json_quote(resolved)},\"present\":$found,\"waited_ms\":${std.text.show(waited)}}"
         }
+        if ms > 0 { cdp.cdp_sleep_ms(mut client, ms) }
         let state = try { cdp.cdp_evaluate_str(mut client, "document.readyState")? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
-        return "{\"ok\":true,\"readyState\":${cdp.json_quote(state)}}"
+        return "{\"ok\":true,\"readyState\":${cdp.json_quote(state)},\"waited_ms\":${std.text.show(ms)}}"
     }
     if name == "viewport" {
         let w = cur_u64(args, "width", s.profile.screen.inner_width)
