@@ -346,3 +346,28 @@ experimental repo: engine + controller, both Blood, MCP 44/44,
 40-site suite + Google + CreepJS + RAM measured, table vs §7,
 bugs fixed/unfixed ranked, plain better/worse verdict. 100% parity
 means measured parity — every unmeasured claim labelled unverified.
+
+## 12. BloodX current state + target: outperform aicontrol (2026-12-27 update)
+
+Current measured (40 sites): BloodX 33/1/6 Google 3/3, controller PSS ~1-3.5MB,
+binary 1.14-1.2MB, MCP 56 (incl. Context.dev-compatible scrape/network).
+aicontrol 36/3/1 Google 3/3 Turnstile PASS 666 auto CreepJS 13/0/0 RAM 625/2826MB MCP32.
+MoliPanda 34/4/2 Google 2/3 CreepJS 25/0/0 RAM 74/826MB MCP44.
+Camoucat 31/8/1, Cloak 29/8/3.
+
+Target: BloodX #1 overall — sites >=37/2/1, Google 3/3, CreepJS <=13,
+Turnstile auto in-browser (no solver defeat), idle RAM <74MB peak <826MB,
+faster median nav than aicontrol/MoliPanda same-condition, MCP 56+ real.
+
+Top architecture gaps to close, in order:
+1. Stealth engine tier: native TLS/DNS + JS execution/rendering, or Camoucat-class
+   fingerprint/human identity in BloodX engine (seal-before-script, stock-parity,
+   fonts/voices/cores/WebGL coherence) — fallback Chromium CreepJS 63 is the limit.
+2. Hydration/routing: static/stable fast exit (done), smart escalation only on
+   challenge/thin/JS-shell, teardown/demote RAM discipline under heavy use.
+3. aicontrol advantages to absorb: compact_snapshot, Cloudflare auto-wait,
+   geo-splash dismissal, SERP verifier, honest challenge classification.
+4. MoliPanda advantages: 3-tier routing logic, @N/[eN] resolver, network_responses
+   Context.dev pattern, single-resident teardown.
+5. Proof: same-IP/same-suite 40 sites + Google + CreepJS + Turnstile token/method
+   + RAM PSS + median nav vs aicontrol/Camoufox/Cloak, 1000+ simulation, honest ledger.

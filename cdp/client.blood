@@ -53,12 +53,6 @@ pub fn discover_ws_url(host: str, port: u16) -> str needs { std.sys.Net } fails 
     ws_url
 }
 
-pub fn discover_targets_raw(host: str, port: u16) -> str needs { std.sys.Net } fails { CdpError } {
-    let ip = try { parse_ipv4(host)? } catch { WsError { code, detail } => fail CdpError { code: code, detail: detail } }
-    try { http_get_local(ip, port, "/json/list", 3)? } catch {
-        WsError { code, detail } => fail CdpError { code: code, detail: detail }
-    }
-}
 
 pub fn cdp_connect_url(ws_url: str, timeout_secs: i64) -> CdpClient needs { std.sys.Net } fails { CdpError } {
     let ep = try { parse_ws_url(ws_url)? } catch { WsError { code, detail } => fail CdpError { code: code, detail: detail } }
@@ -234,9 +228,6 @@ pub fn cdp_set_cookie(mut client: CdpClient, name: str, value: str, domain: str)
     cdp_call_raw(mut client, "Network.setCookie", params, true)?
 }
 
-pub fn cdp_clear_cookies(mut client: CdpClient) -> str needs { std.sys.Net } fails { CdpError } {
-    cdp_call_raw(mut client, "Network.clearBrowserCookies", "{}", true)?
-}
 
 pub fn cdp_set_viewport(mut client: CdpClient, width: u64, height: u64, dpr_x100: u64) -> str needs { std.sys.Net } fails { CdpError } {
     let dpr = dpr_x100 / 100
@@ -302,14 +293,8 @@ pub fn cdp_capture_screenshot(mut client: CdpClient) -> str needs { std.sys.Net 
     cdp_call_raw(mut client, "Page.captureScreenshot", "{\"format\":\"png\"}", true)?
 }
 
-pub fn cdp_print_to_pdf(mut client: CdpClient) -> str needs { std.sys.Net } fails { CdpError } {
-    cdp_call_raw(mut client, "Page.printToPDF", "{}", true)?
-}
 
 pub fn cdp_add_init_script(mut client: CdpClient, source: str) -> str needs { std.sys.Net } fails { CdpError } {
     cdp_call_raw(mut client, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${json_quote(source)}}", true)?
 }
 
-pub fn cdp_get_ax_tree(mut client: CdpClient) -> str needs { std.sys.Net } fails { CdpError } {
-    cdp_call_raw(mut client, "Accessibility.getFullAXTree", "{}", true)?
-}

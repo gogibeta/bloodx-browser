@@ -259,26 +259,29 @@ pub fn cdp_goto_and_extract(
     let t0 = std.perf.now_ns()
     let _ = cdp.cdp_navigate(mut client, target)?
 
-    // Hydration wait with REAL sleep between polls (was no-sleep busy poll:
-    // 6 instant polls raced Chromium SPA render -> thin-shell FAILs).
-    // Fast path: complete + rich text breaks immediately (speed kept).
-    // Slow path: poll 250ms up to ~6s, break on stable text length.
+    // Hydration wait with REAL sleep between polls.
+    // Fast exits (complete, no CF): rich text >=1000, OR scriptless static
+    // page (cannot hydrate; example.com ~910 chars previously burned
+    // 10x250ms=2500ms under the rich threshold), OR text+resource count
+    // stable for 3 polls at 100ms. CF/zero-text keep ~6s ceiling.
     let prev_len: u64 = 0
+    let prev_res: u64 = 0
     let stable: u64 = 0
     loop (poll: u64 = 0) {
-        if poll >= 24 { break }
-        // innerText only for length: textContent includes script/style
-        // payload that made CF interstitials look rich (SO 3586 chars).
-        let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String(((document.body&&document.body.innerText)||'').length)+'|'+(document.title||'')")? } catch { _ => "" }
+        if poll >= 60 { break }
+        let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String(((document.body&&document.body.innerText)||'').length)+'|'+String(document.scripts.length)+'|'+String(performance.getEntriesByType('resource').length)+'|'+(document.title||'')")? } catch { _ => "" }
         let parts = probe.split("|")
         let state = if parts.len() >= 1 { parts[0].trim() } else { "" }
         let blen = if parts.len() >= 2 { try { std.num.parse_u64(parts[1].trim())? } catch { _ => 0 } } else { 0 }
+        let scripts = if parts.len() >= 3 { try { std.num.parse_u64(parts[2].trim())? } catch { _ => 99 } } else { 99 }
+        let resources = if parts.len() >= 4 { try { std.num.parse_u64(parts[3].trim())? } catch { _ => 0 } } else { 0 }
         let cf_wait = probe.contains("Just a moment")
-        if state == "complete" && blen >= 1000 && !cf_wait { break }
-        if blen > 0 && blen == prev_len { stable += 1 } else { stable = 0 }
+        if state == "complete" && blen > 0 && !cf_wait && (blen >= 1000 || scripts == 0) { break }
+        if blen > 0 && blen == prev_len && resources == prev_res { stable += 1 } else { stable = 0 }
         prev_len = blen
-        if poll >= 10 && state == "complete" && stable >= 3 && !cf_wait && blen > 0 { break }
-        cdp.cdp_sleep_ms(mut client, 250)
+        prev_res = resources
+        if state == "complete" && stable >= 3 && !cf_wait && blen > 0 { break }
+        cdp.cdp_sleep_ms(mut client, 100)
         continue(poll + 1)
     }
 
@@ -1031,7 +1034,7 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
                                 // fresh fallback context is blank, so load
                                 // the current URL there first (else click/
                                 // type/evaluate act on about:blank).
-                                if fresh_client && !s.current_url.is_empty() && tname != "goto" && tname != "smart_goto" && tname != "new_tab" && tname != "health" && tname != "setup_verify" {
+                                if fresh_client && !s.current_url.is_empty() && tname != "goto" && tname != "smart_goto" && tname != "new_tab" && tname != "health" && tname != "setup_verify" && !tname.starts_with("scrape") {
                                     let zero_ms: u64 = 0
                                     let _load: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut c, s.current_url.clone())? } catch { _ => (s.last_challenge.clone(), zero_ms) }
                                 }

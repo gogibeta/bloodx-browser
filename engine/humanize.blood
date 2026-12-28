@@ -11,10 +11,6 @@ namespace engine
 
 pub const COALESCE_INTERVAL_MS: u64 = 8
 pub const WHEEL_NOTCH_PX: i64 = 120
-pub const WHEEL_TRANSACTION_TIMEOUT_MS: u64 = 500
-pub const PASTE_LEAD_MS: u64 = 60
-pub const PASTE_HOLD_MS: u64 = 116
-pub const PASTE_TRAIL_MS: u64 = 40
 
 @derive(Copy, Eq, Show)
 pub struct Rng {

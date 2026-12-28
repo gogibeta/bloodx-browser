@@ -11,7 +11,6 @@ namespace controller
 // metadata, actionsApplied, cache_metadata. Better than hosted: local, no credits,
 // parse_json, deterministic json/parse, honest unsupported fields listed.
 
-pub const SCRAPE_FORMATS: str = "markdown,html,screenshot,images,bytes,parse,highlights,json,product,network,changes"
 
 fn sc_bool(args: str, key: str) -> bool {
     args.contains("\"$key\":true") || args.contains("\"$key\": true")
@@ -348,8 +347,8 @@ pub fn dispatch_scrape_live(mut s: BrowserSession, mut client: cdp.CdpClient, ar
     } else if w_network {
         cdp.cdp_sleep_ms(mut client, 500)
     }
-    // one evaluate to flush buffered network events
-    let _flush = sc_eval(mut client, "document.readyState")
+    // flush buffered network events only when network requested
+    let _flush = if w_network { sc_eval(mut client, "document.readyState") } else { "" }
 
     let final_url = s.current_url.clone()
     let title = s.current_title.clone()
@@ -416,14 +415,14 @@ pub fn dispatch_scrape_live(mut s: BrowserSession, mut client: cdp.CdpClient, ar
     }
 
     // Other formats
-    let images_json = sc_eval(mut client, "JSON.stringify((function(){var out=Array.from(document.images).map(i=>({url:i.currentSrc||i.src,alt:i.alt||null}));Array.from(document.querySelectorAll('svg')).forEach(s=>{try{out.push({url:'data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(new XMLSerializer().serializeToString(s)))),alt:s.getAttribute('aria-label')||null});}catch(e){}});var og=document.querySelector('meta[property=\"og:image\"]');if(og&&og.content&&!out.some(x=>x.url===og.content))out.push({url:og.content,alt:null});return out.slice(0,100);})())")
+    let images_json = if w_images { sc_eval(mut client, "JSON.stringify((function(){var out=Array.from(document.images).map(i=>({url:i.currentSrc||i.src,alt:i.alt||null}));Array.from(document.querySelectorAll('svg')).forEach(s=>{try{out.push({url:'data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(new XMLSerializer().serializeToString(s)))),alt:s.getAttribute('aria-label')||null});}catch(e){}});var og=document.querySelector('meta[property=\"og:image\"]');if(og&&og.content&&!out.some(x=>x.url===og.content))out.push({url:og.content,alt:null});return out.slice(0,100);})())") } else { "[]" }
     let shot_data = if w_shot {
         let full = sc_str(args_json, "area") == "fullPage" || sc_bool(args_json, "fullPage")
         let resp = try { cdp.cdp_call_raw(mut client, "Page.captureScreenshot", "{\"format\":\"png\",\"captureBeyondViewport\":${if full { "true" } else { "false" }}}", true)? } catch { _ => "" }
         let d = sc_str(resp, "data")
         if d.is_empty() { "" } else { "data:image/png;base64,$d" }
     } else { "" }
-    let bytes_obj = "{\"contentType\":\"text/html; charset=utf-8\",\"base64\":${cdp.json_quote(sc_b64(html))}}"
+    let bytes_obj = if w_bytes { "{\"contentType\":\"text/html; charset=utf-8\",\"base64\":${cdp.json_quote(sc_b64(html))}}" } else { "{}" }
     let highlights_json = if w_high {
         let q = engine.ascii_lower(sc_str(args_json, "query"))
         let max_c = sc_u64(args_json, "maxCharacters", 4000)
@@ -449,7 +448,7 @@ pub fn dispatch_scrape_live(mut s: BrowserSession, mut client: cdp.CdpClient, ar
         let d = sc_eval(mut client, js)
         if d.is_empty() { "{}" } else { d }
     } else { "{}" }
-    let product_out = sc_eval(mut client, "(function(){var ld=null;try{var ss=document.querySelectorAll('script[type=\"application/ld+json\"]');for(var i=0;i<ss.length;i++){var j=JSON.parse(ss[i].textContent);var arr=Array.isArray(j)?j:[j];for(var k=0;k<arr.length;k++){if(arr[k]['@type']==='Product')ld=arr[k];}}}catch(e){}if(!ld)return JSON.stringify({isProductPage:false,product:null});var off=ld.offers||{};if(Array.isArray(off))off=off[0]||{};return JSON.stringify({isProductPage:true,product:{name:ld.name||null,description:ld.description||null,brand:(ld.brand&&ld.brand.name)||ld.brand||null,sku:ld.sku||null,price:off.price||null,currency:off.priceCurrency||null,availability:off.availability||null,imageUrl:Array.isArray(ld.image)?ld.image[0]:(ld.image||null),images:Array.isArray(ld.image)?ld.image.slice(0,7):(ld.image?[ld.image]:[])}});})()")
+    let product_out = if w_product { sc_eval(mut client, "(function(){var ld=null;try{var ss=document.querySelectorAll('script[type=\"application/ld+json\"]');for(var i=0;i<ss.length;i++){var j=JSON.parse(ss[i].textContent);var arr=Array.isArray(j)?j:[j];for(var k=0;k<arr.length;k++){if(arr[k]['@type']==='Product')ld=arr[k];}}}catch(e){}if(!ld)return JSON.stringify({isProductPage:false,product:null});var off=ld.offers||{};if(Array.isArray(off))off=off[0]||{};return JSON.stringify({isProductPage:true,product:{name:ld.name||null,description:ld.description||null,brand:(ld.brand&&ld.brand.name)||ld.brand||null,sku:ld.sku||null,price:off.price||null,currency:off.priceCurrency||null,availability:off.availability||null,imageUrl:Array.isArray(ld.image)?ld.image[0]:(ld.image||null),images:Array.isArray(ld.image)?ld.image.slice(0,7):(ld.image?[ld.image]:[])}});})()") } else { "" }
     let metadata = sc_eval(mut client, "(function(){function m(n){var e=document.querySelector('meta[name=\"'+n+'\"],meta[property=\"'+n+'\"]');return e?e.content:null;}var add={};Array.from(document.querySelectorAll('meta')).forEach(e=>{var k=e.getAttribute('name')||e.getAttribute('property')||e.getAttribute('http-equiv');if(k&&e.content)add[k]=e.content;if(e.getAttribute('charset'))add['charset']=e.getAttribute('charset');});var o={title:document.title||null,description:m('description'),language:document.documentElement.lang||null,canonicalUrl:(document.querySelector('link[rel=canonical]')||{}).href||null,author:m('author'),siteName:m('og:site_name'),image:m('og:image'),favicon:(document.querySelector('link[rel~=icon]')||{}).href||null,robots:m('robots'),headings:Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).slice(0,100).map(h=>({level:Number(h.tagName[1]),text:(h.innerText||h.textContent||'').trim()})),additionalMeta:add};Object.keys(o).forEach(k=>{if(o[k]===null||o[k]==='')delete o[k];});if(!o.headings.length)delete o.headings;return JSON.stringify(o);})()")
     let elapsed = (std.perf.now_ns() - t0) / 1_000_000
     let any_fail = !page_err.is_empty() || partial_wait || (w_shot && shot_data.is_empty())

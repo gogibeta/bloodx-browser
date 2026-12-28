@@ -4,7 +4,7 @@
 logic plus Camoucat/Cloak/aicontrol lessons), aiming faster and lighter
 than a bundled-Chromium stack: no external browser process on the primary
 path, compiler-enforced `caps: []` pure engine crate, sealed coherent
-identity, JS-lite script-state extraction, and 46 MCP tools.
+identity, JS-lite script-state extraction, and 56 MCP tools.
 
 External CDP is an **optional fallback only** — clearly labeled
 `cdp_fallback` in every result — for https transport until native TLS
@@ -17,14 +17,25 @@ It is not the engine, and there are no Lightpanda/Chromium "tiers".
 > `data-mp-id` refs still resolve). Upstream MoliPanda/moli references
 > below are provenance, not this product's name.
 
+> **Status: experimental.** Linux x86-64. Native https/TLS/DNS and full JS
+> rendering are not done yet; CDP fallback covers them. No captcha solver.
+
+## MCP usage
+
+```json
+{"mcpServers":{"bloodx":{"command":"./bin/bloodx","args":["mcp"],
+"env":{"BLOODX_CDP_FALLBACK":"127.0.0.1:9223"}}}}
+```
+
+56 tools: navigation/snapshot/click/type/evaluate/screenshot/network/cookies/
+tabs/health plus Context.dev-compatible `scrape*` (see Scrape below).
+
 ## Architecture
 
 ```text
 bloodx/
 ├── workspace.blood          # Blood v0.0.25 workspace: engine, cdp, controller
 ├── package.lock             # Pinned pkg/html + pkg/jsonrpc (v0.0.25)
-├── bin/
-│   └── bloodx               # BloodX binary (rebuild after rename; see Build)
 ├── engine/                  # BloodX ENGINE — native Blood, caps: [] (ZERO I/O)
 │   ├── package.blood
 │   ├── native.blood         # URL/HTTP parse, coherent request build, chunked
@@ -54,6 +65,7 @@ bloodx/
 │   │                        #   identity apply, health surfacing
 │   ├── tz.blood             # BLOODX_*/MOLIPANDA_* env, host cores, timezone
 │   ├── suite.blood          # doctor, native bench, native-first 40-site suite
+│   ├── scrape.blood         # Context.dev-compatible scrape/network tools
 │   └── main.blood           # CLI: mcp | doctor | bench | suite [N] | goto | identity
 ├── cdp/                     # OPTIONAL CDP Fallback Adapter (pure-Blood
 │   ├── package.blood        #   RFC 6455 WebSocket + CDP JSON-RPC client)
@@ -63,8 +75,12 @@ bloodx/
 │   └── launch-cdp-fallback.sh  # Optional Chromium-class fallback launcher
 ├── tests/
 │   ├── run_1000_tests.py    # >=1,000-execution harness (needs engines)
+│   ├── compare_context_dev.py # BloodX vs Context.dev same-payload harness
 │   └── test_bloodx_static.py# Static rename/routing invariants (no toolchain)
-└── evidence/                # Historical v0.3.0 measurements (see below)
+├── docs/
+│   ├── BLOOD-RESEARCH.md    # Historical Blood language research
+│   └── archive/             # Archived agent context packs
+└── .gitignore               # bin/, evidence/, logs, __pycache__ (build output)
 ```
 
 ## Native vs fallback — honest limits
@@ -132,7 +148,7 @@ BLOODX_MODE=native ./bin/bloodx mcp          # never touch external CDP
 
 ## Historical evidence (v0.3.0, pre-rename, CDP-only architecture)
 
-`evidence/` and the numbers below were measured on the v0.3.0
+The numbers below were measured on the v0.3.0
 CDP-controller architecture and are **not** BloodX v0.4.0 native-engine
 results. Re-measure same-IP/same-suite after rebuilding with the Blood
 toolchain before claiming parity or speed/RAM wins.
@@ -166,3 +182,19 @@ Per-format `{requested,success,data,error_code,message}`, `isPartial`,
 (country/customProxy/profile) are listed in `unsupported_fields`, never faked.
 Comparison harness: `tests/compare_context_dev.py` (key via secure connector
 helper only, never in env/chat/logs).
+
+## Testing
+
+```bash
+python3 tests/test_bloodx_static.py   # no toolchain needed
+BLOOD_CC=clang-19 blood test          # Blood unit tests
+python3 tests/compare_context_dev.py  # needs Context.dev connector + fallback
+./bin/bloodx suite 40                 # 40-site suite (fallback for https)
+```
+
+## Limitations & roadmap
+
+Native TLS/DNS, full JS execution/rendering/WebGL, voices/fonts live parity,
+and a stealth-grade identity tier are the open gaps vs aicontrol (36/3/1,
+CreepJS 13) — BloodX currently 33/1/6, Google 3/3, controller ~1-3.5 MB PSS.
+Target: sites >=37/2/1, CreepJS <=13, RAM below MoliPanda, faster median nav.

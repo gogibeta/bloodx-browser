@@ -25,12 +25,6 @@ pub struct WsError {
     pub detail: str,
 }
 
-@derive(Copy, Eq, Show)
-pub struct ParsedWsUrl {
-    pub ip_u32: u32,
-    pub port: u16,
-}
-
 @derive(Eq, Show)
 pub struct WsEndpoint {
     pub ip_u32: u32,

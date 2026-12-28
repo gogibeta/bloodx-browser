@@ -194,49 +194,6 @@ pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfi
     }
 }
 
-pub fn windows_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
-    IdentityProfile {
-        os: TargetOs.Windows,
-        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
-        navigator_platform: "Win32",
-        sec_ch_ua_platform: "Windows",
-        sec_ch_ua_platform_version: "19.0.0",
-        chrome_major: 145,
-        chrome_full_version: "145.0.7632.117",
-        architecture: "x86",
-        bitness: 64,
-        accept_language: "en-US,en;q=0.9",
-        locale: "en-US",
-        timezone: timezone.clone(),
-        timezone_offset_min: tz_offset_min,
-        hardware_concurrency: 8,
-        device_memory_gb: 8,
-        max_touch_points: 0,
-        screen: ScreenGeometry {
-            width: 1920,
-            height: 1080,
-            avail_width: 1920,
-            avail_height: 1040,
-            outer_width: 1920,
-            outer_height: 1040,
-            inner_width: 1920,
-            inner_height: 955,
-            color_depth: 24,
-            device_pixel_ratio_x100: 100,
-        },
-        webgl: WebGlProfile {
-            unmasked_vendor: "Google Inc. (Intel)",
-            unmasked_renderer: "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-            max_texture_size: 16384,
-        },
-        voice_count: 4,
-        font_count: 35,
-        webdriver: false,
-        stock_parity_no_noise: true,
-        sealed: false,
-    }
-}
-
 // Case-insensitive automation/engine self-identification check for a UA
 // string (observed or profile). Broader than the old inline list: also
 // catches phantomjs/selenium/playwright/puppeteer/curl.
@@ -409,10 +366,6 @@ pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
 // Coherent worker/service-worker sync payload so Dedicated/Shared/Service Workers
 // never desync platform, timezone, or concurrency from the main realm.
 pub fn worker_sync_json(p: IdentityProfile) -> str {
-    std.json.encode(p)
-}
-
-pub fn identity_json(p: IdentityProfile) -> str {
     std.json.encode(p)
 }
 

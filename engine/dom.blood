@@ -424,21 +424,6 @@ pub fn extract_google_serp(doc: DomDocument) -> Vec<SerpResult> {
 }
 
 // High-speed 12,000-row table extractor (zero-copy slice scanner).
-pub fn extract_table_rows_fast(raw_html: str) -> Vec<str> {
-    let rows: Vec<str> = []
-    let n = raw_html.len()
-    let pos: u64 = 0
-    loop () {
-        let tr_start = try { raw_html.find_from("<tr", pos)? } catch { _ => break }
-        let tr_open_end = try { raw_html.find_from(">", tr_start)? } catch { _ => break }
-        let tr_end = try { raw_html.find_from("</tr>", tr_open_end + 1)? } catch { _ => n }
-        rows.push(raw_html[tr_open_end + 1..tr_end].clone())
-        pos = if tr_end + 5 <= n { tr_end + 5 } else { n }
-        if pos >= n { break }
-    }
-    rows
-}
-
 test "bloodx dom parses html, resolves @N/#id/tag, and builds compact snapshot" {
     let sample = "<html><head><title>BloodX Demo</title></head><body><h1>Hello</h1><a id='go' href='https://example.com'>Click &amp; Go</a><button>Submit</button></body></html>"
     let doc = parse_html_dom("https://example.com", sample)

@@ -29,7 +29,7 @@ blood_files = sorted(ROOT.glob("engine/*.blood")) + sorted(ROOT.glob("controller
 all_blood = "\n".join(p.read_text() for p in blood_files)
 
 # Rename: binary, MCP server, usage, bench, doctor/health
-check("bin/bloodx exists+executable", (ROOT / "bin/bloodx").is_file() and bool((ROOT / "bin/bloodx").stat().st_mode & 0o111))
+check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
 check("mcp serverInfo bloodx 0.4.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.4.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
@@ -104,7 +104,7 @@ for mod in ["engine/dom.blood", "engine/js.blood", "engine/context.blood"]:
     src = read(mod)
     check(f"{mod} pure (no Net cap)", "std.sys.Net" not in src and "needs {" not in src)
 for sym in ["parse_html_dom", "query_selector_id", "dom_compact_snapshot",
-            "extract_google_serp", "extract_table_rows_fast", "document_text"]:
+            "extract_google_serp", "document_text"]:
     check(f"dom {sym}", f"pub fn {sym}(" in read("engine/dom.blood"))
 check("dom no duplicate wildcard_match", "fn wildcard_match(" not in read("engine/dom.blood")
       and "pub fn wildcard_match(" in read("engine/router.blood"))
@@ -119,7 +119,7 @@ check("context uses router ActiveTier, no EngineTier",
       "ActiveTier.Native" in read("engine/context.blood") and "EngineTier" not in all_blood)
 check("no runtime/ import", not (ROOT / "runtime").exists())
 for sym in ["linux_desktop_fonts", "linux_desktop_voices", "chrome_standard_plugins",
-            "ua_contains_leak", "audit_identity_leaks", "identity_json"]:
+            "ua_contains_leak", "audit_identity_leaks"]:
     check(f"identity {sym}", f"pub fn {sym}(" in read("engine/identity.blood"))
 check("identity host-core coherence kept",
       "pub fn coherent_cores(" in read("engine/identity.blood")
