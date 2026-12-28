@@ -143,3 +143,185 @@ test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle
         }
     }
 }
+
+test "v8bridge07_blob_file_formdata_multipart" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let doc = engine.parse_html_dom("https://example.test/", "<html><body><div id=\"out\"></div></body></html>")
+            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+                .Ok(s) => s
+                .Err(_) => { assert false; return }
+            }
+            let code = """
+                const b = new Blob(["hello ", "world"], { type: "text/plain" });
+                const f = new File([b, "!"], "note.txt", { type: "text/plain", lastModified: 1700000000000 });
+                const u = URL.createObjectURL(f);
+                const fd = new FormData();
+                fd.append("field1", "val1");
+                fd.append("upload", f);
+                let frText = "";
+                const fr = new FileReader();
+                fr.onload = () => { frText = fr.result; };
+                fr.readAsText(f);
+                fetch("/upload", { method: "POST", body: fd });
+                const xhr = new XMLHttpRequest();
+                xhr.open("POST", "/upload-xhr");
+                xhr.send(fd);
+                const okUrl = u.startsWith("blob:");
+                URL.revokeObjectURL(u);
+                JSON.stringify({
+                    bSize: b.size,
+                    fName: f.name,
+                    fSize: f.size,
+                    fType: f.type,
+                    okUrl,
+                    hasUpload: fd.has("upload"),
+                    gotField: fd.get("field1")
+                });
+            """
+            let r = v8_session_run_script(mut sess, code, "t7.js", false)
+            assert r.ok && r.value.contains("\"fName\":\"note.txt\"") && r.value.contains("\"fSize\":12") && r.value.contains("\"okUrl\":true") && r.value.contains("\"hasUpload\":true")
+            v8_session_drain_event_loop(mut sess, false, 8)
+            let reqs = v8_session_take_http_reqs(sess)
+            let r_fr = v8_session_run_script(mut sess, "frText", "t7_fr.js", false)
+            v8_session_dispose(sess)
+            assert r_fr.ok && r_fr.value == "hello world!"
+            assert reqs.len() == 2
+            assert reqs[0].content_type.starts_with("multipart/form-data; boundary=----BloodXFormBoundary")
+            assert reqs[0].body.contains("Content-Disposition: form-data; name=\"field1\"\r\n\r\nval1\r\n")
+            assert reqs[0].body.contains("Content-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello world!\r\n")
+            assert reqs[1].content_type.starts_with("multipart/form-data; boundary=")
+        }
+    }
+}
+
+test "v8bridge08_current_script_parent_and_dynamic_import" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let doc = engine.parse_html_dom("https://crates.test/", "<html><body><div id=\"root\"><script>/*s0*/</script></div></body></html>")
+            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+                .Ok(s) => s
+                .Err(_) => { assert false; return }
+            }
+            v8_session_set_current_script(sess, 0)
+            let code = """
+                const cs = document.currentScript;
+                const pe = cs ? cs.parentElement : null;
+                const frag = document.createDocumentFragment();
+                const span = document.createElement("span");
+                span.textContent = "mounted";
+                frag.appendChild(span);
+                pe.insertBefore(frag, cs);
+                import("/_app/immutable/entry/start.js");
+                JSON.stringify({
+                    parentId: pe ? pe.id : "",
+                    connected: cs ? cs.isConnected : false,
+                    sameOwner: cs ? (cs.ownerDocument === document) : false,
+                    stable: document.getElementById("root") === pe
+                });
+            """
+            let r = v8_session_run_script(mut sess, code, "t8.js", false)
+            v8_session_set_current_script(sess, -1)
+            assert r.ok && r.value.contains("\"parentId\":\"root\"") && r.value.contains("\"connected\":true") && r.value.contains("\"sameOwner\":true") && r.value.contains("\"stable\":true")
+            let reqs = v8_session_take_http_reqs(sess)
+            v8_session_dispose(sess)
+            assert reqs.len() == 1 && reqs[0].method == "__MODULE__" && reqs[0].url == "https://crates.test/_app/immutable/entry/start.js"
+        }
+    }
+}
+
+test "v8bridge09_mutation_observer_message_channel_shadow_dom" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let doc = engine.parse_html_dom("https://yt.test/", "<html><body><div id=\"host\"></div></body></html>")
+            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+                .Ok(s) => s
+                .Err(_) => { assert false; return }
+            }
+            let code = """
+                const host = document.getElementById("host");
+                let observed = [];
+                const mo = new MutationObserver(recs => {
+                    for (const rec of recs) observed.push(rec.type + ":" + (rec.addedNodes ? rec.addedNodes.length : 0) + ":" + (rec.attributeName || ""));
+                });
+                mo.observe(host, { childList: true, attributes: true, subtree: true });
+                const child = document.createElement("p");
+                child.textContent = "live-video-card";
+                host.appendChild(child);
+                host.setAttribute("data-ready", "1");
+                const sr = host.attachShadow({ mode: "open" });
+                const sdiv = document.createElement("div");
+                sdiv.textContent = "shadow-text";
+                sr.appendChild(sdiv);
+                const mc = new MessageChannel();
+                let msgGot = "";
+                mc.port2.onmessage = ev => { msgGot = ev.data; };
+                mc.port1.postMessage("ping-yt");
+                const hdoc = document.implementation.createHTMLDocument("sub");
+                const nf = NodeFilter.SHOW_ELEMENT;
+                const me = new MouseEvent("click", { clientX: 10 });
+                JSON.stringify({ nf, meType: me.type, hdocTitle: hdoc.title });
+            """
+            let r = v8_session_run_script(mut sess, code, "t9.js", false)
+            assert r.ok && r.value.contains("\"nf\":1") && r.value.contains("\"meType\":\"click\"") && r.value.contains("\"hdocTitle\":\"sub\"")
+            v8_session_drain_event_loop(mut sess, false, 8)
+            let r2 = v8_session_run_script(mut sess, "JSON.stringify({ observed, msgGot })", "t9_chk.js", false)
+            let patched = v8_session_sync_to_doc(sess, mut doc)
+            v8_session_dispose(sess)
+            assert r2.ok && r2.value.contains("childList:1:") && r2.value.contains("attributes:0:data-ready") && r2.value.contains("ping-yt")
+            assert patched >= 1
+            let f1 = false; let f2 = false
+            for nd in doc.nodes { if nd.text.contains("live-video-card") { f1 = true }; if nd.text.contains("shadow-text") { f2 = true } }
+            assert f1 && f2
+        }
+    }
+}
+
+test "v8bridge10_creepjs_template_patch_iframe_isolation_and_serialize" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let html_src = "<html><body><div id=\"fp-app\"><fingerprint><div id=\"fingerprint-data\"><div id=\"fuzzy-fingerprint\">0000</div></div></fingerprint></div></body></html>"
+            let doc = engine.parse_html_dom("https://creep.test/", html_src)
+            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+                .Ok(s) => s
+                .Err(_) => { assert false; return }
+            }
+            let code = """
+                function html(s) {
+                    const t = document.createElement("template");
+                    t.innerHTML = s;
+                    return document.importNode(t.content, true);
+                }
+                function patch(oldEl, newEl) {
+                    if (!oldEl) return null;
+                    oldEl.parentNode?.replaceChild(newEl, oldEl);
+                }
+                // Simulate CreepJS cssMedia iframe body.innerHTML write (must NOT clobber main document.body)
+                const ifr = document.createElement("iframe");
+                document.body.appendChild(ifr);
+                ifr.contentDocument.body.innerHTML = "<style>@media(min-width:1px){}</style>";
+                // Patch #fingerprint-data, then #fuzzy-fingerprint, then #creep-fingerprint via timer
+                patch(document.getElementById("fingerprint-data"), html('<div id="fingerprint-data"><div id="creep-fingerprint">FP ID: Computing...</div><div id="fuzzy-fingerprint">Fuzzy: 0000</div><div>Headless 44%</div></div>'));
+                patch(document.getElementById("fuzzy-fingerprint"), html('<div id="fuzzy-fingerprint">Fuzzy: 085671757184fbfd</div>'));
+                setTimeout(() => {
+                    patch(document.getElementById("creep-fingerprint"), html('<div class="ellipsis-all">FP ID: <span>b</span><span>2</span><span>f</span><span>8</span></div>'));
+                }, 50);
+                "ok"
+            """
+            let r = v8_session_run_script(mut sess, code, "t10.js", false)
+            assert r.ok
+            v8_session_drain_event_loop(mut sess, false, 8)
+            let patched = v8_session_sync_to_doc(sess, mut doc)
+            v8_session_dispose(sess)
+            assert patched >= 1
+            let parts: Vec<str> = []
+            for nd in doc.nodes { if !nd.text.is_empty() { parts.push(nd.text.clone()) } }
+            let txt = std.text.join(parts, " ")
+            assert txt.contains("Headless 44%") && txt.contains("Fuzzy: 085671757184fbfd") && txt.contains("FP ID:") && txt.contains("b") && txt.contains("8")
+        }
+    }
+}

@@ -11,6 +11,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   delete globalThis.__bx_sha256_hex;
   delete globalThis.__bx_now_ms;
 
+  const __mutationObservers = [];
   const __state = {
     cookiesWritten: [],
     navUrl: "",
@@ -21,6 +22,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     timers: [],
     nextTimerId: 1,
     logs: [],
+    queueImport(specifier) {
+      const id = __state.nextHttpId++;
+      const href = __parseUrl(String(specifier || ""), location.href).href;
+      __state.httpReqs.push({ id, method: "__MODULE__", url: href, body: "", contentType: "" });
+      return new Promise((resolve, reject) => {
+        __state.httpResolvers[id] = { resolve, reject, isModule: true };
+      });
+    },
     title: __cfg.title || ""
   };
 
@@ -90,7 +99,39 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     stopPropagation() {}
     stopImmediatePropagation() {}
   }
-  class CustomEvent extends Event {
+  class UIEvent extends Event {
+    constructor(t, init) { super(t, init); this.detail = (init && init.detail) || 0; this.view = (init && init.view) || null; }
+  }
+  class MouseEvent extends UIEvent {
+    constructor(t, init) {
+      super(t, init);
+      this.clientX = (init && init.clientX) || 0; this.clientY = (init && init.clientY) || 0;
+      this.screenX = (init && init.screenX) || 0; this.screenY = (init && init.screenY) || 0;
+      this.button = (init && init.button) || 0; this.buttons = (init && init.buttons) || 0;
+      this.ctrlKey = !!(init && init.ctrlKey); this.shiftKey = !!(init && init.shiftKey);
+      this.altKey = !!(init && init.altKey); this.metaKey = !!(init && init.metaKey);
+    }
+  }
+  class PointerEvent extends MouseEvent {
+    constructor(t, init) { super(t, init); this.pointerId = (init && init.pointerId) || 1; this.pointerType = (init && init.pointerType) || "mouse"; }
+  }
+  class WheelEvent extends MouseEvent {
+    constructor(t, init) { super(t, init); this.deltaX = (init && init.deltaX) || 0; this.deltaY = (init && init.deltaY) || 0; }
+  }
+  class KeyboardEvent extends UIEvent {
+    constructor(t, init) { super(t, init); this.key = (init && init.key) || ""; this.code = (init && init.code) || ""; this.keyCode = (init && init.keyCode) || 0; }
+  }
+  class FocusEvent extends UIEvent {
+    constructor(t, init) { super(t, init); this.relatedTarget = (init && init.relatedTarget) || null; }
+  }
+  class InputEvent extends UIEvent {
+    constructor(t, init) { super(t, init); this.data = (init && init.data) || null; this.inputType = (init && init.inputType) || ""; }
+  }
+  class CompositionEvent extends UIEvent {
+    constructor(t, init) { super(t, init); this.data = (init && init.data) || ""; }
+  }
+  class TouchEvent extends UIEvent {}
+    class CustomEvent extends Event {
     constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; }
   }
   class MessageEvent extends Event {
@@ -134,6 +175,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this.parentNode = null;
       this._text = "";
     }
+    get ownerDocument() { return document; }
+    get parentElement() { return (this.parentNode && this.parentNode.nodeType === 1) ? this.parentNode : null; }
+    get isConnected() {
+      let cur = this;
+      while (cur) {
+        if (cur === document || cur === __docEl) return true;
+        cur = cur.parentNode || cur.host || null;
+      }
+      return false;
+    }
     get firstChild() { return this.childNodes[0] || null; }
     get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
     get nextSibling() {
@@ -171,20 +222,40 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.push(child);
+      __state.mutated = true;
+      __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
       return child;
     }
     insertBefore(child, ref) {
       if (!ref) return this.appendChild(child);
       const idx = this.childNodes.indexOf(ref);
       if (idx < 0) return this.appendChild(child);
+      if (child.nodeType === 11) {
+        const kids = child.childNodes.slice();
+        for (let i = 0; i < kids.length; i++) {
+          kids[i].parentNode = this;
+        }
+        this.childNodes.splice(idx, 0, ...kids);
+        child.childNodes.length = 0;
+        __state.mutated = true;
+        if (kids.length) __notifyMutation(this, { type: "childList", target: this, addedNodes: kids, removedNodes: [], attributeName: null, oldValue: null });
+        return child;
+      }
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.splice(idx, 0, child);
+      __state.mutated = true;
+      __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
       return child;
     }
     removeChild(child) {
       const idx = this.childNodes.indexOf(child);
-      if (idx >= 0) { this.childNodes.splice(idx, 1); child.parentNode = null; }
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+        __state.mutated = true;
+        __notifyMutation(this, { type: "childList", target: this, addedNodes: [], removedNodes: [child], attributeName: null, oldValue: null });
+      }
       return child;
     }
     get firstElementChild() { return this.childNodes.find(c => c.nodeType === 1) || null; }
@@ -204,7 +275,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
     replaceChild(n, o) {
       const idx = this.childNodes.indexOf(o);
-      if (idx >= 0) {
+      if (idx >= 0 || (o && o.parentNode === this)) {
         __state.mutated = true;
         if (n && n.nodeType === 11) {
           const kids = n.childNodes.slice();
@@ -213,14 +284,18 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
             if (k.id) __elementsById[k.id] = k;
             if (k._innerHTML && k.childNodes.length === 0) k.innerHTML = k._innerHTML;
           }
-          this.childNodes.splice(idx, 1, ...kids);
+          if (idx >= 0) this.childNodes.splice(idx, 1, ...kids);
+          else this.childNodes.push(...kids);
           n.childNodes.length = 0;
         } else if (n) {
           if (n.parentNode) n.parentNode.removeChild(n);
-          this.childNodes[idx] = n;
+          if (idx >= 0) this.childNodes[idx] = n;
+          else this.childNodes.push(n);
           n.parentNode = this;
         }
-        o.parentNode = null;
+        if (o) o.parentNode = null;
+        const added = (n && n.nodeType === 11) ? [] : (n ? [n] : []);
+        __notifyMutation(this, { type: "childList", target: this, addedNodes: added, removedNodes: o ? [o] : [], attributeName: null, oldValue: null });
       }
       return o;
     }
@@ -230,9 +305,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return false;
     }
     cloneNode(deep) {
-      const c = new Element(this.tagName || this.nodeName);
+      const c = this.nodeType === 3 ? new TextNode(this._text) : new Element(this.tagName || this.nodeName, "", 0);
+      if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
+      if (this.className) c.className = this.className;
       c._text = this._text;
       c._innerHTML = this._innerHTML || "";
+      if (deep && this.childNodes && this.childNodes.length) {
+        for (const ch of this.childNodes) c.appendChild(ch.cloneNode(true));
+      }
       return c;
     }
     get textContent() {
@@ -312,9 +392,19 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     get attributes() { return Object.keys(this._attrs).map(name => ({ name, value: this._attrs[name] })); }
     setAttribute(k, v) {
       const key = String(k).toLowerCase();
+      const oldV = key in this._attrs ? this._attrs[key] : null;
       this._attrs[key] = String(v);
       if (key === "id") __elementsById[String(v)] = this;
       if (key.startsWith("data-")) this.dataset[key.slice(5)] = String(v);
+      __state.mutated = true;
+      __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
+    }
+    attachShadow(init) {
+      const sr = new DocumentFragment();
+      sr.mode = (init && init.mode) || "open";
+      sr.host = this;
+      this.shadowRoot = sr;
+      return sr;
     }
     getAttribute(k) { const key = String(k).toLowerCase(); return key in this._attrs ? this._attrs[key] : null; }
     hasAttribute(k) { return String(k).toLowerCase() in this._attrs; }
@@ -327,7 +417,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this.childNodes.length = 0;
       __state.mutated = true;
       if (this.tagName === "TEMPLATE") return;
-      if (this.id || this.tagName === "BODY") {
+      if (this.id || this === __body) {
         __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: s });
       }
       const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
@@ -474,8 +564,38 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       return f;
     }
-    get contentWindow() { return this.tagName === "IFRAME" ? globalThis : null; }
-    get contentDocument() { return this.tagName === "IFRAME" ? document : null; }
+    get contentDocument() {
+      if (this.tagName !== "IFRAME") return null;
+      if (!this._contentDoc) {
+        const idoc = Object.create(document);
+        const ihtml = new Element("HTML", "", 0);
+        const ihead = new Element("HEAD", "", 0);
+        const ibody = new Element("BODY", "", 0);
+        ihtml.appendChild(ihead);
+        ihtml.appendChild(ibody);
+        idoc.documentElement = ihtml;
+        idoc.head = ihead;
+        idoc.body = ibody;
+        this._contentDoc = idoc;
+      }
+      return this._contentDoc;
+    }
+    get contentWindow() {
+      if (this.tagName !== "IFRAME") return null;
+      if (!this._contentWin) {
+        const self = this;
+        this._contentWin = new Proxy(globalThis, {
+          get(t, p) {
+            if (p === "document") return self.contentDocument;
+            if (p === "window" || p === "self") return self._contentWin;
+            if (p === "parent" || p === "top") return globalThis;
+            const v = t[p];
+            return typeof v === "function" ? v.bind(t) : v;
+          }
+        });
+      }
+      return this._contentWin;
+    }
   }
   class HTMLElement extends Element {}
   class DocumentFragment extends Node {
@@ -503,14 +623,38 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   __docEl.appendChild(__head);
   __docEl.appendChild(__body);
 
+  const __nodesByDomId = Object.create(null);
+  const __scriptsByIdx = Object.create(null);
+  __nodesByDomId[1] = __docEl;
   if (Array.isArray(__cfg.elements)) {
     for (const item of __cfg.elements) {
-      const el = new Element(item.tag || "DIV", item.id || "", item.domId || 0);
-      if (item.cls) el.className = item.cls;
-      if (item.text) el._text = item.text;
-      __body.appendChild(el);
+      const tUpper = String(item.tag || "DIV").toUpperCase();
+      let el;
+      if (tUpper === "HTML") { el = __docEl; }
+      else if (tUpper === "HEAD") { el = __head; }
+      else if (tUpper === "BODY") { el = __body; }
+      else {
+        el = new Element(tUpper, item.id || "", item.domId || 0);
+        if (item.cls) el.className = item.cls;
+        if (item.text) el._text = item.text;
+      }
+      if (item.domId) __nodesByDomId[item.domId] = el;
+      if (item.scriptIdx != null && item.scriptIdx >= 0) __scriptsByIdx[item.scriptIdx] = el;
+    }
+    for (const item of __cfg.elements) {
+      const tUpper = String(item.tag || "DIV").toUpperCase();
+      if (tUpper === "HTML" || tUpper === "HEAD" || tUpper === "BODY") continue;
+      const el = item.domId ? __nodesByDomId[item.domId] : null;
+      if (!el) continue;
+      const parent = (item.parentId && __nodesByDomId[item.parentId]) ? __nodesByDomId[item.parentId] : __body;
+      if (parent !== el && el.parentNode !== parent) {
+        el.parentNode = parent;
+        parent.childNodes.push(el);
+      }
     }
   }
+  __state.scriptsByIdx = __scriptsByIdx;
+  __state.nodesByDomId = __nodesByDomId;
 
   let __cookieJarStr = __cfg.cookie || "";
   const document = Object.assign(new EventTarget(), {
@@ -523,6 +667,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     visibilityState: "visible",
     hidden: false,
     compatMode: "CSS1Compat",
+    implementation: {
+      createHTMLDocument(title) {
+        const d = Object.create(document);
+        d.title = String(title || "");
+        d.body = new Element("BODY", "", 0);
+        d.head = new Element("HEAD", "", 0);
+        return d;
+      },
+      hasFeature() { return true; }
+    },
     characterSet: "UTF-8",
     documentElement: __docEl,
     head: __head,
@@ -534,6 +688,23 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     createDocumentFragment() { return new DocumentFragment(); },
     importNode(node, deep) { return node && node.cloneNode ? node.cloneNode(!!deep) : new Element("DIV", "", 0); },
     adoptNode(node) { return node; },
+    createTreeWalker(root, whatToShow, filter) {
+      const list = [];
+      function collect(n) {
+        if (!n) return;
+        list.push(n);
+        for (const c of (n.childNodes || [])) collect(c);
+      }
+      collect(root || __body);
+      let idx = 0;
+      return {
+        root: root || __body,
+        currentNode: list[0] || null,
+        nextNode() { if (idx + 1 < list.length) { this.currentNode = list[++idx]; return this.currentNode; } return null; },
+        previousNode() { if (idx > 0) { this.currentNode = list[--idx]; return this.currentNode; } return null; }
+      };
+    },
+    createNodeIterator(root, whatToShow, filter) { return this.createTreeWalker(root, whatToShow, filter); },
     createRange() {
       return {
         selectNode() {},
@@ -749,12 +920,226 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     };
   }
 
+  function __strToUtf8Bytes(str) {
+    const s = String(str == null ? "" : str);
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let cp = s.charCodeAt(i);
+      if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.length) {
+        const lo = s.charCodeAt(++i);
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+      }
+      if (cp < 0x80) out.push(cp);
+      else if (cp < 0x800) out.push(0xC0 | (cp >> 6), 0x80 | (cp & 0x3F));
+      else if (cp < 0x10000) out.push(0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+      else out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+    }
+    return new Uint8Array(out);
+  }
+  function __utf8BytesToStr(bytes) {
+    const a = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer || bytes);
+    let out = "";
+    for (let i = 0; i < a.length; ) {
+      const b0 = a[i++];
+      if (b0 < 0x80) out += String.fromCharCode(b0);
+      else if ((b0 & 0xE0) === 0xC0 && i < a.length) out += String.fromCharCode(((b0 & 0x1F) << 6) | (a[i++] & 0x3F));
+      else if ((b0 & 0xF0) === 0xE0 && i + 1 < a.length) out += String.fromCharCode(((b0 & 0x0F) << 12) | ((a[i++] & 0x3F) << 6) | (a[i++] & 0x3F));
+      else if ((b0 & 0xF8) === 0xF0 && i + 2 < a.length) {
+        const cp = ((b0 & 0x07) << 18) | ((a[i++] & 0x3F) << 12) | ((a[i++] & 0x3F) << 6) | (a[i++] & 0x3F);
+        out += String.fromCodePoint(cp);
+      } else out += String.fromCharCode(b0);
+    }
+    return out;
+  }
+  function __concatBytes(chunks) {
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
+  }
+
+  class Blob {
+    constructor(parts, opts) {
+      const chunks = [];
+      if (parts && typeof parts[Symbol.iterator] === "function") {
+        for (const p of parts) {
+          if (p instanceof Blob) chunks.push(p._bytes);
+          else if (p instanceof ArrayBuffer) chunks.push(new Uint8Array(p));
+          else if (ArrayBuffer.isView(p)) chunks.push(new Uint8Array(p.buffer, p.byteOffset, p.byteLength));
+          else chunks.push(__strToUtf8Bytes(p));
+        }
+      }
+      this._bytes = __concatBytes(chunks);
+      this.size = this._bytes.length;
+      this.type = (opts && opts.type != null) ? String(opts.type).toLowerCase() : "";
+    }
+    slice(start, end, contentType) {
+      const len = this._bytes.length;
+      let s = start == null ? 0 : (start < 0 ? Math.max(len + start, 0) : Math.min(start, len));
+      let e = end == null ? len : (end < 0 ? Math.max(len + end, 0) : Math.min(end, len));
+      const sub = this._bytes.slice(s, Math.max(s, e));
+      return new Blob([sub], { type: contentType || "" });
+    }
+    arrayBuffer() {
+      const copy = new Uint8Array(this._bytes.length);
+      copy.set(this._bytes);
+      return Promise.resolve(copy.buffer);
+    }
+    bytes() {
+      const copy = new Uint8Array(this._bytes.length);
+      copy.set(this._bytes);
+      return Promise.resolve(copy);
+    }
+    text() { return Promise.resolve(__utf8BytesToStr(this._bytes)); }
+    stream() {
+      const bytes = this._bytes;
+      let done = false;
+      return {
+        getReader() {
+          return {
+            read() {
+              if (done) return Promise.resolve({ value: undefined, done: true });
+              done = true;
+              const copy = new Uint8Array(bytes.length);
+              copy.set(bytes);
+              return Promise.resolve({ value: copy, done: false });
+            },
+            releaseLock() {},
+            cancel() { done = true; return Promise.resolve(); }
+          };
+        }
+      };
+    }
+  }
+
+  class File extends Blob {
+    constructor(bits, name, opts) {
+      super(bits, opts);
+      this.name = String(name == null ? "" : name);
+      this.lastModified = (opts && opts.lastModified != null) ? Number(opts.lastModified) : Date.now();
+      this.webkitRelativePath = "";
+    }
+  }
+
+  class FileReader extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0;
+      this.result = null;
+      this.error = null;
+      this.onload = null;
+      this.onloadend = null;
+      this.onerror = null;
+      this.onprogress = null;
+    }
+    _finish(val) {
+      this.readyState = 1;
+      queueMicrotask(() => {
+        this.result = val;
+        this.readyState = 2;
+        const ev = new Event("load");
+        ev.target = this;
+        if (typeof this.onload === "function") this.onload(ev);
+        this.dispatchEvent(ev);
+        const endEv = new Event("loadend");
+        endEv.target = this;
+        if (typeof this.onloadend === "function") this.onloadend(endEv);
+        this.dispatchEvent(endEv);
+      });
+    }
+    readAsText(blob) {
+      const b = blob instanceof Blob ? blob._bytes : new Uint8Array(0);
+      this._finish(__utf8BytesToStr(b));
+    }
+    readAsArrayBuffer(blob) {
+      const b = blob instanceof Blob ? blob._bytes : new Uint8Array(0);
+      const copy = new Uint8Array(b.length);
+      copy.set(b);
+      this._finish(copy.buffer);
+    }
+    readAsBinaryString(blob) {
+      const b = blob instanceof Blob ? blob._bytes : new Uint8Array(0);
+      let s = "";
+      for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+      this._finish(s);
+    }
+    readAsDataURL(blob) {
+      const b = blob instanceof Blob ? blob._bytes : new Uint8Array(0);
+      const mime = (blob && blob.type) ? blob.type : "application/octet-stream";
+      let bin = "";
+      for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]);
+      this._finish("data:" + mime + ";base64," + btoa(bin));
+    }
+    abort() { this.readyState = 2; }
+  }
+
+  class FormData {
+    constructor() { this._entries = []; }
+    append(name, value, filename) {
+      const k = String(name);
+      if (value instanceof Blob) {
+        const fn = filename != null ? String(filename) : (value instanceof File ? value.name : "blob");
+        const f = (value instanceof File && filename == null) ? value : new File([value], fn, { type: value.type });
+        this._entries.push([k, f]);
+      } else {
+        this._entries.push([k, String(value)]);
+      }
+    }
+    set(name, value, filename) {
+      this.delete(name);
+      this.append(name, value, filename);
+    }
+    delete(name) { const k = String(name); this._entries = this._entries.filter(e => e[0] !== k); }
+    get(name) { const k = String(name); const f = this._entries.find(e => e[0] === k); return f ? f[1] : null; }
+    getAll(name) { const k = String(name); return this._entries.filter(e => e[0] === k).map(e => e[1]); }
+    has(name) { const k = String(name); return this._entries.some(e => e[0] === k); }
+    entries() { return this._entries.slice()[Symbol.iterator](); }
+    keys() { return this._entries.map(e => e[0])[Symbol.iterator](); }
+    values() { return this._entries.map(e => e[1])[Symbol.iterator](); }
+    forEach(cb, thisArg) { for (const [k, v] of this._entries) cb.call(thisArg, v, k, this); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+
+  function __serializeFormData(fd, boundary) {
+    const b = boundary || "----BloodXFormBoundary7MA4YWxkTrZu0gW";
+    let out = "";
+    for (const [name, val] of fd._entries) {
+      const escName = String(name).replace(/"/g, "%22");
+      out += "--" + b + "\\r\\n";
+      if (val instanceof Blob) {
+        const fn = (val instanceof File ? val.name : "blob").replace(/"/g, "%22");
+        const ct = val.type || "application/octet-stream";
+        out += 'Content-Disposition: form-data; name="' + escName + '"; filename="' + fn + '"\\r\\n';
+        out += "Content-Type: " + ct + "\\r\\n\\r\\n";
+        out += __utf8BytesToStr(val._bytes) + "\\r\\n";
+      } else {
+        out += 'Content-Disposition: form-data; name="' + escName + '"\\r\\n\\r\\n';
+        out += String(val) + "\\r\\n";
+      }
+    }
+    out += "--" + b + "--\\r\\n";
+    return { contentType: "multipart/form-data; boundary=" + b, body: out };
+  }
+
   function fetch(input, init) {
     const url = typeof input === "string" ? input : (input && input.url ? input.url : String(input));
     const method = (init && init.method) ? String(init.method).toUpperCase() : "GET";
-    const body = (init && init.body != null) ? String(init.body) : "";
+    let body = "";
+    let contentType = "";
+    if (init && init.body instanceof FormData) {
+      const mp = __serializeFormData(init.body);
+      body = mp.body;
+      contentType = mp.contentType;
+    } else if (init && init.body instanceof Blob) {
+      body = __utf8BytesToStr(init.body._bytes);
+      contentType = init.body.type || "application/octet-stream";
+    } else if (init && init.body != null) {
+      body = String(init.body);
+    }
     const id = __state.nextHttpId++;
-    __state.httpReqs.push({ id, method, url: __parseUrl(url, location.href).href, body });
+    __state.httpReqs.push({ id, method, url: __parseUrl(url, location.href).href, body, contentType });
     return new Promise((resolve, reject) => {
       __state.httpResolvers[id] = { resolve, reject };
     });
@@ -784,7 +1169,78 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     terminate() {}
   }
 
+  function __notifyMutation(target, rec) {
+    for (const obs of __mutationObservers) {
+      if (!obs._targets.length) continue;
+      for (const entry of obs._targets) {
+        const opts = entry.opts || {};
+        if (rec.type === "childList" && !opts.childList) continue;
+        if (rec.type === "attributes" && !opts.attributes) continue;
+        if (rec.type === "characterData" && !opts.characterData) continue;
+        let match = (entry.target === target);
+        if (!match && opts.subtree) {
+          let cur = target ? target.parentNode : null;
+          while (cur) { if (cur === entry.target) { match = true; break; } cur = cur.parentNode; }
+        }
+        if (match) {
+          obs._records.push(rec);
+          if (!obs._scheduled) {
+            obs._scheduled = true;
+            queueMicrotask(() => {
+              obs._scheduled = false;
+              const recs = obs._records.splice(0);
+              if (recs.length && typeof obs._cb === "function") {
+                try { obs._cb(recs, obs); } catch (_) {}
+              }
+            });
+          }
+          break;
+        }
+      }
+    }
+  }
+  class MutationObserver {
+    constructor(cb) { this._cb = cb; this._targets = []; this._records = []; this._scheduled = false; __mutationObservers.push(this); }
+    observe(target, opts) { if (target) this._targets.push({ target, opts: opts || { childList: true } }); }
+    disconnect() { this._targets.length = 0; this._records.length = 0; }
+    takeRecords() { return this._records.splice(0); }
+  }
   class ObserverStub { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+  const NodeFilter = {
+    SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128,
+    FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3
+  };
+  class MessagePort extends EventTarget {
+    constructor() { super(); this._other = null; this.onmessage = null; }
+    postMessage(data) {
+      const other = this._other;
+      if (!other) return;
+      setTimeout(() => {
+        const ev = new MessageEvent("message", { data });
+        if (typeof other.onmessage === "function") other.onmessage(ev);
+        other.dispatchEvent(ev);
+      }, 0);
+    }
+    start() {}
+    close() { this._other = null; }
+  }
+  class MessageChannel {
+    constructor() {
+      this.port1 = new MessagePort();
+      this.port2 = new MessagePort();
+      this.port1._other = this.port2;
+      this.port2._other = this.port1;
+    }
+  }
+  const __customEls = Object.create(null);
+  const customElements = {
+    define(name, ctor) { __customEls[String(name).toLowerCase()] = ctor; },
+    get(name) { return __customEls[String(name).toLowerCase()]; },
+    whenDefined(name) { return Promise.resolve(__customEls[String(name).toLowerCase()]); },
+    upgrade() {}
+  };
+  const __blobUrls = new Map();
+  let __nextBlobUrlId = 1;
   class FontFace { constructor(f, s, d) { this.family = f; this.status = "loaded"; this.loaded = Promise.resolve(this); } load() { return Promise.resolve(this); } }
   class URL {
     constructor(u, b) {
@@ -793,8 +1249,12 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this.searchParams = new URLSearchParams(p.search);
     }
     toString() { return this.href; }
-    static createObjectURL() { return "blob:null/1"; }
-    static revokeObjectURL() {}
+    static createObjectURL(blob) {
+      const u = "blob:" + (location.origin || "null") + "/" + (__nextBlobUrlId++);
+      __blobUrls.set(u, blob);
+      return u;
+    }
+    static revokeObjectURL(u) { __blobUrls.delete(String(u)); }
   }
   class URLSearchParams {
     constructor(init) {
@@ -856,16 +1316,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
 
   __state.serializeDom = function() {
     if (!__state.mutated) return "";
-    function hasDescHtml(n, depth) {
-      if (!n || depth > 8) return false;
-      const ks = n.childNodes || [];
-      for (const k of ks) {
-        if (k._innerHTML || hasDescHtml(k, depth + 1)) return true;
-      }
-      return false;
-    }
     const out = [];
     const seen = new Set();
+    const emittedHtml = new Set();
+    function emitHtml(h) {
+      if (!h || emittedHtml.has(h)) return;
+      emittedHtml.add(h);
+      out.push(h);
+    }
     function walk(node) {
       if (!node || seen.has(node)) return;
       seen.add(node);
@@ -874,19 +1332,21 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         return;
       }
       const kids = node.childNodes || [];
-      if (node._innerHTML && !hasDescHtml(node, 0)) {
-        out.push(node._innerHTML);
-        return;
-      }
+      if (node._innerHTML) emitHtml(node._innerHTML);
       if (kids.length > 0) {
         for (const k of kids) walk(k);
-      } else if (node._innerHTML) {
-        out.push(node._innerHTML);
-      } else if (node._text) {
+      } else if (!node._innerHTML && node._text) {
         out.push(node._text);
       }
+      if (node.shadowRoot) walk(node.shadowRoot);
     }
     walk(__body);
+    for (const idKey of Object.keys(__elementsById)) {
+      const el = __elementsById[idKey];
+      if (el && (el._innerHTML || (el.childNodes && el.childNodes.length)) && !seen.has(el)) {
+        walk(el);
+      }
+    }
     return out.join(" ").replace(/<style[\\s\\S]*?<\\/style>/gi, " ").replace(/<script[\\s\\S]*?<\\/script>/gi, " ");
   };
 
@@ -901,16 +1361,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: 1,
     setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame,
     fetch, XMLHttpRequest, Worker, SharedWorker: Worker,
-    Event, CustomEvent, MessageEvent, EventTarget, Node, Element, HTMLElement, DocumentFragment, FontFace,
+    Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, DocumentFragment, FontFace,
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
     HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
     HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
     SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: function Window() {}, Document: function Document() {}, HTMLDocument: function HTMLDocument() {}, Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
     URL, URLSearchParams, atob, btoa,
     OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,
-    MutationObserver: ObserverStub, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
+    MutationObserver, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
+    NodeFilter, MessageChannel, MessagePort, customElements, ShadowRoot: DocumentFragment,
     AbortController: function() { this.signal = { aborted: false, addEventListener() {} }; this.abort = () => { this.signal.aborted = true; }; },
-    Blob: function(parts, opts) { this.parts = parts || []; this.type = (opts && opts.type) || ""; this.size = 0; },
+    Blob, File, FileReader, FormData,
     Image: function() { return new Element("IMG", "", 0); },
     TextEncoder: function() { this.encode = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; }; },
     TextDecoder: function() { this.decode = b => { const a = new Uint8Array(b.buffer || b); let s = ""; for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return s; }; },

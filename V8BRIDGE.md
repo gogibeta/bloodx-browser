@@ -33,3 +33,25 @@
 - `v8bridge04`: Latin-1 (`0x00..0xFF`) + `Uint8Array`/`ArrayBuffer` byte interop.
 - `v8bridge05`: wall-clock watchdog cleanly terminates `while(true){}` in 80ms and isolate remains usable.
 - `v8bridge06`: full DOM session (`document.cookie`, `location.replace`, `Intl` timezone, `crypto.subtle.digest("SHA-256")`, DOM `innerHTML` sync, hidden host hooks).
+
+
+## v0.13.0 Proven-Cause Fixes, Caps Audit & Maglev Evaluation
+
+Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven causes observed in `bloodx-v012-failure-log-pack-20261228.md` and sandbox raw traces:
+
+1. **eBay / BestBuy `File` / `Blob` / `FileReader` / `FormData` + RFC 7578 Multipart (`v8bridge` + `engine` parity)**:
+   - Implemented byte-backed `Blob` (`slice`, `arrayBuffer`, `bytes`, `text`, `stream`), `File extends Blob`, `FileReader extends EventTarget`, `FormData`, `URL.createObjectURL`/`revokeObjectURL`, and RFC 7578 `multipart/form-data` serialization wired into `fetch()` and `XMLHttpRequest.send()` -> `V8HttpReq.content_type` -> `native_http_request`.
+   - Verified on live eBay: the 518,373-byte Akamai Bot Manager v3 sensor (`defer[0]`) moved from `ok=0 err=ReferenceError: File is not defined, cookies=0` to `ok=1 err=, cookies=2` (and full homepage render on unchallenged edges). Confirmed the identical 518,373B script length on eBay/BestBuy is the same Akamai sensor build, not a BloodX cross-site cache collision.
+2. **crates.io SPA Entry `document.currentScript.parentElement` & Dynamic `import()`**:
+   - Exported full parent-child tree (`domId`, `parentId`, `scriptIdx`, including custom elements) in `build_cfg_json`, identity-stable node wrappers, `Node.prototype.{parentElement, ownerDocument, isConnected}`, `DocumentFragment` insertion, `v8_session_set_current_script`, and `v8.set_import_hook` (`__MODULE__` fetch path).
+   - Verified on live crates.io: `inline[1]` moved from `ok=0 err=TypeError: Cannot read properties of null (reading 'parentElement')` to `ok=1` and fetched `https://crates.io/_app/immutable/entry/start.BNfYgUfG.js -> 200 len=626`. Remaining gap is full recursive ES module graph linking for SvelteKit SPA chunks.
+3. **YouTube / X DOM & Event/Observer Primitives**:
+   - Added `NodeFilter`, `createTreeWalker`/`createNodeIterator`, `MessageChannel`/`MessagePort`, `document.implementation.createHTMLDocument`, `UIEvent`/`MouseEvent`/`PointerEvent`/`KeyboardEvent`, `MutationObserver` (`childList`/`attributes`/`characterData`/`subtree`), `customElements`, and `attachShadow`/`ShadowRoot`.
+   - Verified on live YouTube: `ext[25]` (`desktop_polymer.js`, 1,077,353B) moved from `ok=0 err=ReferenceError: MessageChannel is not defined` to `ok=1` and issued `POST /youtubei/v1/log_event`. `ext[6]` (`webcomponents-sd.js`) progressed past `NodeFilter`, `createHTMLDocument`, and `MouseEvent` to an unpatched Polymer polyfill prototype gap (`SPA-gap`).
+4. **CreepJS Final DOM Serialization (`FP ID` + `Fuzzy` + Trust Readout)**:
+   - Isolated `iframe.contentDocument`/`contentWindow` (preventing CreepJS `cssMedia` iframe `body.innerHTML` writes from wiping main `document.body.childNodes`), preserved attributes in `cloneNode`, ensured `v8_session_drain_event_loop` re-checks queued timers after microtasks, and updated `serializeDom()` to walk patched child cards without IDs.
+   - Verified on live CreepJS (`--dump text`): grew from `501` bytes (emoji div only) to `25,480` bytes containing full 64-char `FP ID`, 64-char `Fuzzy` hash, `Headless`/`Stealth` scores, `Timezone`, `Intl`, `WebGL`, `Canvas`, `Navigator`, and `Audio` cards in ~502ms.
+5. **Caps & Maglev Stripping Audit**:
+   - Zero cap widening: `engine/package.blood` remains strictly `caps: []` (zero FFI/Unsafe); `cdp` has no FFI; `v8bridge` has `ffi: Ffi {}` (`v8` `allow_ffi: true`); `controller` unchanged.
+   - Binary size: `9,734,112` bytes (`9.3 MiB` / `9.7 MB`), idle `pss_kb=2816` / `rss_kb=2820` (`2.8 MB`), post-suite-40 `ctrl_pss_kb=43817` (`42.8 MiB`) vs `157968` (`154.3 MiB`) for `bytecode`.
+   - **Maglev**: `deps/v8-blood/src/maglev/` is 29 files / 13,593 lines with 72 direct references from non-maglev files (`codegen/`, `flags/`, `base/memory.blood`, `execution/`). Stripping Maglev would require forking ~15+ upstream `v8-blood` files for ~0.7–1.0 MB binary savings and zero runtime RAM savings under `--jitless`; decision is to keep upstream vendoring clean.

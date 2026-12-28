@@ -453,6 +453,9 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     }
     vm_def_global(mut vm, "URL", move url_ctor)
     vm_def_global(mut vm, "Blob", vm_alloc_native(mut vm, "Blob"))
+    vm_def_global(mut vm, "File", vm_alloc_native(mut vm, "File"))
+    vm_def_global(mut vm, "FileReader", vm_alloc_native(mut vm, "FileReader"))
+    vm_def_global(mut vm, "FormData", vm_alloc_native(mut vm, "FormData"))
     vm_def_global(mut vm, "Worker", vm_alloc_native(mut vm, "Worker"))
     vm_def_global(mut vm, "SharedWorker", vm_alloc_native(mut vm, "SharedWorker"))
     vm_def_global(mut vm, "importScripts", vm_alloc_native(mut vm, "importScripts"))
@@ -2571,6 +2574,121 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
         let (pid, poid) = vm_new_promise(mut vm)
         vm_settle_promise(mut vm, pid, 1u8, move JsVal.Str { v: txt })
         return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "new:File" || name == "File" {
+        let content = ""
+        if arg0 is .Obj { id: aid } {
+            if aid < vm.objects.len() && (vm.objects[aid].kind is .Array) {
+                let parts: Vec<str> = []
+                loop (i: u64 = 0) { if i >= vm.objects[aid].arr.len() { break }; parts.push(js_to_str(vm, vm.objects[aid].arr[i])); continue(i + 1) }
+                content = std.text.join(parts, "")
+            }
+        }
+        let fname = js_to_str(vm, arg1)
+        let mime = ""
+        let lm: f64 = 1735689600000.0
+        if args.len() > 2 && (args[2] is .Obj { id: oid }) {
+            if vm_obj_get_own(vm, oid, "type") is .Some(tv) { mime = js_to_str(vm, tv) }
+            if vm_obj_get_own(vm, oid, "lastModified") is .Some(lv) { lm = js_to_num(lv) }
+        }
+        let fo = vm_alloc_plain(mut vm)
+        vm.objects[fo].str_val = content.clone()
+        vm_obj_set(mut vm, fo, "name", move JsVal.Str { v: fname })
+        vm_obj_set(mut vm, fo, "size", move JsVal.Num { v: content.len().to_f64() })
+        vm_obj_set(mut vm, fo, "type", move JsVal.Str { v: mime })
+        vm_obj_set(mut vm, fo, "lastModified", move JsVal.Num { v: lm })
+        vm_obj_set(mut vm, fo, "text", vm_alloc_native(mut vm, "blob.text"))
+        return flow_ok(move JsVal.Obj { id: fo })
+    }
+    if name == "new:FileReader" || name == "FileReader" {
+        let ro = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, ro, "readyState", move JsVal.Num { v: 0.0 })
+        vm_obj_set(mut vm, ro, "result", move JsVal.Null)
+        vm_obj_set(mut vm, ro, "readAsText", vm_alloc_native(mut vm, "filereader.readAsText"))
+        vm_obj_set(mut vm, ro, "readAsDataURL", vm_alloc_native(mut vm, "filereader.readAsText"))
+        vm_obj_set(mut vm, ro, "readAsArrayBuffer", vm_alloc_native(mut vm, "filereader.readAsText"))
+        return flow_ok(move JsVal.Obj { id: ro })
+    }
+    if name == "filereader.readAsText" {
+        let txt = match arg0 { .Obj { id } => if id < vm.objects.len() { vm.objects[id].str_val.clone() } else { "" }, _ => js_to_str(vm, arg0) }
+        if this_val is .Obj { id: rid } {
+            vm_obj_set(mut vm, rid, "result", move JsVal.Str { v: txt })
+            vm_obj_set(mut vm, rid, "readyState", move JsVal.Num { v: 2.0 })
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "new:FormData" || name == "FormData" {
+        let fdo = vm_alloc_plain(mut vm)
+        let entries = vm_alloc_array(mut vm, [])
+        vm_obj_set(mut vm, fdo, "__entries", move JsVal.Obj { id: entries })
+        vm_obj_set(mut vm, fdo, "append", vm_alloc_native(mut vm, "formdata.append"))
+        vm_obj_set(mut vm, fdo, "set", vm_alloc_native(mut vm, "formdata.append"))
+        vm_obj_set(mut vm, fdo, "get", vm_alloc_native(mut vm, "formdata.get"))
+        vm_obj_set(mut vm, fdo, "has", vm_alloc_native(mut vm, "formdata.has"))
+        vm_obj_set(mut vm, fdo, "delete", vm_alloc_native(mut vm, "formdata.delete"))
+        return flow_ok(move JsVal.Obj { id: fdo })
+    }
+    if name == "formdata.append" {
+        if this_val is .Obj { id: fdid } {
+            if vm_obj_get_own(vm, fdid, "__entries") is .Some(.Obj { id: eid }) {
+                let pair = vm_alloc_array(mut vm, [move JsVal.Str { v: js_to_str(vm, arg0) }, arg1])
+                vm.objects[eid].arr.push(move JsVal.Obj { id: pair })
+            }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "formdata.get" {
+        let k = js_to_str(vm, arg0)
+        if this_val is .Obj { id: fdid } {
+            if vm_obj_get_own(vm, fdid, "__entries") is .Some(.Obj { id: eid }) {
+                loop (i: u64 = 0) {
+                    if i >= vm.objects[eid].arr.len() { break }
+                    if vm.objects[eid].arr[i] is .Obj { id: pid } {
+                        if vm.objects[pid].arr.len() >= 2 && js_to_str(vm, vm.objects[pid].arr[0]) == k {
+                            return flow_ok(vm.objects[pid].arr[1].clone())
+                        }
+                    }
+                    continue(i + 1)
+                }
+            }
+        }
+        return flow_ok(move JsVal.Null)
+    }
+    if name == "formdata.has" {
+        let k = js_to_str(vm, arg0)
+        if this_val is .Obj { id: fdid } {
+            if vm_obj_get_own(vm, fdid, "__entries") is .Some(.Obj { id: eid }) {
+                loop (i: u64 = 0) {
+                    if i >= vm.objects[eid].arr.len() { break }
+                    if vm.objects[eid].arr[i] is .Obj { id: pid } {
+                        if vm.objects[pid].arr.len() >= 2 && js_to_str(vm, vm.objects[pid].arr[0]) == k {
+                            return flow_ok(move JsVal.Bool { v: true })
+                        }
+                    }
+                    continue(i + 1)
+                }
+            }
+        }
+        return flow_ok(move JsVal.Bool { v: false })
+    }
+    if name == "formdata.delete" {
+        let k = js_to_str(vm, arg0)
+        if this_val is .Obj { id: fdid } {
+            if vm_obj_get_own(vm, fdid, "__entries") is .Some(.Obj { id: eid }) {
+                let kept: Vec<JsVal> = []
+                loop (i: u64 = 0) {
+                    if i >= vm.objects[eid].arr.len() { break }
+                    let keep = true
+                    if vm.objects[eid].arr[i] is .Obj { id: pid } {
+                        if vm.objects[pid].arr.len() >= 2 && js_to_str(vm, vm.objects[pid].arr[0]) == k { keep = false }
+                    }
+                    if keep { kept.push(vm.objects[eid].arr[i].clone()) }
+                    continue(i + 1)
+                }
+                vm.objects[eid].arr = kept
+            }
+        }
+        return flow_ok(move JsVal.Undefined)
     }
     if name == "URL.createObjectURL" {
         let content = match arg0 { .Obj { id } => if id < vm.objects.len() { vm.objects[id].str_val.clone() } else { "" }, _ => js_to_str(vm, arg0) }

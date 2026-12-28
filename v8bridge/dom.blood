@@ -6,6 +6,7 @@ pub struct V8HttpReq {
     pub method: str
     pub url: str
     pub body: str
+    pub content_type: str
 }
 
 /// Active v8-blood page execution session bound to one BloodX navigation.
@@ -103,6 +104,15 @@ fn host_sha256_hex(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8
     v8.new_string(iso, sha256_bytes_hex(bytes))
 }
 
+fn host_dynamic_import(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    let ctx = v8.native_context(iso)
+    let g = v8_context_global(ctx)
+    let st = v8.get_named(iso, g, v8.intern(iso, "__bx_internal_state"))?
+    let qfn = v8.get_named(iso, st, v8.intern(iso, "queueImport"))?
+    let spec = v8.Val { bits: v8.ld(a.at - 16) }
+    v8.call(iso, qfn, st, [spec])?
+}
+
 fn host_now_ms(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
     let t: [i64; 2] = [0; 2]
     let _ = v8.Sys.clock_gettime(1, mut t)
@@ -127,9 +137,17 @@ fn json_esc(s: str) -> str {
     try { out.to_str()? } catch { _ => "" }
 }
 
+fn utf8_prefix(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = max_bytes
+    while end > 0 && !s.is_char_boundary(end) { end -= 1 }
+    s[0..end].clone()
+}
+
 fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
     let elems: Vec<str> = []
-    let limit = if doc.nodes.len() > 400 { 400 } else { doc.nodes.len() }
+    let limit = if doc.nodes.len() > 600 { 600 } else { doc.nodes.len() }
+    let script_seq: i64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
         if nd.tag.is_empty() || nd.tag.starts_with("#") { continue }
@@ -139,11 +157,15 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             if a.name == "id" { id_val = a.value.clone() }
             else if a.name == "class" { cls_val = a.value.clone() }
         }
-        if !id_val.is_empty() || nd.tag == "main" || nd.tag == "div" || nd.tag == "span" || nd.tag == "p" || nd.tag == "form" {
-            if !id_val.is_empty() || elems.len() < 40 {
-                let txt = if nd.text.len() > 120 { nd.text[0..120].clone() } else { nd.text.clone() }
-                elems.push("{\"domId\":${std.text.show(nd.id)},\"tag\":\"${json_esc(nd.tag)}\",\"id\":\"${json_esc(id_val)}\",\"cls\":\"${json_esc(cls_val)}\",\"text\":\"${json_esc(txt)}\"}")
-            }
+        let s_idx: i64 = -1
+        if nd.tag == "script" {
+            s_idx = script_seq
+            script_seq += 1
+        }
+        let keep = nd.tag != "style" && nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
+        if keep && (nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || !id_val.is_empty() || elems.len() < 160) {
+            let txt = utf8_prefix(nd.text, 120)
+            elems.push("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\",\"id\":\"${json_esc(id_val)}\",\"cls\":\"${json_esc(cls_val)}\",\"text\":\"${json_esc(txt)}\",\"scriptIdx\":${std.text.show(s_idx)}}")
         }
     }
     let el_arr = "[${std.text.join(elems, ",")}]"
@@ -161,6 +183,7 @@ pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, 
     let e = v8.entry_id()
     v8_install_host_fn(iso, ctx, g, "__bx_sha256_hex", v8.Sys.entry(e, |i, a| v8.js(i, try host_sha256_hex(i, a))))
     v8_install_host_fn(iso, ctx, g, "__bx_now_ms", v8.Sys.entry(e, |i, a| v8.js(i, try host_now_ms(i, a))))
+    v8.set_import_hook(iso, v8.Sys.entry(e, |i, a| v8.js(i, try host_dynamic_import(i, a))))
 
     let cfg = build_cfg_json(doc, profile, cookie_str)
     let boot_js = build_web_bootstrap_js(cfg)
@@ -181,6 +204,15 @@ pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, 
 }
 
 /// Evaluate a page script in the v8-blood session under the configured wall-clock budget.
+pub fn v8_session_set_current_script(sess: V8PageSession, script_idx: i64) needs { v8.Rt } {
+    let js = if script_idx >= 0 {
+        "(() => { const st = globalThis.__bx_internal_state; document.currentScript = (st && st.scriptsByIdx && st.scriptsByIdx[${std.text.show(script_idx)}]) || document.createElement('script'); if (!document.currentScript.parentNode) document.body.appendChild(document.currentScript); })()"
+    } else {
+        "document.currentScript = null;"
+    }
+    let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:cur_script.js")
+}
+
 pub fn v8_session_run_script(mut sess: V8PageSession, code: str, filename: str, is_module: bool) -> V8EvalResult needs { v8.Rt } {
     sess.scripts_run += 1
     let r = if is_module {
@@ -201,11 +233,16 @@ pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max
     }
     let drain_code = "(() => { const st = globalThis.__bx_internal_state; let ran = 0; const q = st.timers.splice(0, 64); for (const t of q) { if (!t.cleared) { ran++; try { t.fn(); } catch(_) {} } } return String(ran); })()"
     let r: u64 = 0
+    let pending_code = "(() => String(globalThis.__bx_internal_state.timers.length))()"
     while r < max_rounds {
         let _ = v8_run_microtasks(sess.iso)
         let res = v8_eval_script_budgeted(sess.iso, sess.ctx, drain_code, "bloodx:drain.js", sess.budget_ms)
         let _ = v8_run_microtasks(sess.iso)
-        if !res.ok || res.value == "0" { break }
+        if !res.ok { break }
+        if res.value == "0" {
+            let pend = v8_eval_script(sess.iso, sess.ctx, pending_code, "bloodx:pend.js")
+            if !pend.ok || pend.value == "0" { break }
+        }
         r += 1
     }
 }
@@ -214,7 +251,7 @@ pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max
 pub fn v8_session_take_http_reqs(sess: V8PageSession) -> Vec<V8HttpReq> needs { v8.Rt } {
     let out: Vec<V8HttpReq> = []
     let r = v8_eval_script(sess.iso, sess.ctx,
-        "(() => { const a = globalThis.__bx_internal_state.httpReqs.splice(0); return a.map(x => x.id + '\\t' + x.method + '\\t' + x.url + '\\t' + (x.body || '').replace(/[\\r\\n\\t]/g, ' ')).join('\\n'); })()",
+        "(() => { const a = globalThis.__bx_internal_state.httpReqs.splice(0); return a.map(x => x.id + '\\t' + x.method + '\\t' + x.url + '\\t' + (x.contentType || '') + '\\t' + encodeURIComponent(x.body || '')).join('\\n'); })()",
         "bloodx:take_http.js")
     if !r.ok || r.value.is_empty() { return out }
     let lines = r.value.split("\n")
@@ -223,8 +260,9 @@ pub fn v8_session_take_http_reqs(sess: V8PageSession) -> Vec<V8HttpReq> needs { 
         let parts = line.split("\t")
         if parts.len() >= 3 {
             let id = try { std.num.parse_u64(parts[0])? } catch { _ => 0 }
-            let body = if parts.len() >= 4 { parts[3].clone() } else { "" }
-            out.push(V8HttpReq { id: id, method: parts[1].clone(), url: parts[2].clone(), body: body })
+            let ct = if parts.len() >= 4 { parts[3].clone() } else { "" }
+            let body = if parts.len() >= 5 { engine.percent_decode(parts[4].clone()) } else { "" }
+            out.push(V8HttpReq { id: id, method: parts[1].clone(), url: parts[2].clone(), body: body, content_type: ct })
         }
     }
     out
@@ -239,6 +277,22 @@ pub fn v8_session_resolve_http(sess: V8PageSession, req_id: u64, ok: bool, statu
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_http_body"), v, v8.NONE)
     let js = "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
     let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:resolve_http.js")
+    let _ = v8_run_microtasks(sess.iso)
+}
+
+/// Resolve a pending dynamic import() request back into the live v8-blood Promise.
+pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url: str, code: str) needs { v8.Rt } {
+    if !ok || code.is_empty() {
+        let js = "(() => { const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.reject(new TypeError('Failed to fetch dynamically imported module: ${json_esc(url)}')); })()"
+        let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:reject_mod.js")
+        let _ = v8_run_microtasks(sess.iso)
+        return
+    }
+    let g = v8_context_global(sess.ctx)
+    let v = v8_str_from_utf8(sess.iso, code)
+    v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_mod_src"), v, v8.NONE)
+    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const fn = new Function('exports', src); fn(ns); } catch(_) {} r.resolve(ns); })()"
+    let _ = v8_eval_script_budgeted(sess.iso, sess.ctx, js, url, sess.budget_ms)
     let _ = v8_run_microtasks(sess.iso)
 }
 
@@ -268,8 +322,8 @@ pub fn v8_session_sync_to_doc(sess: V8PageSession, mut doc: engine.DomDocument) 
     let r = v8_eval_script(sess.iso, sess.ctx,
         "(() => { const p = globalThis.__bx_internal_state.patches.splice(0); return p.map(x => x.id + '\\t' + x.tag + '\\t' + x.kind + '\\t' + x.value.replace(/[\\r\\n\\t]/g, ' ')).join('\\n'); })()",
         "bloodx:take_patches.js")
-    if !r.ok || r.value.is_empty() { return 0 }
     let applied: u64 = 0
+    if r.ok && !r.value.is_empty() {
     for line in r.value.split("\n") {
         if line.is_empty() { continue }
         let parts = line.split("\t")
@@ -300,6 +354,7 @@ pub fn v8_session_sync_to_doc(sess: V8PageSession, mut doc: engine.DomDocument) 
             applied += 1
         }
     }
+    }
     let live_body = v8_eval_script(sess.iso, sess.ctx,
         "(() => globalThis.__bx_internal_state.serializeDom ? globalThis.__bx_internal_state.serializeDom() : '')()",
         "bloodx:serialize_dom.js")
@@ -324,7 +379,7 @@ pub fn v8_session_sync_to_doc(sess: V8PageSession, mut doc: engine.DomDocument) 
 
 pub fn v8_session_take_logs(sess: V8PageSession) -> str needs { v8.Rt } {
     let r = v8_eval_script(sess.iso, sess.ctx,
-        "(() => { const l = globalThis.__bx_internal_state.logs.splice(0); const fp = globalThis.Fingerprint ? ('FP_KEYS=' + Object.keys(globalThis.Fingerprint).length + ' FP_ID=' + (globalThis.Fingerprint.fingerprint || '')) : ''; const el = document.getElementById('fingerprint-data') || document.getElementById('fp-app'); const txt = el ? (el._text || el._innerHTML || '').slice(0, 160) : 'NO_EL'; return l.slice(-6).join(' | ') + (fp ? (' || ' + fp) : '') + (txt ? (' || APP=' + txt) : ''); })()",
+        "(() => { const l = globalThis.__bx_internal_state.logs.splice(0); const fp = globalThis.Fingerprint ? ('FP_KEYS=' + Object.keys(globalThis.Fingerprint).length + ' FP_ID=' + (globalThis.Fingerprint.fingerprint || '')) : ''; const el = document.getElementById('fingerprint-data') || document.getElementById('fp-app'); const txt = el ? (el._text || el._innerHTML || '').slice(0, 120) : 'NO_EL'; return l.slice(-6).join(' | ') + (fp ? (' || ' + fp) : '') + (txt ? (' || APP=' + txt) : ''); })()",
         "bloodx:take_logs.js")
     if r.ok { r.value } else { "" }
 }
