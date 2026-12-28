@@ -91,7 +91,7 @@ for pkg in ["engine/package.blood", "cdp/package.blood", "controller/package.blo
 
 # Docs/scripts/harness rename
 readme = read("README.md")
-check("readme BloodX native primary", readme.startswith("# BloodX Browser") and "optional" in readme.lower())
+check("readme BloodX native primary", "# BloodX Browser" in readme[:200] and "optional" in readme.lower())
 check("readme env table", "BLOODX_CDP_FALLBACK" in readme and "BLOODX_MODE" in readme)
 check("readme clean", "experimental" not in readme.lower() and "provenance" not in readme.lower())
 check("readme 64 tools", "64 tools" in readme)
