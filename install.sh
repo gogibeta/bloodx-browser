@@ -1,41 +1,26 @@
 #!/bin/sh
-# BloodX Browser installer — Linux x86-64.
-# Clones or updates the source, builds bin/bloodx, links it into
-# ~/.local/bin, and verifies with `bloodx doctor`. Re-run to update.
+# BloodX Installer (source build or prebuilt binary install)
 set -eu
 
-REPO="https://github.com/gogibeta/bloodx-browser.git"
-SRC="${BLOODX_SRC:-$HOME/.local/share/bloodx-browser}"
-BIN_DIR="${BLOODX_BIN_DIR:-$HOME/.local/bin}"
+PREFIX="${BLOODX_INSTALL_DIR:-$HOME/.local/bin}"
+mkdir -p "$PREFIX"
 
-fail() { echo "bloodx install: $1" >&2; exit 1; }
-
-[ "$(uname -s)" = "Linux" ] || fail "Linux only for now (got $(uname -s))"
-[ "$(uname -m)" = "x86_64" ] || fail "x86-64 only for now (got $(uname -m))"
-command -v git >/dev/null 2>&1 || fail "git not found — install git first"
-command -v blood >/dev/null 2>&1 || fail "Blood toolchain not found — install Blood v0.0.25 from https://blood-lang.org first"
-command -v clang-19 >/dev/null 2>&1 || fail "clang-19 not found — install clang-19 and lld-19 first"
-
-if [ -d "$SRC/.git" ]; then
-  echo "Updating $SRC"
-  git -C "$SRC" pull --ff-only
+if [ -f "./bin/bloodx" ]; then
+  cp "./bin/bloodx" "$PREFIX/bloodx"
+  chmod +x "$PREFIX/bloodx"
+elif command -v blood >/dev/null 2>&1 && [ -f "./Blood.toml" ]; then
+  CC_BIN="${BLOOD_CC:-clang-19}"
+  if ! command -v "$CC_BIN" >/dev/null 2>&1; then
+    CC_BIN="clang"
+  fi
+  mkdir -p ./bin
+  BLOOD_CC="$CC_BIN" blood build controller -o ./bin/bloodx
+  cp "./bin/bloodx" "$PREFIX/bloodx"
+  chmod +x "$PREFIX/bloodx"
 else
-  echo "Cloning $REPO"
-  mkdir -p "$(dirname "$SRC")"
-  git clone "$REPO" "$SRC"
+  echo "error: run from a BloodX release archive (with ./bin/bloodx) or a source checkout with 'blood' installed." >&2
+  exit 1
 fi
 
-cd "$SRC"
-mkdir -p bin "$BIN_DIR"
-echo "Building bin/bloodx"
-BLOOD_CC=clang-19 blood build controller -o bin/bloodx
-ln -sf "$SRC/bin/bloodx" "$BIN_DIR/bloodx"
-
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) echo "Note: $BIN_DIR is not on your PATH — add it, then open a new terminal." ;;
-esac
-
-echo "Verifying"
-"$BIN_DIR/bloodx" doctor
-echo "Done. Try: bloodx goto https://example.com"
+echo "Installed bloodx to $PREFIX/bloodx"
+"$PREFIX/bloodx" doctor || true

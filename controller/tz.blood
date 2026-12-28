@@ -161,3 +161,37 @@ test "parse_smaps_kb extracts exact pss and rss" {
     assert parse_smaps_kb(sample, "Pss:") == 2844
     assert parse_smaps_kb(sample, "Rss:") == 4120
 }
+
+pub fn env_bloodx_profile_dir() -> str needs { std.sys.Env } {
+    env_bloodx("BLOODX_PROFILE_DIR", "MOLIPANDA_PROFILE_DIR")
+}
+
+pub fn env_bloodx_proxy() -> str needs { std.sys.Env } {
+    let p = env_bloodx("BLOODX_PROXY", "MOLIPANDA_PROXY")
+    if !p.is_empty() { return p }
+    env_bloodx("HTTPS_PROXY", "HTTP_PROXY")
+}
+
+pub fn env_bloodx_headed_port() -> u16 needs { std.sys.Env } {
+    let raw = env_bloodx("BLOODX_HEADED_PORT", "MOLIPANDA_HEADED_PORT")
+    if raw.is_empty() { return 0 }
+    let v = try { std.num.parse_u64(raw.trim())? } catch { _ => 0 }
+    if v > 0 && v <= 65535 { v.to_u16() } else { 0 }
+}
+
+pub fn env_bloodx_llm_url() -> str needs { std.sys.Env } {
+    let u = env_bloodx("BLOODX_LLM_URL", "OPENAI_BASE_URL")
+    if !u.is_empty() { return u }
+    env_bloodx("DEEPSEEK_BASE_URL", "MOLIPANDA_LLM_URL")
+}
+
+pub fn env_bloodx_llm_key() -> str needs { std.sys.Env } {
+    let k = env_bloodx("BLOODX_LLM_KEY", "OPENAI_API_KEY")
+    if !k.is_empty() { return k }
+    env_bloodx("DEEPSEEK_API_KEY", "MOLIPANDA_LLM_KEY")
+}
+
+pub fn env_bloodx_llm_model() -> str needs { std.sys.Env } {
+    let m = env_bloodx("BLOODX_LLM_MODEL", "MOLIPANDA_LLM_MODEL")
+    if !m.is_empty() { m } else { "deepseek-chat" }
+}

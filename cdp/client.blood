@@ -139,6 +139,16 @@ pub fn cdp_call_raw(
                 }
                 client.events = move kept
             }
+            if ev_method == "Page.javascriptDialogOpening" {
+                let d_id = client.next_id
+                client.next_id += 1
+                let d_req = if !client.session_id.is_empty() {
+                    "{\"id\":${std.text.show(d_id)},\"method\":\"Page.handleJavaScriptDialog\",\"params\":{\"accept\":false},\"sessionId\":${json_quote(client.session_id)}}"
+                } else {
+                    "{\"id\":${std.text.show(d_id)},\"method\":\"Page.handleJavaScriptDialog\",\"params\":{\"accept\":false}}"
+                }
+                let _ = try { ws_send_text(mut client.ws, d_req)? } catch { _ => () }
+            }
             client.events.push(CdpEvent { method: ev_method, raw_json: msg })
         }
         continue(reads + 1)
@@ -247,6 +257,17 @@ pub fn cdp_set_timezone(mut client: CdpClient, tz: str) -> str needs { std.sys.N
 // Some fallback engines may ignore Emulation.setUserAgentOverride for
 // navigator.userAgent / wire headers (UA leak). Network domain override +
 // extra headers seal both. userAgentMetadata keeps Client Hints coherent.
+fn parse_chrome_versions_from_ua(ua: str) -> (str, str) {
+    let pos = try { ua.find("Chrome/")? } catch { _ => ua.len() }
+    if pos >= ua.len() { return ("145", "145.0.7632.117") }
+    let start = pos + 7
+    let end_sp = try { ua.find_from(" ", start)? } catch { _ => ua.len() }
+    let full = ua[start..end_sp].trim()
+    let dot = try { full.find(".")? } catch { _ => full.len() }
+    let major = if dot < full.len() { full[0..dot].clone() } else { full.clone() }
+    if major.is_empty() { ("145", "145.0.7632.117") } else { (major, full.clone()) }
+}
+
 pub fn cdp_set_network_identity(
     mut client: CdpClient,
     ua: str,
@@ -255,7 +276,8 @@ pub fn cdp_set_network_identity(
     sec_ch_ua: str,
     sec_ch_platform: str,
 ) -> str needs { std.sys.Net } fails { CdpError } {
-    let meta = "{\"brands\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99\"},{\"brand\":\"Google Chrome\",\"version\":\"145\"},{\"brand\":\"Chromium\",\"version\":\"145\"}],\"fullVersionList\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99.0.0.0\"},{\"brand\":\"Google Chrome\",\"version\":\"145.0.7632.117\"},{\"brand\":\"Chromium\",\"version\":\"145.0.7632.117\"}],\"platform\":${json_quote(sec_ch_platform)},\"platformVersion\":\"6.12.0\",\"architecture\":\"x86\",\"model\":\"\",\"mobile\":false,\"bitness\":\"64\",\"wow64\":false}"
+    let (major, full) = parse_chrome_versions_from_ua(ua)
+    let meta = "{\"brands\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99\"},{\"brand\":\"Google Chrome\",\"version\":${json_quote(major)}},{\"brand\":\"Chromium\",\"version\":${json_quote(major)}}],\"fullVersionList\":[{\"brand\":\"Not:A-Brand\",\"version\":\"99.0.0.0\"},{\"brand\":\"Google Chrome\",\"version\":${json_quote(full)}},{\"brand\":\"Chromium\",\"version\":${json_quote(full)}}],\"platform\":${json_quote(sec_ch_platform)},\"platformVersion\":\"6.12.0\",\"architecture\":\"x86\",\"model\":\"\",\"mobile\":false,\"bitness\":\"64\",\"wow64\":false}"
     let params = "{\"userAgent\":${json_quote(ua)},\"acceptLanguage\":${json_quote(accept_lang)},\"platform\":${json_quote(platform)},\"userAgentMetadata\":$meta}"
     let _ = try { cdp_call_raw(mut client, "Network.setUserAgentOverride", params, true)? } catch { _ => "" }
     let headers = "{\"User-Agent\":${json_quote(ua)},\"Accept-Language\":${json_quote(accept_lang)},\"Sec-CH-UA\":${json_quote(sec_ch_ua)},\"Sec-CH-UA-Mobile\":\"?0\",\"Sec-CH-UA-Platform\":${json_quote(sec_ch_platform)}}"
@@ -298,3 +320,37 @@ pub fn cdp_add_init_script(mut client: CdpClient, source: str) -> str needs { st
     cdp_call_raw(mut client, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${json_quote(source)}}", true)?
 }
 
+
+pub fn cdp_clear_cookies(mut client: CdpClient) -> str needs { std.sys.Net } fails { CdpError } {
+    cdp_call_raw(mut client, "Network.clearBrowserCookies", "{}", true)?
+}
+
+pub fn cdp_get_metrics(mut client: CdpClient) -> str needs { std.sys.Net } fails { CdpError } {
+    let _ = try { cdp_call_raw(mut client, "Performance.enable", "{}", true)? } catch { _ => "" }
+    cdp_call_raw(mut client, "Performance.getMetrics", "{}", true)?
+}
+
+pub fn cdp_last_document_status(client: CdpClient) -> u64 {
+    let n = client.events.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let idx = n - 1 - i
+        let ev = client.events[idx]
+        if ev.method == "Network.responseReceived" {
+            let cur = std.json.Cursor.new(std.bytes.of_str(ev.raw_json))
+            let rtype = try { cur.field("params")?.field("type")?.as_str()? } catch { _ => "" }
+            if rtype == "Document" {
+                let st = try { cur.field("params")?.field("response")?.field("status")?.as_u64()? } catch { _ => 0 }
+                if st > 0 { return st }
+            }
+        }
+        continue(i + 1)
+    }
+    0
+}
+
+test "parse_chrome_versions_from_ua extracts dynamic major and full version" {
+    let (maj, full) = parse_chrome_versions_from_ua("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.114 Safari/537.36")
+    assert maj == "156"
+    assert full == "156.0.8078.114"
+}

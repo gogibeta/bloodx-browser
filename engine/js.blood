@@ -24,8 +24,12 @@ pub struct JsRealm {
     pub globals: Vec<JsBinding>,
     pub local_storage: Vec<JsBinding>,
     pub console_logs: Vec<str>,
+    pub dialogs: Vec<str>,
+    pub scroll_y: i64,
+    pub cookie_str: str,
     pub scripts_executed: u64,
     pub eval_count: u64,
+    pub webgl: WebGlContext,
 }
 
 pub fn js_realm_new() -> JsRealm {
@@ -33,9 +37,34 @@ pub fn js_realm_new() -> JsRealm {
         globals: [],
         local_storage: [],
         console_logs: [],
+        dialogs: [],
+        scroll_y: 0,
+        cookie_str: "",
         scripts_executed: 0,
         eval_count: 0,
+        webgl: webgl_new(160, 120, "webgl2"),
     }
+}
+
+pub fn js_set_global(mut realm: JsRealm, k: str, v: str) {
+    loop (i: u64 = 0) {
+        if i >= realm.globals.len() { break }
+        if realm.globals[i].name == k {
+            realm.globals[i].value = v.clone()
+            return
+        }
+        continue(i + 1)
+    }
+    realm.globals.push(JsBinding { name: k.clone(), value: v.clone() })
+}
+
+pub fn js_get_global(realm: JsRealm, k: str) -> Option<str> {
+    loop (i: u64 = 0) {
+        if i >= realm.globals.len() { break }
+        if realm.globals[i].name == k { return .Some(realm.globals[i].value.clone()) }
+        continue(i + 1)
+    }
+    .None
 }
 
 pub fn js_set_storage(mut realm: JsRealm, k: str, v: str) {
@@ -97,6 +126,29 @@ fn eval_simple_arith(expr: str) -> Option<i64> {
 }
 
 // Evaluates a single JS expression or statement against BloodX's live DOM + Sealed IdentityProfile.
+fn parse_f64_simple(s: str) -> f64 {
+    let t = s.trim()
+    if t.is_empty() { return 0.0 }
+    try { std.num.parse_f64(t)? } catch {
+        _ => try { std.num.parse_i64(t)?.to_f64() } catch { _ => 0.0 }
+    }
+}
+
+fn parse_f64_list(s: str) -> Vec<f64> {
+    let clean = s.replace("[", "").replace("]", "").replace("new Float32Array(", "").replace(")", "")
+    let parts = clean.split(",")
+    let out: Vec<f64> = []
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let p = parts[i].trim()
+        if !p.is_empty() {
+            out.push(parse_f64_simple(p))
+        }
+        continue(i + 1)
+    }
+    out
+}
+
 pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, expr: str) -> str {
     realm.eval_count += 1
     let e = expr.trim()
@@ -152,13 +204,41 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
         }
     }
 
-    // 4. DOM SPA hydration: document.getElementById('id').innerHTML = '...'
-    if e.contains("getElementById(") && e.contains(".innerHTML") && e.contains("=") {
-        let lp = try { e.find("getElementById(")? } catch { _ => e.len() }
-        let rp = try { e.find_from(")", lp + 15)? } catch { _ => e.len() }
+    // 4a. DOM textContent hydration: document.getElementById('id').textContent = '...'
+    if (e.contains("getElementById(") || e.contains("querySelector(")) && e.contains(".textContent") && e.contains("=") {
+        let is_qs = !e.contains("getElementById(")
+        let fn_tok = if is_qs { "querySelector(" } else { "getElementById(" }
+        let lp = try { e.find(fn_tok)? } catch { _ => e.len() }
+        let rp = try { e.find_from(")", lp + fn_tok.len())? } catch { _ => e.len() }
         let eq = try { e.find_from("=", rp)? } catch { _ => e.len() }
         if lp < rp && rp < eq && eq + 1 < e.len() {
-            let target_id = strip_quotes(e[lp + 15..rp])
+            let raw_tid = strip_quotes(e[lp + fn_tok.len()..rp])
+            let target_id = if raw_tid.starts_with("#") { raw_tid[1..raw_tid.len()].clone() } else { raw_tid }
+            let rhs = e[eq + 1..e.len()].trim()
+            let clean_rhs = if rhs.ends_with(";") { rhs[0..rhs.len() - 1].trim() } else { rhs }
+            let val = strip_quotes(clean_rhs)
+            if query_selector_id(doc, "#$target_id") is .Some(nid) {
+                let tid = doc.nodes.len()
+                doc.nodes.push(DomNode {
+                    id: tid, parent: nid.to_i64(), tag: "#text", text: val.clone(),
+                    attrs: [], children: [], ref_num: 0, checked: false, value: "",
+                })
+                doc.nodes[nid].children = [tid]
+                return val
+            }
+        }
+    }
+
+    // 4b. DOM SPA hydration: document.getElementById('id').innerHTML = '...'
+    if (e.contains("getElementById(") || e.contains("querySelector(")) && e.contains(".innerHTML") && e.contains("=") {
+        let is_qs = !e.contains("getElementById(")
+        let fn_tok = if is_qs { "querySelector(" } else { "getElementById(" }
+        let lp = try { e.find(fn_tok)? } catch { _ => e.len() }
+        let rp = try { e.find_from(")", lp + fn_tok.len())? } catch { _ => e.len() }
+        let eq = try { e.find_from("=", rp)? } catch { _ => e.len() }
+        if lp < rp && rp < eq && eq + 1 < e.len() {
+            let raw_tid = strip_quotes(e[lp + fn_tok.len()..rp])
+            let target_id = if raw_tid.starts_with("#") { raw_tid[1..raw_tid.len()].clone() } else { raw_tid }
             let rhs = e[eq + 1..e.len()].trim()
             let clean_rhs = if rhs.ends_with(";") { rhs[0..rhs.len() - 1].trim() } else { rhs }
             // Support `'chunk'.repeat(N)` hydration pattern!
@@ -229,6 +309,126 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
         }
     }
 
+    // 4b. Multi-statement script execution (split on ';' when not inside quotes/braces)
+    if e.contains(";") && !e.starts_with("for(") && !e.starts_with("for (") {
+        let stmts = e.split(";")
+        if stmts.len() > 1 {
+            let last_res = "undefined"
+            loop (si: u64 = 0) {
+                if si >= stmts.len() { break }
+                let st = stmts[si].trim()
+                if !st.is_empty() {
+                    last_res = js_eval(mut realm, mut doc, profile, st)
+                }
+                continue(si + 1)
+            }
+            return last_res
+        }
+    }
+
+    // 4c. Native WebGL 1/2 & Canvas 2D bindings (pure Blood software rasterizer)
+    if e.contains(".getContext(") {
+        if e.contains("webgl2") {
+            realm.webgl.context_type = "webgl2"
+            return "[object WebGL2RenderingContext]"
+        }
+        if e.contains("webgl") {
+            realm.webgl.context_type = "webgl"
+            return "[object WebGLRenderingContext]"
+        }
+        if e.contains("2d") {
+            realm.webgl.context_type = "2d"
+            return "[object CanvasRenderingContext2D]"
+        }
+    }
+    if e.starts_with("gl.clearColor(") {
+        let args = parse_f64_list(e[14..e.len()].clone().replace(");", "").replace(")", ""))
+        if args.len() >= 4 {
+            webgl_clear_color(mut realm.webgl, args[0], args[1], args[2], args[3])
+            return "ok"
+        }
+    }
+    if e.starts_with("gl.clear(") {
+        webgl_clear(mut realm.webgl)
+        return "ok"
+    }
+    if e.starts_with("gl.viewport(") {
+        let args = parse_f64_list(e[12..e.len()].clone().replace(");", "").replace(")", ""))
+        if args.len() >= 4 {
+            webgl_viewport(mut realm.webgl, args[0].to_i64(), args[1].to_i64(), args[2].to_i64().to_u64(), args[3].to_i64().to_u64())
+            return "ok"
+        }
+    }
+    if e.starts_with("gl.createShader(") {
+        realm.webgl.shader_count = realm.webgl.shader_count + 1
+        return "shader_${std.text.show(realm.webgl.shader_count)}"
+    }
+    if e.starts_with("gl.createProgram(") {
+        realm.webgl.program_count = realm.webgl.program_count + 1
+        return "program_${std.text.show(realm.webgl.program_count)}"
+    }
+    if e.starts_with("gl.useProgram(") {
+        realm.webgl.active_program = realm.webgl.program_count
+        return "ok"
+    }
+    if e.starts_with("gl.bufferData(") {
+        let inner = e[14..e.len()].clone().replace(");", "").replace(")", "")
+        let verts = parse_f64_list(inner)
+        let stride: u64 = if verts.len() % 6 == 0 && verts.len() >= 18 { 6 } else { 2 }
+        webgl_buffer_data(mut realm.webgl, verts, stride)
+        return std.text.show(realm.webgl.vertex_data.len())
+    }
+    if e.starts_with("gl.drawArrays(") {
+        let inner = e[14..e.len()].clone().replace(");", "").replace(")", "")
+        let parts = inner.split(",")
+        if parts.len() >= 3 {
+            let mode = strip_quotes(parts[0]).replace("gl.", "")
+            let first = try { std.num.parse_u64(parts[1].trim())? } catch { _ => 0 }
+            let cnt = try { std.num.parse_u64(parts[2].trim())? } catch { _ => 3 }
+            webgl_draw_arrays(mut realm.webgl, mode, first, cnt)
+            return std.text.show(realm.webgl.draw_calls)
+        }
+    }
+    if e.starts_with("gl.getParameter(") {
+        let inner = strip_quotes(e[16..e.len()].clone().replace(");", "").replace(")", "")).replace("gl.", "")
+        return webgl_get_parameter(realm.webgl, inner)
+    }
+    if e.starts_with("gl.getSupportedExtensions(") {
+        return webgl_get_supported_extensions()
+    }
+    if e.starts_with("gl.readPixels(") {
+        let args = parse_f64_list(e[14..e.len()].clone().replace(");", "").replace(")", ""))
+        if args.len() >= 2 {
+            return webgl_read_pixel_json(realm.webgl, args[0].to_i64().to_u64(), args[1].to_i64().to_u64())
+        }
+    }
+    if e.starts_with("ctx.fillRect(") {
+        let args = parse_f64_list(e[13..e.len()].clone().replace(");", "").replace(")", ""))
+        if args.len() >= 4 {
+            webgl_fill_rect(mut realm.webgl, args[0].to_i64(), args[1].to_i64(), args[2].to_i64(), args[3].to_i64(), 56, 189, 248)
+            return "ok"
+        }
+    }
+    if e == "canvas.toDataURL()" || e.starts_with("canvas.toDataURL(") {
+        return "data:image/png;base64,${render_webgl_png_base64(realm.webgl)}"
+    }
+
+    // 4d. Math.* built-ins
+    if e == "Math.PI" { return "3.141592653589793" }
+    if e.starts_with("Math.abs(") {
+        let v = parse_f64_simple(e[9..e.len()].clone().replace(")", ""))
+        return std.text.show(if v < 0.0 { 0.0 - v } else { v })
+    }
+    if e.starts_with("Math.floor(") {
+        let v = parse_f64_simple(e[11..e.len()].clone().replace(")", ""))
+        return std.text.show(v.to_i64())
+    }
+    if e.starts_with("Math.round(") {
+        let v = parse_f64_simple(e[11..e.len()].clone().replace(")", ""))
+        let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+        return std.text.show(r)
+    }
+
     // 5. Shadow DOM attachShadow({mode:'open'})
     if e.contains("attachShadow(") {
         let nid = doc.nodes.len()
@@ -262,13 +462,69 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
         return std.json.encode(realm.local_storage)
     }
 
-    // 7. console.log(...)
-    if e.starts_with("console.log(") {
-        let iseg = e[12..e.len()].clone()
-        let inner = iseg.replace(");", "").replace(")", "")
-        let msg = strip_quotes(inner)
-        realm.console_logs.push(msg)
+    // 7. console.log / warn / error + alert / confirm / prompt + window.scroll + document.cookie + let/const/var
+    if e.starts_with("console.log(") || e.starts_with("console.warn(") || e.starts_with("console.error(") {
+        let lp = try { e.find("(")? } catch { _ => e.len() }
+        if lp + 1 < e.len() {
+            let iseg = e[lp + 1..e.len()].clone()
+            let inner = iseg.replace(");", "").replace(")", "")
+            let msg = strip_quotes(inner)
+            realm.console_logs.push(msg)
+        }
         return "undefined"
+    }
+    if e.starts_with("alert(") || e.starts_with("confirm(") || e.starts_with("prompt(") {
+        let lp = try { e.find("(")? } catch { _ => e.len() }
+        let kind = e[0..lp].clone()
+        let iseg = if lp + 1 < e.len() { e[lp + 1..e.len()].clone() } else { "" }
+        let msg = strip_quotes(iseg.replace(");", "").replace(")", ""))
+        realm.dialogs.push("$kind: $msg")
+        realm.console_logs.push("[dialog:$kind] $msg")
+        if kind == "confirm" { return "false" }
+        if kind == "prompt" { return "" }
+        return "undefined"
+    }
+    if e == "window.scrollY" || e == "scrollY" {
+        return std.text.show(realm.scroll_y)
+    }
+    if e.starts_with("window.scrollBy(") || e.starts_with("window.scrollTo(") {
+        let is_by = e.starts_with("window.scrollBy(")
+        let iseg = e[16..e.len()].clone().replace(");", "").replace(")", "")
+        let parts = iseg.split(",")
+        if parts.len() >= 2 {
+            let dy = try { std.num.parse_i64(parts[1].trim())? } catch { _ => 0 }
+            if is_by { realm.scroll_y += dy } else { realm.scroll_y = dy }
+            if realm.scroll_y < 0 { realm.scroll_y = 0 }
+        }
+        return std.text.show(realm.scroll_y)
+    }
+    if e == "document.cookie" {
+        return realm.cookie_str.clone()
+    }
+    if e.starts_with("document.cookie") && e.contains("=") {
+        let eq = try { e.find("=")? } catch { _ => e.len() }
+        if eq + 1 < e.len() {
+            let rpart = e[eq + 1..e.len()].clone()
+            let rhs = strip_quotes(rpart.replace(";", ""))
+            if realm.cookie_str.is_empty() { realm.cookie_str = rhs.clone() }
+            else { realm.cookie_str = "${realm.cookie_str}; $rhs" }
+            return rhs
+        }
+    }
+    if (e.starts_with("let ") || e.starts_with("const ") || e.starts_with("var ")) && e.contains("=") {
+        let sp = try { e.find(" ")? } catch { _ => e.len() }
+        let eq = try { e.find("=")? } catch { _ => e.len() }
+        if sp < eq && eq + 1 < e.len() {
+            let vname = e[sp + 1..eq].trim()
+            let rhs = e[eq + 1..e.len()].trim()
+            let clean_rhs = if rhs.ends_with(";") { rhs[0..rhs.len() - 1].trim() } else { rhs }
+            let val = if eval_simple_arith(clean_rhs) is .Some(num) { std.text.show(num) } else { strip_quotes(clean_rhs) }
+            js_set_global(mut realm, vname, val.clone())
+            return val
+        }
+    }
+    if js_get_global(realm, e) is .Some(gv) {
+        return gv
     }
 
     // 8. Arithmetic evaluation (e.g., 1 + 41 -> 42)
@@ -324,4 +580,45 @@ test "bloodx js micro-vm hydrates spa and serves sealed zero-leak identity" {
     assert js_eval(mut realm, mut doc, p, "document.fonts.size") == "8"
     assert js_eval(mut realm, mut doc, p, "speechSynthesis.getVoices().length") == "4"
     assert !ua_contains_leak(js_eval(mut realm, mut doc, p, "navigator.userAgent"))
+}
+
+test "js micro-vm supports textContent and querySelector hydration" {
+    let p = seal_identity(linux_desktop_profile("America/New_York", 300))?
+    let doc = parse_html_dom("http://127.0.0.1/t", "<html><body><div id='a'></div><div id='b'></div></body></html>")
+    let realm = js_realm_new()
+    let _ = js_eval(mut realm, mut doc, p, "document.getElementById('a').textContent = 'Hello TextContent';")
+    let _ = js_eval(mut realm, mut doc, p, "document.querySelector('#b').innerHTML = '<p>QueryHydrated</p>';")
+    let txt = document_text(doc)
+    assert txt.contains("Hello TextContent")
+    assert txt.contains("QueryHydrated")
+}
+
+test "js micro-vm supports let/const vars, dialogs auto-dismiss, scroll, and document.cookie" {
+    let p = seal_identity(linux_desktop_profile("America/New_York", 300))?
+    let doc = parse_html_dom("https://demo.test", "<html><body><p>Demo</p></body></html>")
+    let realm = js_realm_new()
+    let _ = js_eval(mut realm, mut doc, p, "let answer = 20 + 22;")
+    assert js_eval(mut realm, mut doc, p, "answer") == "42"
+    let _ = js_eval(mut realm, mut doc, p, "alert('Hello Dialog')")
+    assert realm.dialogs.len() == 1
+    assert realm.dialogs[0].contains("Hello Dialog")
+    let _ = js_eval(mut realm, mut doc, p, "window.scrollBy(0, 450)")
+    assert js_eval(mut realm, mut doc, p, "window.scrollY") == "450"
+    let _ = js_eval(mut realm, mut doc, p, "document.cookie = 'theme=dark'")
+    assert js_eval(mut realm, mut doc, p, "document.cookie").contains("theme=dark")
+}
+
+test "js_eval executes native WebGL pipeline and exports valid PNG data URL" {
+    let r = js_realm_new()
+    let d = parse_html_dom("https://example.com", "<html><body><canvas id='c'></canvas></body></html>")
+    let p = seal_identity(linux_desktop_profile("America/New_York", 300))?
+    let ctx = js_eval(mut r, mut d, p, "canvas.getContext('webgl2')")
+    assert(ctx == "[object WebGL2RenderingContext]")
+    let _ = js_eval(mut r, mut d, p, "gl.clearColor(0.05, 0.08, 0.15, 1.0); gl.clear(16384); gl.bufferData([0,0.8,0,1,0,0, -0.8,-0.8,0,0,1,0, 0.8,-0.8,0,0,0,1]); gl.drawArrays('TRIANGLES', 0, 3)")
+    assert(r.webgl.draw_calls == 1)
+    let rend = js_eval(mut r, mut d, p, "gl.getParameter('RENDERER')")
+    assert(rend.contains("BloodX Software Rasterizer"))
+    let url = js_eval(mut r, mut d, p, "canvas.toDataURL()")
+    assert(url.starts_with("data:image/png;base64,iVBORw0KGgo"))
+    assert(js_eval(mut r, mut d, p, "Math.abs(-42)") == "42" || js_eval(mut r, mut d, p, "Math.abs(-42)") == "42.0")
 }

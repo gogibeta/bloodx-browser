@@ -40,7 +40,7 @@ fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOu
     }
 }
 
-fn native_http_once(s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) -> FetchOutcome needs { std.sys.Net } {
+fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) -> FetchOutcome needs { std.sys.Net } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
     let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
@@ -66,30 +66,132 @@ fn native_http_once(s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) -> F
         continue(iters + 1)
     }
     let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
-    let raw_str = try { raw.to_str()? } catch {
-        _ => return fetch_fail(parts.path, "NATIVE_BAD_UTF8", "native http response not utf-8", true)
+    // Split raw HTTP headers vs raw binary body so gzip bytes decode natively before UTF-8
+    let rv = raw.view_of()
+    let sep: u64 = rv.len()
+    loop (i: u64 = 0) {
+        if i + 3 >= rv.len() { break }
+        if rv[i] == 13 && rv[i + 1] == 10 && rv[i + 2] == 13 && rv[i + 3] == 10 {
+            sep = i
+            break
+        }
+        continue(i + 1)
     }
-    let resp = engine.parse_http_response(raw_str)
-    if resp.status == 0 {
+    let hdr_bytes = std.bytes.Bytes.with_capacity(sep)
+    loop (i: u64 = 0) {
+        if i >= sep { break }
+        hdr_bytes.push_byte(rv[i])
+        continue(i + 1)
+    }
+    let hdr_str = try { hdr_bytes.to_str()? } catch {
+        _ => return fetch_fail(parts.path, "NATIVE_BAD_HTTP", "native http headers not utf-8", true)
+    }
+    let resp_hdr = engine.parse_http_response("$hdr_str\r\n\r\n")
+    if resp_hdr.status == 0 {
         return fetch_fail(parts.path, "NATIVE_BAD_HTTP", "native http response missing status/headers", true)
     }
-    if resp.content_encoding.contains("gzip") || resp.content_encoding.contains("br") {
-        return fetch_fail(parts.path, "NATIVE_ENCODING_UNSUPPORTED", "server sent ${resp.content_encoding} despite identity accept-encoding; cdp fallback can decode", true)
+    // Extract Set-Cookie headers from raw header lines
+    let hlines = hdr_str.lines()
+    loop (hi: u64 = 0) {
+        if hi >= hlines.len() { break }
+        let hl = hlines[hi].trim()
+        let hlow = engine.ascii_lower(hl)
+        if hlow.starts_with("set-cookie:") && hl.len() > 11 {
+            engine.jar_ingest_set_cookie(mut s.cookie_jar, hl[11..hl.len()].trim(), parts.host)
+        }
+        continue(hi + 1)
+    }
+    let body_start = if sep + 4 <= rv.len() { sep + 4 } else { rv.len() }
+    let body_bytes = std.bytes.Bytes.with_capacity(rv.len() - body_start)
+    loop (i: u64 = body_start) {
+        if i >= rv.len() { break }
+        body_bytes.push_byte(rv[i])
+        continue(i + 1)
+    }
+    let final_body = if resp_hdr.content_encoding.contains("gzip") || engine.is_gzip_bytes(body_bytes.view_of()) {
+        match engine.gunzip_bytes(body_bytes.view_of()) {
+            .Some(dec) => try { dec.to_str()? } catch { _ => "" },
+            .None => return fetch_fail(parts.path, "NATIVE_GZIP_DECODE_FAILED", "native gzip decompression failed", true),
+        }
+    } else if resp_hdr.content_encoding.contains("br") {
+        return fetch_fail(parts.path, "NATIVE_ENCODING_UNSUPPORTED", "server sent brotli (br); cdp fallback can decode", true)
+    } else {
+        let raw_b = try { body_bytes.to_str()? } catch {
+            _ => return fetch_fail(parts.path, "NATIVE_BAD_UTF8", "native http response body not utf-8", true)
+        }
+        if engine.ascii_lower(hdr_str).contains("transfer-encoding: chunked") {
+            engine.decode_chunked(raw_b)
+        } else {
+            raw_b
+        }
     }
     FetchOutcome {
         ok: true,
-        status: resp.status,
+        status: resp_hdr.status,
         final_url: "",
-        html: resp.body,
+        html: final_body,
         error_code: "",
-        error_detail: resp.location,
+        error_detail: resp_hdr.location,
         needs_fallback: false,
     }
 }
 
 // Native fetch with redirect following (max 5). error_detail carries the
 // Location header on redirect responses from native_http_once.
-pub fn native_fetch(s: BrowserSession, url: str) -> FetchOutcome needs { std.sys.Net } {
+// Native pure-Blood HTTPS/TLS + DNS fetch using Blood's first-party http.Client
+// (pure-Blood TLS + DNS, zero Chromium, zero curl). Sends sealed identity headers
+// and Cookie jar header; ingests Set-Cookie responses into s.cookie_jar.
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts) -> FetchOutcome needs { http.Client } {
+    let req = http.ClientRequest.get(url)
+    let is_https = parts.scheme == "https"
+    let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
+    let r1 = try { req.with_header("User-Agent", s.profile.user_agent)? } catch { _ => http.ClientRequest.get(url) }
+    let r2 = try { r1.with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { _ => http.ClientRequest.get(url) }
+    let r3 = try { r2.with_header("Accept-Language", s.profile.accept_language)? } catch { _ => http.ClientRequest.get(url) }
+    let r4 = try { r3.with_header("Accept-Encoding", "gzip, identity")? } catch { _ => http.ClientRequest.get(url) }
+    let r5 = if !ck.is_empty() {
+        try { r4.with_header("Cookie", ck)? } catch { _ => http.ClientRequest.get(url) }
+    } else {
+        r4
+    }
+    let resp = try { http.Client.execute(r5)? } catch {
+        _ => return fetch_fail(url, "NATIVE_TLS_CERT_OR_HANDSHAKE_ERROR", "native blood tls/cert/http request failed for $url", true)
+    }
+    if resp.header("set-cookie") is .Some(sc) {
+        engine.jar_ingest_set_cookie(mut s.cookie_jar, sc, parts.host)
+    }
+    let loc = match resp.header("location") {
+        .Some(l) => l,
+        .None => "",
+    }
+    let ce = match resp.header("content-encoding") {
+        .Some(v) => engine.ascii_lower(v),
+        .None => "",
+    }
+    let body_str = if ce.contains("gzip") || engine.is_gzip_bytes(resp.body.view_of()) {
+        match engine.gunzip_bytes(resp.body.view_of()) {
+            .Some(dec) => try { dec.to_str()? } catch { _ => "" },
+            .None => try { resp.text()? } catch { _ => "" },
+        }
+    } else {
+        try { resp.text()? } catch { _ => "" }
+    }
+    FetchOutcome {
+        ok: true,
+        status: resp.status.to_u64(),
+        final_url: url.clone(),
+        html: body_str,
+        error_code: "",
+        error_detail: loc,
+        needs_fallback: false,
+    }
+}
+
+// Native fetch with redirect following (max 5). Supports:
+// - https:// and hostname http:// via pure-Blood http.Client (TLS + DNS)
+// - http:// IP-literal/localhost via fast direct socket native_http_once
+// - data: (percent-encoded and base64) and about: natively
+pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net } {
     let current = normalize_nav_url(url)
     loop (hop: u64 = 0) {
         if hop > 5 {
@@ -106,22 +208,22 @@ pub fn native_fetch(s: BrowserSession, url: str) -> FetchOutcome needs { std.sys
             }
             let meta = engine.ascii_lower(parts.path[0..comma].clone())
             if meta.contains("base64") {
-                return fetch_fail(current, "NATIVE_BASE64_UNSUPPORTED", "base64 data urls need cdp fallback", true)
+                let raw_b64 = parts.path[comma + 1..parts.path.len()].clone()
+                let html = engine.base64_decode(raw_b64)
+                return FetchOutcome { ok: true, status: 200, final_url: current, html: html, error_code: "", error_detail: "", needs_fallback: false }
             }
             let html = engine.percent_decode(parts.path[comma + 1..parts.path.len()].clone())
             return FetchOutcome { ok: true, status: 200, final_url: current, html: html, error_code: "", error_detail: "", needs_fallback: false }
         }
-        if parts.scheme == "https" {
-            return fetch_fail(current, "NATIVE_TLS_UNAVAILABLE", "native https transport pending verified blood tls client (pkg/http spike); optional cdp fallback covers https", true)
+        if parts.scheme != "http" && parts.scheme != "https" {
+            return fetch_fail(current, "NATIVE_SCHEME_UNSUPPORTED", "native fetch supports http/https/data/about, got ${parts.scheme}", true)
         }
-        if parts.scheme != "http" {
-            return fetch_fail(current, "NATIVE_SCHEME_UNSUPPORTED", "native fetch supports http/data/about, got ${parts.scheme}", true)
+        let ip = if parts.scheme == "http" { engine.ipv4_to_u32(parts.host) } else { 0 }
+        let out = if parts.scheme == "http" && ip != 0 {
+            native_http_once(mut s, parts, ip)
+        } else {
+            native_tls_http_once(mut s, current, parts)
         }
-        let ip = engine.ipv4_to_u32(parts.host)
-        if ip == 0 {
-            return fetch_fail(current, "NATIVE_DNS_UNAVAILABLE", "native dns pending verified blood resolver; hostname http needs cdp fallback", true)
-        }
-        let out = native_http_once(s, parts, ip)
         if !out.ok {
             out.final_url = current.clone()
             return out
@@ -161,7 +263,7 @@ fn history_push(mut s: BrowserSession, url: str) {
 
 // Native navigation: fetch -> BloodX engine extract -> session state.
 // smart=true allows pending-switch escalation to the CDP fallback.
-pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { std.sys.Net } {
+pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net } {
     let target = normalize_nav_url(url)
     if smart {
         let (tier, reason) = engine.desired_tier(s.router, target, false)
@@ -171,7 +273,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         }
     }
     let t0 = std.perf.now_ns()
-    let out = native_fetch(s, target)
+    let out = native_fetch(mut s, target)
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
     if !out.ok {
         let detail = "${out.error_code}: ${out.error_detail}"
@@ -188,10 +290,18 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     // Wire dom/js/context: parse into the isolated native context and run
     // bounded inline scripts (micro-VM) so SPA hydration can keep the
     // page native instead of escalating a thin shell.
+    engine.context_record_network(mut s.native_ctx, out.final_url, out.status, "text/html", out.html.len())
+    let nav_parts = engine.parse_url(out.final_url)
+    engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https"))
     let ctx_rep = engine.context_load_html(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
+    loop (si: u64 = 0) {
+        if si >= s.init_scripts.len() { break }
+        let _ = engine.context_evaluate(mut s.native_ctx, s.init_scripts[si])
+        continue(si + 1)
+    }
     let dom_text = engine.context_document_text(s.native_ctx)
     let dom_title = engine.context_document_title(s.native_ctx)
-    if needs_fb && ctx_rep.kind == engine.ChallengeKind.None && dom_text.len() >= 100 {
+    if needs_fb && ctx_rep.kind == engine.ChallengeKind.None && dom_text.len() >= 600 {
         needs_fb = false
         fb_reason = ""
     }
@@ -227,7 +337,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
-pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env } {
+pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
     let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
@@ -266,7 +376,9 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     }
     if name == "snapshot" {
         let max_c = cur_u64(args, "max_chars", 8000)
-        return engine.compact_snapshot(engine.native_snapshot(s.native_page), max_c)
+        let snap = engine.compact_snapshot(engine.native_snapshot(s.native_page), max_c)
+        s.last_snapshot = snap.clone()
+        return snap
     }
     if name == "links" {
         return std.json.encode(s.native_page.links)
@@ -298,7 +410,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     if name == "health" || name == "setup_verify" {
         return native_health_json(mut s)
     }
-    if name == "evaluate" {
+    if name == "evaluate" || name == "eval" {
         let expr = cur_str(args, "expression")
         if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
@@ -335,5 +447,388 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         }
         return switch_result_json(s)
     }
+    if name == "diff" {
+        let max_c = cur_u64(args, "max_chars", 8000)
+        let cur_snap = engine.compact_snapshot(engine.native_snapshot(s.native_page), max_c)
+        let prev = s.last_snapshot.clone()
+        let delta = engine.snapshot_diff(prev, cur_snap)
+        let changed = delta != "(no changes)"
+        s.last_snapshot = cur_snap.clone()
+        return "{\"ok\":true,\"changed\":${if changed { "true" } else { "false" }},\"prev_len\":${std.text.show(prev.len())},\"cur_len\":${std.text.show(cur_snap.len())},\"diff\":${cdp.json_quote(delta)},\"path\":\"native\"}"
+    }
+    if name == "screenshot" {
+        let b64 = engine.render_page_png_base64_gl(s.current_url, s.current_title, s.current_text, s.native_page, engine.context_webgl(s.native_ctx))
+        return "{\"ok\":true,\"format\":\"png\",\"width\":480,\"height\":300,\"data\":${cdp.json_quote(b64)},\"path\":\"native\",\"engine\":\"bloodx-native-png\"}"
+    }
+    if name == "click" {
+        let raw_sel = cur_str(args, "selector")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let path = engine.generate_mouse_path(s.seed, 100, 100, 320, 220, 120)
+        s.seed += 1
+        let (found, href) = engine.context_click_selector(mut s.native_ctx, raw_sel)
+        if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
+        let navigated = false
+        if !href.is_empty() && !href.starts_with("#") && !href.starts_with("javascript:") {
+            let next_u = engine.resolve_url(s.current_url, href)
+            if !next_u.is_empty() {
+                let _ = native_navigate(mut s, next_u, false, true, "{\"url\":${cdp.json_quote(next_u)}}")
+                navigated = true
+            }
+        }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"mouse_moves\":${std.text.show(path.len())},\"navigated\":${if navigated { "true" } else { "false" }},\"url\":${cdp.json_quote(s.current_url)},\"path\":\"native\"}"
+    }
+    if name == "type" {
+        let raw_sel = cur_str(args, "selector")
+        let txt = cur_str(args, "text")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let plan = engine.generate_typing_plan(s.seed, txt, 0)
+        s.seed += 1
+        let found = engine.context_fill_selector(mut s.native_ctx, raw_sel, txt)
+        if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"keystrokes\":${std.text.show(plan.len())},\"path\":\"native\"}"
+    }
+    if name == "fill" || name == "select" {
+        let raw_sel = cur_str(args, "selector")
+        let val = cur_str(args, "value")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let found = engine.context_fill_selector(mut s.native_ctx, raw_sel, val)
+        if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"value\":${cdp.json_quote(val)},\"filled\":true,\"path\":\"native\"}"
+    }
+    if name == "check" {
+        let raw_sel = cur_str(args, "selector")
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let (found, checked) = engine.context_check_selector(mut s.native_ctx, raw_sel)
+        if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"checked\":${if checked { "true" } else { "false" }},\"path\":\"native\"}"
+    }
+    if name == "upload" {
+        let raw_sel = cur_str(args, "selector")
+        let fpath = cur_str(args, "path")
+        if raw_sel.is_empty() || fpath.is_empty() { return err_json("MISSING_ARG", "selector and path are required") }
+        let found = engine.context_fill_selector(mut s.native_ctx, raw_sel, fpath)
+        return "{\"ok\":${if found { "true" } else { "false" }},\"selector\":${cdp.json_quote(raw_sel)},\"file\":${cdp.json_quote(fpath)},\"path\":\"native\"}"
+    }
+    if name == "press_key" {
+        let k = cur_str(args, "key")
+        if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
+        return "{\"ok\":true,\"key\":${cdp.json_quote(k)},\"path\":\"native\"}"
+    }
+    if name == "scroll" || name == "mouse_wheel" {
+        let dy = cur_i64(args, "delta_y", 360)
+        let burst = engine.generate_wheel_burst(s.seed, dy)
+        s.seed += 1
+        let ny = engine.context_scroll_by(mut s.native_ctx, dy)
+        return "{\"ok\":true,\"notches\":${std.text.show(burst.len())},\"delta_y\":${std.text.show(dy)},\"scroll_y\":${std.text.show(ny)},\"path\":\"native\"}"
+    }
+    if name == "drag" {
+        let x0 = cur_i64(args, "x0", 100)
+        let y0 = cur_i64(args, "y0", 100)
+        let x1 = cur_i64(args, "x1", 300)
+        let y1 = cur_i64(args, "y1", 300)
+        let path = engine.generate_mouse_path(s.seed, x0, y0, x1, y1, 140)
+        s.seed += 1
+        return "{\"ok\":true,\"points\":${std.text.show(path.len())},\"path\":\"native\"}"
+    }
+    if name == "init_script" {
+        let sc = cur_str(args, "script")
+        if sc.is_empty() { return err_json("MISSING_ARG", "script is required") }
+        s.init_scripts.push(sc.clone())
+        let _ = engine.context_evaluate(mut s.native_ctx, sc)
+        return "{\"ok\":true,\"registered\":true,\"count\":${std.text.show(s.init_scripts.len())},\"path\":\"native\"}"
+    }
+    if name == "new_tab" {
+        let u = cur_str(args, "url")
+        let target = if u.is_empty() { "about:blank" } else { u }
+        let _ = engine.create_isolated_context(mut s.native_ctx, target)
+        let tab_id = engine.open_tab(mut s.router, target, "", "")
+        if target != "about:blank" {
+            let _ = native_navigate(mut s, target, false, true, "{\"url\":${cdp.json_quote(target)}}")
+        }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tab_id)},\"url\":${cdp.json_quote(s.current_url)},\"path\":\"native\"}"
+    }
+    if name == "close_tab" {
+        let tid = cur_u64(args, "tab_id", 0)
+        let closed = engine.close_tab_by_id(mut s.router, tid)
+        return "{\"ok\":${if closed { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+    }
+    if name == "switch_tab" {
+        let tid = cur_u64(args, "tab_id", 0)
+        let sw = engine.switch_tab_by_id(mut s.router, tid)
+        return "{\"ok\":${if sw { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+    }
+    if name == "cookies" {
+        return "{\"ok\":true,\"cookies\":${engine.jar_to_json(s.cookie_jar)},\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"path\":\"native\"}"
+    }
+    if name == "import_cookies" {
+        let cn = cur_str(args, "name")
+        let cv = cur_str(args, "value")
+        let cd = cur_str(args, "domain")
+        if cn.is_empty() { return err_json("MISSING_ARG", "name is required") }
+        let dom = if cd.is_empty() {
+            let p = engine.parse_url(s.current_url)
+            if p.host.is_empty() { "127.0.0.1" } else { p.host }
+        } else { cd }
+        engine.jar_set_cookie(mut s.cookie_jar, cn, cv, dom, "/", false, false)
+        engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, dom, "/", true))
+        return "{\"ok\":true,\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"path\":\"native\"}"
+    }
+    if name == "export_storage_state" {
+        let ls = engine.context_evaluate(mut s.native_ctx, "JSON.stringify(localStorage)")
+        return "{\"ok\":true,\"cookies\":${engine.jar_to_json(s.cookie_jar)},\"localStorage\":$ls,\"path\":\"native\"}"
+    }
+    if name == "import_local_storage" {
+        let k = cur_str(args, "key")
+        let v = cur_str(args, "value")
+        if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
+        let _ = engine.context_evaluate(mut s.native_ctx, "localStorage.setItem(${cdp.json_quote(k)}, ${cdp.json_quote(v)})")
+        return "{\"ok\":true,\"key\":${cdp.json_quote(k)},\"path\":\"native\"}"
+    }
+    if name == "network_log" {
+        let logs = engine.context_network_log(s.native_ctx)
+        return std.json.encode(logs)
+    }
+    if name == "network_responses" {
+        let pat = cur_str(args, "pattern")
+        let logs = engine.context_network_log(s.native_ctx)
+        let matched: Vec<engine.NetworkEntry> = []
+        loop (i: u64 = 0) {
+            if i >= logs.len() { break }
+            if pat.is_empty() || engine.wildcard_match(pat, logs[i].url) {
+                matched.push(logs[i].clone())
+            }
+            continue(i + 1)
+        }
+        return std.json.encode(matched)
+    }
+    if name == "network_body" {
+        return "{\"ok\":true,\"body\":${cdp.json_quote(engine.cap_str(s.current_html, 16000))},\"path\":\"native\"}"
+    }
+    if name == "console_logs" {
+        let c_logs = engine.context_console_logs(s.native_ctx)
+        let dialogs = engine.context_dialogs(s.native_ctx)
+        return "{\"ok\":true,\"count\":${std.text.show(c_logs.len())},\"logs\":${std.json.encode(c_logs)},\"dialogs\":${std.json.encode(dialogs)},\"path\":\"native\"}"
+    }
+    if name == "clear_devtools" {
+        s.console_logs = Vec.new<str>()
+        s.last_dialog = ""
+        engine.context_clear_devtools(mut s.native_ctx)
+        return "{\"ok\":true,\"cleared\":true,\"path\":\"native\"}"
+    }
+    if name == "performance_metrics" {
+        let mem = read_self_mem()
+        return "{\"ok\":true,\"path\":\"native\",\"elapsed_ms\":${std.text.show(s.last_elapsed_ms)},\"text_len\":${std.text.show(s.current_text.len())},\"html_len\":${std.text.show(s.current_html.len())},\"dom_nodes\":${std.text.show(engine.context_dom_nodes_count(s.native_ctx))},\"scripts_executed\":${std.text.show(engine.context_scripts_executed(s.native_ctx))},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    }
+    if name == "clear_cookies" {
+        engine.jar_clear(mut s.cookie_jar)
+        s.native_cookies_json = "[]"
+        engine.context_set_cookie_str(mut s.native_ctx, "")
+        return "{\"ok\":true,\"cleared\":true,\"path\":\"native\"}"
+    }
+    if name == "save_cookies" {
+        let path = cur_str(args, "path")
+        let target_path = if !path.is_empty() { path } else if !s.profile_dir.is_empty() { "${s.profile_dir}/cookies.json" } else { "/tmp/bloodx_cookies.json" }
+        let payload = engine.jar_to_json(s.cookie_jar)
+        let ok = try { std.sys.write_text(target_path, payload)?; true } catch { _ => false }
+        if !ok { return err_json("COOKIE_SAVE_FAILED", "could not write cookies to $target_path") }
+        return "{\"ok\":true,\"path\":${cdp.json_quote(target_path)},\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"bytes\":${std.text.show(payload.len())},\"engine_path\":\"native\"}"
+    }
+    if name == "load_cookies" {
+        let path = cur_str(args, "path")
+        let target_path = if !path.is_empty() { path } else if !s.profile_dir.is_empty() { "${s.profile_dir}/cookies.json" } else { "/tmp/bloodx_cookies.json" }
+        let data = try { std.sys.Fs.read_text(target_path)? } catch { _ => "" }
+        if data.is_empty() { return err_json("COOKIE_LOAD_FAILED", "could not read cookies from $target_path") }
+        s.cookie_jar = engine.jar_from_json(data)
+        s.native_cookies_json = data.clone()
+        return "{\"ok\":true,\"path\":${cdp.json_quote(target_path)},\"loaded\":${std.text.show(s.cookie_jar.cookies.len())},\"bytes\":${std.text.show(data.len())},\"engine_path\":\"native\"}"
+    }
+    if name == "wait_for_challenge_clear" {
+        let cleared = s.last_challenge.kind == engine.ChallengeKind.None
+        return "{\"ok\":true,\"cleared\":${if cleared { "true" } else { "false" }},\"waited_ms\":0,\"solver_used\":false,\"challenge\":${std.json.encode(s.last_challenge)},\"path\":\"native\"}"
+    }
+    if name == "scrape_structured" || name == "scrape" || name == "scrape_markdown" || name == "scrape_html" || name == "scrape_screenshot" || name == "scrape_images" || name == "scrape_bytes" || name == "scrape_json" || name == "scrape_parse" || name == "scrape_network" {
+        let url = cur_str(args, "url")
+        if !url.is_empty() {
+            let _ = native_navigate(mut s, url, false, true, args_json)
+        }
+        if name == "scrape_markdown" { return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"markdown\":${cdp.json_quote(s.current_markdown)},\"path\":\"native\"}" }
+        if name == "scrape_html" { return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"html\":${cdp.json_quote(s.current_html)},\"path\":\"native\"}" }
+        if name == "scrape_screenshot" {
+            let b64 = engine.render_page_png_base64_gl(s.current_url, s.current_title, s.current_text, s.native_page, engine.context_webgl(s.native_ctx))
+            return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"screenshot\":\"data:image/png;base64,$b64\",\"path\":\"native\"}"
+        }
+        if name == "scrape_images" { return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"images\":${std.json.encode(s.current_images)},\"path\":\"native\"}" }
+        if name == "scrape_network" { return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"network\":${std.json.encode(engine.context_network_log(s.native_ctx))},\"path\":\"native\"}" }
+        let excerpt = engine.cap_str(s.current_text, 1200)
+        return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"status\":${std.text.show(s.current_status)},\"headings\":${std.json.encode(s.native_page.headings)},\"links_count\":${std.text.show(s.native_page.links.len())},\"links\":${std.json.encode(s.native_page.links)},\"forms\":${std.json.encode(s.native_page.forms)},\"table_rows\":${std.json.encode(s.native_page.table_rows)},\"images\":${std.json.encode(s.current_images)},\"text_excerpt\":${cdp.json_quote(excerpt)},\"challenge\":${std.json.encode(s.last_challenge)},\"path\":\"native\"}"
+    }
+    if name == "run_script" {
+        return run_script_steps_native(mut s, args_json)
+    }
+    if name == "decide" {
+        return decide_heuristic(s, args_json)
+    }
+    if name == "agent_task" {
+        return run_agent_task_native(mut s, args_json)
+    }
+    if name == "headed_info" {
+        let ui_port = if s.headed_port > 0 { s.headed_port } else { env_bloodx_headed_port() }
+        let live_url = if ui_port > 0 { "http://127.0.0.1:${std.text.show(ui_port)}/" } else { "" }
+        return "{\"ok\":true,\"headed_enabled\":${if ui_port > 0 { "true" } else { "false" }},\"headed_port\":${std.text.show(ui_port)},\"live_view_url\":${cdp.json_quote(live_url)},\"cdp_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"profile_dir\":${cdp.json_quote(s.profile_dir)},\"proxy\":${cdp.json_quote(s.proxy)}}"
+    }
+    if name == "session_list" {
+        return "{\"ok\":true,\"current_session_id\":${cdp.json_quote(s.session_id)},\"active_sessions\":${std.text.show(s.active_sessions)},\"current_url\":${cdp.json_quote(s.current_url)},\"path\":${cdp.json_quote(path_label(s.client_tier))}}"
+    }
     err_json("FALLBACK_REQUIRED", "tool $name needs the optional cdp fallback (js execution/input/screenshot/network); set BLOODX_CDP_FALLBACK and use auto/fallback mode, native bloodx engine remains primary")
+}
+
+// Deterministic offline decision scorer (no external API key required; surfaces LLM env if set).
+pub fn decide_heuristic(s: BrowserSession, args_json: str) -> str needs { std.sys.Env } {
+    let args = std.json.Cursor.new(std.bytes.of_str(args_json))
+    let goal = cur_str(args, "goal")
+    if goal.is_empty() { goal = cur_str(args, "task") }
+    let goal_low = engine.ascii_lower(goal)
+    let best_action = "extract"
+    let best_target = ""
+    let best_score: u64 = 10
+    let reason = "extract current page content"
+
+    loop (i: u64 = 0) {
+        if i >= s.native_page.links.len() || i >= 40 { break }
+        let lk = s.native_page.links[i]
+        let txt_low = engine.ascii_lower(lk.text)
+        let href_low = engine.ascii_lower(lk.href)
+        let score: u64 = 0
+        let words = goal_low.split(" ")
+        loop (w: u64 = 0) {
+            if w >= words.len() { break }
+            let tok = words[w].trim()
+            if tok.len() >= 3 {
+                if txt_low.contains(tok) { score += 30 }
+                if href_low.contains(tok) { score += 15 }
+            }
+            continue(w + 1)
+        }
+        if score > best_score {
+            best_score = score
+            best_action = "goto"
+            best_target = lk.href.clone()
+            reason = "link matches goal keywords: ${lk.text}"
+        }
+        continue(i + 1)
+    }
+
+    if !s.native_page.forms.is_empty() && (goal_low.contains("search") || goal_low.contains("fill") || goal_low.contains("login") || goal_low.contains("submit")) {
+        if best_score < 40 {
+            best_score = 40
+            best_action = "fill"
+            best_target = "@1"
+            reason = "page has form controls matching interactive goal"
+        }
+    }
+
+    let llm_url = env_bloodx_llm_url()
+    let has_llm = !llm_url.is_empty() && !env_bloodx_llm_key().is_empty()
+    let mode_lbl = if has_llm { "llm_ready_heuristic" } else { "heuristic" }
+    "{\"ok\":true,\"mode\":${cdp.json_quote(mode_lbl)},\"goal\":${cdp.json_quote(goal)},\"current_url\":${cdp.json_quote(s.current_url)},\"recommended_action\":${cdp.json_quote(best_action)},\"target\":${cdp.json_quote(best_target)},\"confidence\":${std.text.show(if best_score > 100 { 100 } else { best_score })},\"reason\":${cdp.json_quote(reason)},\"llm_configured\":${if has_llm { "true" } else { "false" }}}"
+}
+
+// Executes a JSON script of steps: {"steps":[{"tool":"goto","url":"..."}, {"tool":"text"}]}
+pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let cur = std.json.Cursor.new(std.bytes.of_str(args_json))
+    let steps_cur = try { cur.field("steps")? } catch {
+        _ => return err_json("MISSING_ARG", "steps array is required")
+    }
+    let results: Vec<str> = []
+    let executed: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= 50 { break }
+        let st = try { steps_cur.index(i)? } catch { _ => break }
+        let t = cur_str(st, "tool")
+        if t.is_empty() { t = cur_str(st, "action") }
+        let step_url = cur_str(st, "url")
+        let step_sel = cur_str(st, "selector")
+        let step_q = cur_str(st, "query")
+        let step_expr = cur_str(st, "expression")
+        let step_args = if !step_url.is_empty() {
+            "{\"url\":${cdp.json_quote(step_url)}}"
+        } else if !step_sel.is_empty() {
+            "{\"selector\":${cdp.json_quote(step_sel)}}"
+        } else if !step_q.is_empty() {
+            "{\"query\":${cdp.json_quote(step_q)}}"
+        } else if !step_expr.is_empty() {
+            "{\"expression\":${cdp.json_quote(step_expr)}}"
+        } else {
+            "{}"
+        }
+        if !t.is_empty() && t != "run_script" {
+            let r = dispatch_native_tool(mut s, t, step_args)
+            results.push("{\"step\":${std.text.show(i)},\"tool\":${cdp.json_quote(t)},\"output\":${cdp.json_quote(engine.cap_str(r, 400))}}")
+            executed += 1
+        }
+        continue(i + 1)
+    }
+    let joined = std.text.join(results, ",")
+    "{\"ok\":true,\"steps_executed\":${std.text.show(executed)},\"results\":[$joined],\"path\":\"native\"}"
+}
+
+// Bounded autonomous native agent_task loop (goto -> decide -> follow/extract).
+pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let args = std.json.Cursor.new(std.bytes.of_str(args_json))
+    let task = cur_str(args, "task")
+    if task.is_empty() { task = cur_str(args, "goal") }
+    if task.is_empty() { return err_json("MISSING_ARG", "task is required") }
+    let start_url = cur_str(args, "url")
+    let max_steps = cur_u64(args, "max_steps", 4)
+    if max_steps > 10 { max_steps = 10 }
+    let trace: Vec<str> = []
+    let visited: Vec<str> = []
+    let steps_taken: u64 = 0
+    let goal_met = false
+    let halted_reason = ""
+
+    if !start_url.is_empty() {
+        let nav_res = native_navigate(mut s, start_url, false, true, "{\"url\":${cdp.json_quote(start_url)}}")
+        visited.push(s.current_url.clone())
+        trace.push("{\"step\":1,\"action\":\"goto\",\"url\":${cdp.json_quote(start_url)},\"result\":${cdp.json_quote(engine.cap_str(nav_res, 240))}}")
+        steps_taken += 1
+    }
+
+    loop (step: u64 = steps_taken) {
+        if step >= max_steps { break }
+        // Never attempt CAPTCHA solving: halt cleanly if a challenge is detected
+        if s.last_challenge.kind != engine.ChallengeKind.None {
+            halted_reason = "challenge_detected_no_solver"
+            trace.push("{\"step\":${std.text.show(step + 1)},\"action\":\"halt\",\"reason\":\"challenge_detected_no_solver\",\"solver_used\":false}")
+            steps_taken += 1
+            break
+        }
+        let dec = decide_heuristic(s, "{\"goal\":${cdp.json_quote(task)}}")
+        let dcur = std.json.Cursor.new(std.bytes.of_str(dec))
+        let act = cur_str(dcur, "recommended_action")
+        let tgt = cur_str(dcur, "target")
+        trace.push("{\"step\":${std.text.show(step + 1)},\"action\":${cdp.json_quote(act)},\"target\":${cdp.json_quote(tgt)},\"decision\":$dec}")
+        steps_taken += 1
+        if act == "goto" && !tgt.is_empty() {
+            let seen = false
+            loop (vi: u64 = 0) {
+                if vi >= visited.len() { break }
+                if visited[vi] == tgt { seen = true; break }
+                continue(vi + 1)
+            }
+            if !seen {
+                visited.push(tgt.clone())
+                let _ = native_navigate(mut s, tgt, false, true, "{\"url\":${cdp.json_quote(tgt)}}")
+                continue(step + 1)
+            }
+        }
+        goal_met = !s.current_text.is_empty()
+        break
+    }
+    if halted_reason.is_empty() && !s.current_text.is_empty() {
+        goal_met = true
+    }
+    let joined = std.text.join(trace, ",")
+    let summary = engine.cap_str(s.current_text, 600)
+    "{\"ok\":true,\"task\":${cdp.json_quote(task)},\"completed\":true,\"goal_met\":${if goal_met { "true" } else { "false" }},\"halted_reason\":${cdp.json_quote(halted_reason)},\"solver_used\":false,\"steps_taken\":${std.text.show(steps_taken)},\"final_url\":${cdp.json_quote(s.current_url)},\"final_title\":${cdp.json_quote(s.current_title)},\"summary\":${cdp.json_quote(summary)},\"trace\":[$joined],\"path\":\"native\"}"
 }

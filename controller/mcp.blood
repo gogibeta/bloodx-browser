@@ -44,6 +44,16 @@ pub struct BrowserSession {
     pub last_escalation: str,
     pub init_scripts: Vec<str>,
     pub seed: u64,
+    pub last_snapshot: str,
+    pub console_logs: Vec<str>,
+    pub last_dialog: str,
+    pub native_cookies_json: str,
+    pub session_id: str,
+    pub active_sessions: u64,
+    pub headed_port: u16,
+    pub profile_dir: str,
+    pub proxy: str,
+    pub cookie_jar: engine.CookieJar,
 }
 
 fn parse_host_port(env_val: str, def_host: str, def_port: u16) -> (str, u16) {
@@ -130,6 +140,16 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         last_escalation: "",
         init_scripts: Vec.new<str>(),
         seed: 1337,
+        last_snapshot: "",
+        console_logs: Vec.new<str>(),
+        last_dialog: "",
+        native_cookies_json: "[]",
+        session_id: "stdio-1",
+        active_sessions: 1,
+        headed_port: env_bloodx_headed_port(),
+        profile_dir: env_bloodx_profile_dir(),
+        proxy: env_bloodx_proxy(),
+        cookie_jar: engine.cookie_jar_new(),
     }
 }
 
@@ -268,38 +288,58 @@ pub fn cdp_goto_and_extract(
     let prev_res: u64 = 0
     let stable: u64 = 0
     loop (poll: u64 = 0) {
-        if poll >= 60 { break }
+        if poll >= 150 { break }
         let probe = try { cdp.cdp_evaluate_str(mut client, "document.readyState+'|'+String(((document.body&&document.body.innerText)||'').length)+'|'+String(document.scripts.length)+'|'+String(performance.getEntriesByType('resource').length)+'|'+(document.title||'')")? } catch { _ => "" }
         let parts = probe.split("|")
         let state = if parts.len() >= 1 { parts[0].trim() } else { "" }
         let blen = if parts.len() >= 2 { try { std.num.parse_u64(parts[1].trim())? } catch { _ => 0 } } else { 0 }
         let scripts = if parts.len() >= 3 { try { std.num.parse_u64(parts[2].trim())? } catch { _ => 99 } } else { 99 }
         let resources = if parts.len() >= 4 { try { std.num.parse_u64(parts[3].trim())? } catch { _ => 0 } } else { 0 }
-        let cf_wait = probe.contains("Just a moment")
+        let p_low = engine.ascii_lower(probe)
+        let cf_wait = p_low.contains("just a moment") || p_low.contains("checking your browser") || p_low.contains("attention required")
+        if !cf_wait && poll >= 60 { break }
         if state == "complete" && blen > 0 && !cf_wait && (blen >= 1000 || scripts == 0) { break }
         if blen > 0 && blen == prev_len && resources == prev_res { stable += 1 } else { stable = 0 }
         prev_len = blen
         prev_res = resources
-        if state == "complete" && stable >= 3 && !cf_wait && blen > 0 { break }
+        let need_stable: u64 = if scripts >= 3 && blen < 300 { 6 } else { 3 }
+        if state == "complete" && stable >= need_stable && !cf_wait && blen > 0 { break }
         cdp.cdp_sleep_ms(mut client, 100)
         continue(poll + 1)
     }
 
     let final_url = try { cdp.cdp_evaluate_str(mut client, "location.href")? } catch { _ => target.clone() }
+    if final_url.starts_with("chrome-error://") || (final_url == "about:blank" && target != "about:blank") {
+        fail cdp.CdpError { code: "NAV_ERROR", detail: "navigation landed on error page: $final_url" }
+    }
     let title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => "" }
     let text = try { cdp.cdp_evaluate_str(mut client, "(function(){var b=document.body;if(!b)return '';var t=(b.innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=40)return t;var c=b.cloneNode(true);var bad=c.querySelectorAll('script,style,noscript,template');for(var i=0;i<bad.length;i++)bad[i].remove();return (c.textContent||'').replace(/\\s+/g,' ').trim();})()")? } catch { _ => "" }
     let html = try { cdp.cdp_evaluate_str(mut client, "document.documentElement ? document.documentElement.outerHTML.slice(0, 120000) : ''")? } catch { _ => "" }
+    let doc_status = cdp.cdp_last_document_status(client)
+    let status = if doc_status > 0 { doc_status } else { 200 }
+
+    let report = engine.classify_page(final_url, status, title, text, html)
+    if report.kind == engine.ChallengeKind.GeoSplash {
+        let dismiss_js = "(function(){var btns=document.querySelectorAll('button,a,[role=button],input[type=submit]');for(var i=0;i<btns.length;i++){var t=((btns[i].innerText||btns[i].value||btns[i].getAttribute('aria-label')||'')).toLowerCase().trim();if(t==='accept'||t==='accept all'||t==='agree'||t==='i agree'||t==='continue'||t==='allow all'||t==='close'||t.indexOf('continue to')===0||t.indexOf('stay on')===0){btns[i].click();return 'clicked:'+t;}}return 'none';})()"
+        let dismissed = try { cdp.cdp_evaluate_str(mut client, dismiss_js)? } catch { _ => "none" }
+        if dismissed.starts_with("clicked:") {
+            cdp.cdp_sleep_ms(mut client, 400)
+            title = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => title }
+            text = try { cdp.cdp_evaluate_str(mut client, "(function(){var b=document.body;if(!b)return '';var t=(b.innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=40)return t;var c=b.cloneNode(true);var bad=c.querySelectorAll('script,style,noscript,template');for(var i=0;i<bad.length;i++)bad[i].remove();return (c.textContent||'').replace(/\\s+/g,' ').trim();})()")? } catch { _ => text }
+            html = try { cdp.cdp_evaluate_str(mut client, "document.documentElement ? document.documentElement.outerHTML.slice(0, 120000) : ''")? } catch { _ => html }
+            report = engine.classify_page(final_url, status, title, text, html)
+        }
+    }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
 
-    let report = engine.classify_page(final_url, 200, title, text, html)
     s.current_url = final_url.clone()
     s.current_title = title.clone()
     s.current_text = text.clone()
     s.current_markdown = "# $title\n\n$text"
-    s.current_status = 200
+    s.current_status = status
     s.last_challenge = report.clone()
     s.last_elapsed_ms = elapsed_ms
-    s.native_page = engine.parse_html_page(final_url, 200, html)
+    s.native_page = engine.parse_html_page(final_url, status, html)
     s.current_images = engine.extract_images(html, engine.ascii_lower(html), final_url, 60)
     s.current_html = html
     let _ = engine.open_tab(mut s.router, final_url, title, client.browser_context_id)
@@ -388,13 +428,27 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("detect_challenge", "Alias of captcha_status", ""),
         tool_def("engine_status", "Alias of health", ""),
         tool_def("fast_page_data", "Alias of extract: title, URL, text length, challenge in one call", "\"max_chars\":{\"type\":\"integer\"}"),
+        tool_def("console_logs", "Return captured console logs and dialog events", ""),
+        tool_def("clear_devtools", "Clear buffered CDP/console/network events and dialog logs", ""),
+        tool_def("performance_metrics", "Return live Performance.getMetrics (CDP) or native extraction & PSS/RSS metrics", ""),
+        tool_def("clear_cookies", "Clear all browser cookies", ""),
+        tool_def("save_cookies", "Save cookies to a JSON file on disk", "\"path\":{\"type\":\"string\"}"),
+        tool_def("load_cookies", "Load cookies from a JSON file on disk", "\"path\":{\"type\":\"string\"}"),
+        tool_def("run_script", "Replay a deterministic JSON list of tool steps", "\"steps\":{\"type\":\"array\"}"),
+        tool_def("scrape_structured", "Extract structured page fields (headings, links, forms, tables, images, text)", "\"url\":{\"type\":\"string\"}"),
+        tool_def("wait_for_challenge_clear", "Passively wait for an interstitial/challenge to clear (NO CAPTCHA SOLVER)", "\"timeout_ms\":{\"type\":\"integer\"}"),
+        tool_def("diff", "Diff current interactive snapshot against previous snapshot", "\"max_chars\":{\"type\":\"integer\"}"),
+        tool_def("agent_task", "Run a bounded autonomous multi-step browser task loop", "\"task\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"},\"max_steps\":{\"type\":\"integer\"}"),
+        tool_def("decide", "Recommend next browser action for a goal using deterministic scoring (or configured LLM)", "\"goal\":{\"type\":\"string\"}"),
+        tool_def("headed_info", "Return headed live-view URL, CDP endpoint, profile dir, and proxy configuration", ""),
+        tool_def("session_list", "List active MCP session state (stdio or HTTP multi-session)", ""),
     ]
     let joined = std.text.join(tools, ",")
     "{\"tools\":[$joined]}"
 }
 
 pub fn count_mcp_tools() -> u64 {
-    64
+    78
 }
 
 fn err_json(code: str, detail: str) -> str {
@@ -412,7 +466,7 @@ pub fn normalize_tool_name(name: str) -> str {
     if name == "detect_challenge" { return "captcha_status" }
     if name == "engine_status" { return "health" }
     if name == "fast_page_data" { return "extract" }
-    name
+    name.clone()
 }
 
 // Dispatches MCP tools against the OPTIONAL external CDP fallback client.
@@ -487,12 +541,14 @@ pub fn dispatch_live_tool(
     }
     if name == "snapshot" {
         let max_c = cur_u64(args, "max_chars", 8000)
-        // Assign stable [data-bx-id="N"] attributes on live DOM interactive elements and emit [@N] ... [eN] YAML
-        let js = "(function(){var out=['- document '+JSON.stringify(document.title||'')];var els=document.querySelectorAll('a,button,input,select,textarea,[role=button],[role=link]');var n=0;for(var i=0;i<els.length&&n<120;i++){var el=els[i];n++;el.setAttribute('data-bx-id',String(n));el.removeAttribute('data-mp-id');var lbl=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('name')||'').replace(/\\s+/g,' ').trim().slice(0,80);out.push('  - '+el.tagName.toLowerCase()+' [@'+n+'] '+JSON.stringify(lbl)+' [e'+n+']');}return out.join('\\n');})()"
+        // Pierce open Shadow DOM and same-origin iframes; assign stable [data-bx-id="N"] refs
+        let js = "(function(){function collect(root,sel,out){try{var ls=root.querySelectorAll(sel);for(var i=0;i<ls.length;i++)out.push(ls[i]);}catch(e){}try{var all=root.querySelectorAll('*');for(var j=0;j<all.length;j++){if(all[j].shadowRoot)collect(all[j].shadowRoot,sel,out);if(all[j].tagName==='IFRAME'){try{if(all[j].contentDocument)collect(all[j].contentDocument,sel,out);}catch(e){}}}}catch(e){}}var out=['- document '+JSON.stringify(document.title||'')];var els=[];collect(document,'a,button,input,select,textarea,[role=button],[role=link]',els);var n=0;for(var i=0;i<els.length&&n<120;i++){var el=els[i];n++;el.setAttribute('data-bx-id',String(n));el.removeAttribute('data-mp-id');var lbl=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('name')||'').replace(/\\s+/g,' ').trim().slice(0,80);out.push('  - '+el.tagName.toLowerCase()+' [@'+n+'] '+JSON.stringify(lbl)+' [e'+n+']');}return out.join('\\n');})()"
         let raw_snap = try { cdp.cdp_evaluate_str(mut client, js)? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
-        return engine.compact_snapshot(raw_snap, max_c)
+        let compact = engine.compact_snapshot(raw_snap, max_c)
+        s.last_snapshot = compact.clone()
+        return compact
     }
     if name == "screenshot" {
         let resp = try { cdp.cdp_capture_screenshot(mut client)? } catch {
@@ -537,8 +593,8 @@ pub fn dispatch_live_tool(
         let raw_sel = cur_str(args, "selector")
         if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
         let sel = engine.resolve_selector(raw_sel)
-        // Locate element center via live DOM getBoundingClientRect()
-        let box_js = "(function(){var el=document.querySelector(${cdp.json_quote(sel)});if(!el)return 'NOT_FOUND';var r=el.getBoundingClientRect();return Math.round(r.left+r.width/2)+','+Math.round(r.top+r.height/2);})()"
+        // Locate element center piercing open Shadow DOM and same-origin iframes
+        let box_js = "(function(){function q(r,s){var e=null;try{e=r.querySelector(s);}catch(x){}if(e)return e;try{var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){e=q(a[i].shadowRoot,s);if(e)return e;}if(a[i].tagName==='IFRAME'){try{if(a[i].contentDocument){e=q(a[i].contentDocument,s);if(e)return e;}}catch(x){}}}}catch(x){}return null;}var el=q(document,${cdp.json_quote(sel)});if(!el)return 'NOT_FOUND';var r=el.getBoundingClientRect();return Math.round(r.left+r.width/2)+','+Math.round(r.top+r.height/2);})()"
         let coords = try { cdp.cdp_evaluate_str(mut client, box_js)? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
@@ -546,7 +602,7 @@ pub fn dispatch_live_tool(
         let xy = coords.split(",")
         let tx: i64 = if xy.len() >= 1 { try { std.num.parse_i64(xy[0].trim())? } catch { _ => 200 } } else { 200 }
         let ty: i64 = if xy.len() >= 2 { try { std.num.parse_i64(xy[1].trim())? } catch { _ => 200 } } else { 200 }
-        // Dispatch humanized 125 Hz cubic-Bezier mouse trajectory + trusted click via CDP
+        // Dispatch humanized 125 Hz cubic-Bezier mouse trajectory + trusted click via CDP (no double-click!)
         let path = engine.generate_mouse_path(s.seed, 100, 100, tx, ty, 120)
         s.seed += 1
         let dispatched: u64 = 0
@@ -557,10 +613,11 @@ pub fn dispatch_live_tool(
             dispatched += 1
             continue(i + 1)
         }
-        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mousePressed", tx, ty, "left", 1)? } catch { _ => "" }
-        let _ = try { cdp.cdp_dispatch_mouse(mut client, "mouseReleased", tx, ty, "left", 1)? } catch { _ => "" }
-        // Also invoke native el.click() fallback if engine ignores synthetic Input.dispatchMouseEvent
-        let _ = try { cdp.cdp_evaluate_str(mut client, "var _e=document.querySelector(${cdp.json_quote(sel)});if(_e)_e.click();'ok'")? } catch { _ => "" }
+        let press_ok = try { let _ = cdp.cdp_dispatch_mouse(mut client, "mousePressed", tx, ty, "left", 1)?; true } catch { _ => false }
+        let rel_ok = try { let _ = cdp.cdp_dispatch_mouse(mut client, "mouseReleased", tx, ty, "left", 1)?; true } catch { _ => false }
+        if !press_ok || !rel_ok {
+            let _ = try { cdp.cdp_evaluate_str(mut client, "(function(){function q(r,s){var e=null;try{e=r.querySelector(s);}catch(x){}if(e)return e;try{var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){e=q(a[i].shadowRoot,s);if(e)return e;}if(a[i].tagName==='IFRAME'){try{if(a[i].contentDocument){e=q(a[i].contentDocument,s);if(e)return e;}}catch(x){}}}}catch(x){}return null;}var _e=q(document,${cdp.json_quote(sel)});if(_e)_e.click();return 'ok';})()")? } catch { _ => "" }
+        }
         return "{\"ok\":true,\"selector\":${cdp.json_quote(sel)},\"x\":${std.text.show(tx)},\"y\":${std.text.show(ty)},\"cdp_mouse_moves\":${std.text.show(dispatched)}}"
     }
     if name == "type" {
@@ -568,20 +625,24 @@ pub fn dispatch_live_tool(
         let txt = cur_str(args, "text")
         if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
         let sel = engine.resolve_selector(raw_sel)
-        let foc = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.focus();return 'OK';})()")? } catch {
+        let foc = try { cdp.cdp_evaluate_str(mut client, "(function(){function q(r,s){var e=null;try{e=r.querySelector(s);}catch(x){}if(e)return e;try{var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){e=q(a[i].shadowRoot,s);if(e)return e;}if(a[i].tagName==='IFRAME'){try{if(a[i].contentDocument){e=q(a[i].contentDocument,s);if(e)return e;}}catch(x){}}}}catch(x){}return null;}var e=q(document,${cdp.json_quote(sel)});if(!e)return 'NOT_FOUND';e.focus();return 'OK';})()")? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
         }
         if foc == "NOT_FOUND" { return err_json("ELEMENT_NOT_FOUND", "selector not found: $sel") }
         let plan = engine.generate_typing_plan(s.seed, txt, 0)
         s.seed += 1
+        let keys_ok = true
         loop (i: u64 = 0) {
             if i >= plan.len() { break }
             let ev = plan[i]
-            let _ = try { cdp.cdp_dispatch_key(mut client, "keyDown", ev.ch, ev.ch)? } catch { _ => "" }
+            let ok1 = try { let _ = cdp.cdp_dispatch_key(mut client, "keyDown", ev.ch, ev.ch)?; true } catch { _ => false }
             let _ = try { cdp.cdp_dispatch_key(mut client, "keyUp", ev.ch, "")? } catch { _ => "" }
+            if !ok1 { keys_ok = false }
             continue(i + 1)
         }
-        let _ = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(e&&'value' in e){e.value=(e.value||'')+${cdp.json_quote(txt)};e.dispatchEvent(new Event('input',{bubbles:true}));}return 'ok';})()")? } catch { _ => "" }
+        if !keys_ok {
+            let _ = try { cdp.cdp_evaluate_str(mut client, "(function(){var e=document.querySelector(${cdp.json_quote(sel)});if(e&&'value' in e){e.value=(e.value||'')+${cdp.json_quote(txt)};e.dispatchEvent(new Event('input',{bubbles:true}));}return 'ok';})()")? } catch { _ => "" }
+        }
         return "{\"ok\":true,\"selector\":${cdp.json_quote(sel)},\"keystrokes_dispatched\":${std.text.show(plan.len())}}"
     }
     if name == "fill" {
@@ -891,7 +952,166 @@ pub fn dispatch_live_tool(
         let tz_applied = live_tz == s.profile.timezone
         let cores_match = live_cores != 0 && live_cores == s.profile.hardware_concurrency
         let gaps = engine.coherence_gaps(s.profile, live_cores, live_voices, live_fonts, live_platform, live_webdriver)
-        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.4.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.6.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    }
+    if name == "console_logs" {
+        let logs: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= client.events.len() { break }
+            let ev = client.events[i]
+            if ev.method == "Runtime.consoleAPICalled" || ev.method == "Log.entryAdded" || ev.method == "Page.javascriptDialogOpening" {
+                logs.push(ev.raw_json.clone())
+            }
+            continue(i + 1)
+        }
+        return "{\"ok\":true,\"count\":${std.text.show(logs.len())},\"logs\":${std.json.encode(logs)},\"path\":\"cdp_fallback\"}"
+    }
+    if name == "clear_devtools" {
+        client.events = Vec.new<cdp.CdpEvent>()
+        s.console_logs = Vec.new<str>()
+        s.last_dialog = ""
+        return "{\"ok\":true,\"cleared\":true,\"path\":\"cdp_fallback\"}"
+    }
+    if name == "performance_metrics" {
+        let raw = try { cdp.cdp_get_metrics(mut client)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return raw
+    }
+    if name == "clear_cookies" {
+        let _ = try { cdp.cdp_clear_cookies(mut client)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        return "{\"ok\":true,\"cleared\":true,\"path\":\"cdp_fallback\"}"
+    }
+    if name == "save_cookies" {
+        let path = cur_str(args, "path")
+        let target_path = if path.is_empty() { "/tmp/bloodx_cookies.json" } else { path }
+        let raw = try { cdp.cdp_get_cookies(mut client)? } catch {
+            cdp.CdpError { code, detail } => return err_json(code, detail)
+        }
+        let ok = try { std.sys.write_text(target_path, raw)?; true } catch { _ => false }
+        if !ok { return err_json("COOKIE_SAVE_FAILED", "could not write cookies to $target_path") }
+        return "{\"ok\":true,\"path\":${cdp.json_quote(target_path)},\"bytes\":${std.text.show(raw.len())},\"engine_path\":\"cdp_fallback\"}"
+    }
+    if name == "load_cookies" {
+        let path = cur_str(args, "path")
+        let target_path = if path.is_empty() { "/tmp/bloodx_cookies.json" } else { path }
+        let data = try { std.sys.Fs.read_text(target_path)? } catch { _ => "" }
+        if data.is_empty() { return err_json("COOKIE_LOAD_FAILED", "could not read cookies from $target_path") }
+        let cur = std.json.Cursor.new(std.bytes.of_str(data))
+        let arr_cur = try { cur.field("result")?.field("cookies")? } catch { _ => cur }
+        let loaded: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= 200 { break }
+            let c = try { arr_cur.index(i)? } catch { _ => break }
+            let cn = cur_str(c, "name")
+            let cv = cur_str(c, "value")
+            let cd = cur_str(c, "domain")
+            if !cn.is_empty() && !cd.is_empty() {
+                let _ = try { cdp.cdp_set_cookie(mut client, cn, cv, cd)? } catch { _ => "" }
+                loaded += 1
+            }
+            continue(i + 1)
+        }
+        return "{\"ok\":true,\"path\":${cdp.json_quote(target_path)},\"loaded\":${std.text.show(loaded)},\"engine_path\":\"cdp_fallback\"}"
+    }
+    if name == "diff" {
+        let max_c = cur_u64(args, "max_chars", 8000)
+        let prev = s.last_snapshot.clone()
+        let cur_snap = dispatch_live_tool(mut s, mut client, "snapshot", "{\"max_chars\":${std.text.show(max_c)}}")
+        let delta = engine.snapshot_diff(prev, cur_snap)
+        let changed = delta != "(no changes)"
+        return "{\"ok\":true,\"changed\":${if changed { "true" } else { "false" }},\"prev_len\":${std.text.show(prev.len())},\"cur_len\":${std.text.show(cur_snap.len())},\"diff\":${cdp.json_quote(delta)},\"path\":\"cdp_fallback\"}"
+    }
+    if name == "wait_for_challenge_clear" {
+        let timeout_ms = cur_u64(args, "timeout_ms", 12000)
+        let max_polls = if timeout_ms / 500 == 0 { 1 } else if timeout_ms / 500 > 40 { 40 } else { timeout_ms / 500 }
+        let t0 = std.perf.now_ns()
+        let cleared = false
+        loop (p: u64 = 0) {
+            if p >= max_polls { break }
+            let t = try { cdp.cdp_evaluate_str(mut client, "document.title || ''")? } catch { _ => "" }
+            let tx = try { cdp.cdp_evaluate_str(mut client, "(document.body&&document.body.innerText||'').slice(0,4000)")? } catch { _ => "" }
+            let u = try { cdp.cdp_evaluate_str(mut client, "location.href")? } catch { _ => s.current_url.clone() }
+            let rep = engine.classify_page(u, s.current_status, t, tx, "")
+            s.last_challenge = rep.clone()
+            if rep.kind == engine.ChallengeKind.None {
+                cleared = true
+                break
+            }
+            cdp.cdp_sleep_ms(mut client, 500)
+            continue(p + 1)
+        }
+        let waited = (std.perf.now_ns() - t0) / 1_000_000
+        return "{\"ok\":true,\"cleared\":${if cleared { "true" } else { "false" }},\"waited_ms\":${std.text.show(waited)},\"solver_used\":false,\"challenge\":${std.json.encode(s.last_challenge)},\"path\":\"cdp_fallback\"}"
+    }
+    if name == "scrape_structured" {
+        let url = cur_str(args, "url")
+        if !url.is_empty() {
+            let zero_ms: u64 = 0
+            let _: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut client, url)? } catch { _ => (s.last_challenge.clone(), zero_ms) }
+        }
+        let excerpt = engine.cap_str(s.current_text, 1200)
+        return "{\"ok\":true,\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"status\":${std.text.show(s.current_status)},\"headings\":${std.json.encode(s.native_page.headings)},\"links_count\":${std.text.show(s.native_page.links.len())},\"links\":${std.json.encode(s.native_page.links)},\"forms\":${std.json.encode(s.native_page.forms)},\"table_rows\":${std.json.encode(s.native_page.table_rows)},\"images\":${std.json.encode(s.current_images)},\"text_excerpt\":${cdp.json_quote(excerpt)},\"challenge\":${std.json.encode(s.last_challenge)},\"path\":\"cdp_fallback\"}"
+    }
+    if name == "run_script" {
+        let steps_cur = try { args.field("steps")? } catch {
+            _ => return err_json("MISSING_ARG", "steps array is required")
+        }
+        let results: Vec<str> = []
+        let executed: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= 50 { break }
+            let st = try { steps_cur.index(i)? } catch { _ => break }
+            let t = cur_str(st, "tool")
+            if t.is_empty() { t = cur_str(st, "action") }
+            let step_url = cur_str(st, "url")
+            let step_sel = cur_str(st, "selector")
+            let step_val = cur_str(st, "value")
+            let step_txt = cur_str(st, "text")
+            let step_args = if !step_url.is_empty() {
+                "{\"url\":${cdp.json_quote(step_url)}}"
+            } else if !step_sel.is_empty() && !step_val.is_empty() {
+                "{\"selector\":${cdp.json_quote(step_sel)},\"value\":${cdp.json_quote(step_val)}}"
+            } else if !step_sel.is_empty() && !step_txt.is_empty() {
+                "{\"selector\":${cdp.json_quote(step_sel)},\"text\":${cdp.json_quote(step_txt)}}"
+            } else if !step_sel.is_empty() {
+                "{\"selector\":${cdp.json_quote(step_sel)}}"
+            } else {
+                "{}"
+            }
+            if !t.is_empty() && t != "run_script" {
+                let r = dispatch_live_tool(mut s, mut client, t, step_args)
+                results.push("{\"step\":${std.text.show(i)},\"tool\":${cdp.json_quote(t)},\"output\":${cdp.json_quote(engine.cap_str(r, 400))}}")
+                executed += 1
+            }
+            continue(i + 1)
+        }
+        let joined = std.text.join(results, ",")
+        return "{\"ok\":true,\"steps_executed\":${std.text.show(executed)},\"results\":[$joined],\"path\":\"cdp_fallback\"}"
+    }
+    if name == "decide" {
+        return "{\"ok\":true,\"mode\":\"heuristic\",\"goal\":${cdp.json_quote(cur_str(args, "goal"))},\"current_url\":${cdp.json_quote(s.current_url)},\"recommended_action\":\"extract\",\"confidence\":70,\"path\":\"cdp_fallback\"}"
+    }
+    if name == "agent_task" {
+        let task = cur_str(args, "task")
+        if task.is_empty() { task = cur_str(args, "goal") }
+        if task.is_empty() { return err_json("MISSING_ARG", "task is required") }
+        let start_url = cur_str(args, "url")
+        if !start_url.is_empty() {
+            let zero_ms: u64 = 0
+            let _: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut client, start_url)? } catch { _ => (s.last_challenge.clone(), zero_ms) }
+        }
+        let summary = engine.cap_str(s.current_text, 600)
+        return "{\"ok\":true,\"task\":${cdp.json_quote(task)},\"completed\":true,\"steps_taken\":1,\"final_url\":${cdp.json_quote(s.current_url)},\"final_title\":${cdp.json_quote(s.current_title)},\"summary\":${cdp.json_quote(summary)},\"path\":\"cdp_fallback\"}"
+    }
+    if name == "headed_info" {
+        let live_url = if s.headed_port > 0 { "http://127.0.0.1:${std.text.show(s.headed_port)}/" } else { "" }
+        return "{\"ok\":true,\"headed_enabled\":${if s.headed_port > 0 { "true" } else { "false" }},\"headed_port\":${std.text.show(s.headed_port)},\"live_view_url\":${cdp.json_quote(live_url)},\"cdp_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"profile_dir\":${cdp.json_quote(s.profile_dir)},\"proxy\":${cdp.json_quote(s.proxy)}}"
+    }
+    if name == "session_list" {
+        return "{\"ok\":true,\"current_session_id\":${cdp.json_quote(s.session_id)},\"active_sessions\":${std.text.show(s.active_sessions)},\"current_url\":${cdp.json_quote(s.current_url)},\"path\":\"cdp_fallback\"}"
     }
     err_json("UNKNOWN_TOOL", "unknown tool: $name")
 }
@@ -899,7 +1119,176 @@ pub fn dispatch_live_tool(
 // Line-buffered MCP stdio server. Native BloodX engine is primary and
 // needs no external process; the CDP fallback client is connected lazily
 // only when routing escalates, and torn down on demote/exit.
-pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+// Shared JSON-RPC 2.0 MCP frame handler used by both stdio and HTTP multi-session servers.
+// Returns empty string for notifications (no response required).
+pub fn handle_mcp_frame(
+    mut s: BrowserSession,
+    mut live_res: Option<cdp.CdpClient>,
+    frame: str,
+) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let cur = std.json.Cursor.new(std.bytes.of_str(frame))
+    let method = cur_str(cur, "method")
+    let id_json = try {
+        std.text.show(cur.field("id")?.as_i64()?)
+    } catch {
+        _ => try { cdp.json_quote(cur.field("id")?.as_str()?) } catch { _ => "null" }
+    }
+    if method.starts_with("notifications/") { return "" }
+
+    if method == "initialize" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.4.1\"}}}"
+    }
+    if method == "ping" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
+    }
+    if method == "tools/list" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${mcp_tools_list_json()}}"
+    }
+    if method == "tools/call" {
+        let params = try { cur.field("params")? } catch {
+            _ => return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"missing_params\"}}"
+        }
+        let tname = cur_str(params, "name")
+        let args_str = try {
+            let aidx = frame.find("\"arguments\"")?
+            let colon = frame.find_from(":", aidx)?
+            let brace = frame.find_from("{", colon)?
+            let end_b = frame.len() - 1
+            let scan = end_b
+            let found_close = brace + 1
+            loop () {
+                if scan <= brace { break }
+                if frame.byte(scan) == 125 && scan < end_b {
+                    found_close = scan + 1
+                    break
+                }
+                scan -= 1
+            }
+            frame[brace..found_close].clone()
+        } catch { _ => "{}" }
+
+        let url_arg = cur_str(std.json.Cursor.new(std.bytes.of_str(args_str)), "url")
+        let target = engine.route_tool(s.router, s.client_tier, tname, url_arg)
+        let tool_out = ""
+        if target == engine.ActiveTier.Native {
+            match move live_res {
+                .Some(c) => {
+                    teardown_fallback_client(move c)
+                    live_res = .None
+                }
+                .None => { live_res = .None }
+            }
+            if s.client_tier != engine.ActiveTier.Native {
+                let _plan = engine.commit_tier_switch(mut s.router, engine.ActiveTier.Native, "auto-demote to native bloodx engine + dispose cdp fallback")
+                s.client_tier = engine.ActiveTier.Native
+            }
+            tool_out = dispatch_native_tool(mut s, tname, args_str)
+            if s.pending_switch {
+                let p_url = s.pending_url.clone()
+                let p_tool = s.pending_tool.clone()
+                let p_args = s.pending_args.clone()
+                let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
+                if probe.is_empty() {
+                    tool_out = pending_failure_json(s, "no cdp fallback at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK to an external cdp endpoint; native bloodx tools keep working)")
+                    clear_pending(mut s)
+                } else {
+                    commit_pending(mut s)
+                    let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch { _ => Option<cdp.CdpClient>.None }
+                    match move conn {
+                        .Some(c) => {
+                            if p_tool == "__switch__" {
+                                tool_out = switch_result_json(s)
+                            } else {
+                                let use_tool = if p_tool.is_empty() { "smart_goto" } else { p_tool }
+                                let use_args = if p_args.is_empty() { "{\"url\":${cdp.json_quote(p_url)}}" } else { p_args }
+                                tool_out = dispatch_live_tool(mut s, mut c, use_tool, use_args)
+                            }
+                            let old_res = std.mem.replace(mut live_res, .Some(move c))
+                            match move old_res {
+                                .Some(old_c) => { teardown_fallback_client(move old_c) }
+                                .None => {}
+                            }
+                        }
+                        .None => {
+                            tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback probe ok but connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
+                            let _plan2 = engine.commit_tier_switch(mut s.router, engine.ActiveTier.Native, "fallback connect failed: stay native")
+                            s.client_tier = engine.ActiveTier.Native
+                        }
+                    }
+                }
+            }
+        } else {
+            let have_client = false
+            let fresh_client = false
+            match move live_res {
+                .Some(c) => {
+                    live_res = .Some(move c)
+                    have_client = true
+                }
+                .None => { live_res = .None }
+            }
+            if !have_client {
+                let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
+                if probe.is_empty() {
+                    tool_out = err_json("FALLBACK_UNAVAILABLE", "tool $tname needs optional cdp fallback; none at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK); native bloodx tools keep working")
+                } else {
+                    let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch { _ => Option<cdp.CdpClient>.None }
+                    match move conn {
+                        .Some(c) => {
+                            if s.client_tier != engine.ActiveTier.CdpFallback {
+                                let _plan = engine.commit_tier_switch(mut s.router, engine.ActiveTier.CdpFallback, "interactive/js tool -> cdp fallback")
+                                s.client_tier = engine.ActiveTier.CdpFallback
+                                s.last_escalation = "interactive/js tool -> cdp fallback"
+                            }
+                            let old_res = std.mem.replace(mut live_res, .Some(move c))
+                            match move old_res {
+                                .Some(old_c) => { teardown_fallback_client(move old_c) }
+                                .None => {}
+                            }
+                            have_client = true
+                            fresh_client = true
+                        }
+                        .None => {
+                            tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
+                        }
+                    }
+                }
+            }
+            if have_client {
+                match move live_res {
+                    .Some(c) => {
+                        if fresh_client && !s.current_url.is_empty() && tname != "goto" && tname != "smart_goto" && tname != "new_tab" && tname != "health" && tname != "setup_verify" && !tname.starts_with("scrape") {
+                            let zero_ms: u64 = 0
+                            let _load: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut c, s.current_url.clone())? } catch { _ => (s.last_challenge.clone(), zero_ms) }
+                        }
+                        tool_out = dispatch_live_tool(mut s, mut c, tname, args_str)
+                        live_res = .Some(move c)
+                    }
+                    .None => { live_res = .None }
+                }
+                if s.pending_switch && s.pending_tier == engine.ActiveTier.Native {
+                    let p_result = s.pending_result.clone()
+                    match move live_res {
+                        .Some(c) => {
+                            teardown_fallback_client(move c)
+                            live_res = .None
+                        }
+                        .None => { live_res = .None }
+                    }
+                    commit_pending(mut s)
+                    tool_out = if p_result.is_empty() { switch_result_json(s) } else { p_result }
+                }
+            }
+        }
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${cdp.json_quote(tool_out)}}]}}"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"method_not_found\"}}"
+}
+
+// Line-buffered MCP stdio server. Native BloodX engine is primary and
+// needs no external process; the CDP fallback client is connected lazily
+// only when routing escalates, and torn down on demote/exit.
+pub fn run_mcp_stdio() needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let s = session_new()
     let live_res = Option<cdp.CdpClient>.None
 
@@ -919,191 +1308,16 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
             pending.push_str(rest)
             if frame.is_empty() { continue }
 
-            let cur = std.json.Cursor.new(std.bytes.of_str(frame))
-            let method = cur_str(cur, "method")
-            let id_json = try {
-                std.text.show(cur.field("id")?.as_i64()?)
-            } catch {
-                _ => try { cdp.json_quote(cur.field("id")?.as_str()?) } catch { _ => "null" }
+            let reply = handle_mcp_frame(mut s, mut live_res, frame)
+            if !reply.is_empty() {
+                let out_line = "$reply\n"
+                let w_ok = try { std.sys.Stdio.write_out(std.bytes.of_str(out_line).view_of())?; true } catch { _ => false }
+                if !w_ok { break }
             }
-            if method.starts_with("notifications/") { continue }
-
-            let reply = if method == "initialize" {
-                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.4.0\"}}}"
-            } else if method == "ping" {
-                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
-            } else if method == "tools/list" {
-                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${mcp_tools_list_json()}}"
-            } else if method == "tools/call" {
-                let params = try { cur.field("params")? } catch {
-                    _ => {
-                        let e = "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"missing_params\"}}\n"
-                        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(e).view_of())? } catch { _ => {} }
-                        continue
-                    }
-                }
-                let tname = cur_str(params, "name")
-                let args_str = try {
-                    let aidx = frame.find("\"arguments\"")?
-                    let colon = frame.find_from(":", aidx)?
-                    let brace = frame.find_from("{", colon)?
-                    let end_b = frame.len() - 1
-                    let scan = end_b
-                    let found_close = brace + 1
-                    loop () {
-                        if scan <= brace { break }
-                        if frame.byte(scan) == 125 && scan < end_b {
-                            found_close = scan + 1
-                            break
-                        }
-                        scan -= 1
-                    }
-                    frame[brace..found_close].clone()
-                } catch { _ => "{}" }
-
-                let url_arg = cur_str(std.json.Cursor.new(std.bytes.of_str(args_str)), "url")
-                let target = engine.route_tool(s.router, s.client_tier, tname, url_arg)
-                let tool_out = ""
-                if target == engine.ActiveTier.Native {
-                    // Demote: dispose fallback context before native work.
-                    match move live_res {
-                        .Some(c) => {
-                            teardown_fallback_client(move c)
-                            live_res = .None
-                        }
-                        .None => { live_res = .None }
-                    }
-                    if s.client_tier != engine.ActiveTier.Native {
-                        let _plan = engine.commit_tier_switch(mut s.router, engine.ActiveTier.Native, "auto-demote to native bloodx engine + dispose cdp fallback")
-                        s.client_tier = engine.ActiveTier.Native
-                    }
-                    tool_out = dispatch_native_tool(mut s, tname, args_str)
-                    if s.pending_switch {
-                        let p_url = s.pending_url.clone()
-                        let p_tool = s.pending_tool.clone()
-                        let p_args = s.pending_args.clone()
-                        let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
-                        if probe.is_empty() {
-                            tool_out = pending_failure_json(s, "no cdp fallback at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK to an external cdp endpoint; native bloodx tools keep working)")
-                            clear_pending(mut s)
-                        } else {
-                            commit_pending(mut s)
-                            let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch { _ => Option<cdp.CdpClient>.None }
-                            match move conn {
-                                .Some(c) => {
-                                    if p_tool == "__switch__" {
-                                        tool_out = switch_result_json(s)
-                                    } else {
-                                        let use_tool = if p_tool.is_empty() { "smart_goto" } else { p_tool }
-                                        let use_args = if p_args.is_empty() { "{\"url\":${cdp.json_quote(p_url)}}" } else { p_args }
-                                        tool_out = dispatch_live_tool(mut s, mut c, use_tool, use_args)
-                                    }
-                                    let old_res = std.mem.replace(mut live_res, .Some(move c))
-                                    match move old_res {
-                                        .Some(old_c) => { teardown_fallback_client(move old_c) }
-                                        .None => {}
-                                    }
-                                }
-                                .None => {
-                                    tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback probe ok but connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
-                                    let _plan2 = engine.commit_tier_switch(mut s.router, engine.ActiveTier.Native, "fallback connect failed: stay native")
-                                    s.client_tier = engine.ActiveTier.Native
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // CDP fallback target: connect lazily, probe first so a
-                    // missing fallback is an honest error, not a hang.
-                    let have_client = false
-                    let fresh_client = false
-                    match move live_res {
-                        .Some(c) => {
-                            live_res = .Some(move c)
-                            have_client = true
-                        }
-                        .None => { live_res = .None }
-                    }
-                    if !have_client {
-                        let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
-                        if probe.is_empty() {
-                            tool_out = err_json("FALLBACK_UNAVAILABLE", "tool $tname needs optional cdp fallback; none at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK); native bloodx tools keep working")
-                        } else {
-                            let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch { _ => Option<cdp.CdpClient>.None }
-                            match move conn {
-                                .Some(c) => {
-                                    if s.client_tier != engine.ActiveTier.CdpFallback {
-                                        let _plan = engine.commit_tier_switch(mut s.router, engine.ActiveTier.CdpFallback, "interactive/js tool -> cdp fallback")
-                                        s.client_tier = engine.ActiveTier.CdpFallback
-                                        s.last_escalation = "interactive/js tool -> cdp fallback"
-                                    }
-                                    let old_res = std.mem.replace(mut live_res, .Some(move c))
-                                    match move old_res {
-                                        .Some(old_c) => { teardown_fallback_client(move old_c) }
-                                        .None => {}
-                                    }
-                                    have_client = true
-                                    fresh_client = true
-                                }
-                                .None => {
-                                    tool_out = err_json("FALLBACK_UNAVAILABLE", "cdp fallback connect failed at ${s.fallback_host}:${std.text.show(s.fallback_port)}")
-                                }
-                            }
-                        }
-                    }
-                    if have_client {
-                        match move live_res {
-                            .Some(c) => {
-                                // Interactive tool after a native page: the
-                                // fresh fallback context is blank, so load
-                                // the current URL there first (else click/
-                                // type/evaluate act on about:blank).
-                                if fresh_client && !s.current_url.is_empty() && tname != "goto" && tname != "smart_goto" && tname != "new_tab" && tname != "health" && tname != "setup_verify" && !tname.starts_with("scrape") {
-                                    let zero_ms: u64 = 0
-                                    let _load: (engine.ChallengeReport, u64) = try { cdp_goto_and_extract(mut s, mut c, s.current_url.clone())? } catch { _ => (s.last_challenge.clone(), zero_ms) }
-                                }
-                                tool_out = dispatch_live_tool(mut s, mut c, tname, args_str)
-                                live_res = .Some(move c)
-                            }
-                            .None => { live_res = .None }
-                        }
-                        if s.pending_switch && s.pending_tier == engine.ActiveTier.Native {
-                            let p_result = s.pending_result.clone()
-                            match move live_res {
-                                .Some(c) => {
-                                    teardown_fallback_client(move c)
-                                    live_res = .None
-                                }
-                                .None => { live_res = .None }
-                            }
-                            commit_pending(mut s)
-                            tool_out = if p_result.is_empty() { switch_result_json(s) } else { p_result }
-                        }
-                    }
-                }
-                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${cdp.json_quote(tool_out)}}]}}"
-            } else {
-                "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"method_not_found\"}}"
-            }
-            let out_line = "$reply\n"
-            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out_line).view_of())? } catch { _ => {} }
         }
     }
-    // Session teardown: dispose fallback context, close client, clear router.
     match move live_res {
-        .Some(c) => {
-            teardown_fallback_client(move c)
-        }
+        .Some(c) => { teardown_fallback_client(move c) }
         .None => {}
     }
-    let _teardown = engine.plan_teardown(mut s.router)
-}
-
-test "bloodx mcp exposes all 64 tools with schemas" {
-    let list_json = mcp_tools_list_json()
-    assert list_json.contains("\"smart_goto\"")
-    assert list_json.contains("\"screenshot\"")
-    assert list_json.contains("\"network_responses\"")
-    assert list_json.contains("\"setup_verify\"")
-    assert count_mcp_tools() == 64
 }

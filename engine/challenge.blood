@@ -24,6 +24,7 @@ pub enum ChallengeKind {
     GeoSplash,
     EmptySpaShell,
     UnsupportedBrowser,
+    RateLimit,
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -168,8 +169,17 @@ pub fn classify_page(
         }
     }
 
+    if status == 429 {
+        return ChallengeReport {
+            kind: ChallengeKind.RateLimit,
+            action: ChallengeAction.FastFailReport,
+            fast_fail: true,
+            reason: "HTTP 429 rate limit; fast-fail",
+        }
+    }
+
     // Geo-splash / consent interstitial (e.g. BestBuy country selector, EU consent)
-    if body.contains("choose a country") || body.contains("select your country") || body.contains("before you continue to google") {
+    if body.contains("choose a country") || body.contains("choose your country") || body.contains("select your country") || body.contains("select your region") || body.contains("before you continue to google") {
         return ChallengeReport {
             kind: ChallengeKind.GeoSplash,
             action: ChallengeAction.DismissGeoSplash,

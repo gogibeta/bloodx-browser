@@ -296,3 +296,143 @@ test "isolated contexts enforce backpressure <=16, bounded ring buffers, and zer
     assert eng.contexts[eng.active_idx].network_log.len() <= 64
     assert eng.contexts[eng.active_idx].history.len() <= 32
 }
+
+pub fn context_console_logs(eng: BrowserEngine) -> Vec<str> {
+    if eng.contexts.is_empty() { return [] }
+    eng.contexts[eng.active_idx].realm.console_logs.clone()
+}
+
+pub fn context_dialogs(eng: BrowserEngine) -> Vec<str> {
+    if eng.contexts.is_empty() { return [] }
+    eng.contexts[eng.active_idx].realm.dialogs.clone()
+}
+
+pub fn context_clear_devtools(mut eng: BrowserEngine) {
+    if eng.contexts.is_empty() { return }
+    let idx = eng.active_idx
+    eng.contexts[idx].realm.console_logs = []
+    eng.contexts[idx].realm.dialogs = []
+    eng.contexts[idx].network_log = []
+}
+
+pub fn context_scroll_by(mut eng: BrowserEngine, dy: i64) -> i64 {
+    if eng.contexts.is_empty() { return 0 }
+    let idx = eng.active_idx
+    eng.contexts[idx].realm.scroll_y += dy
+    if eng.contexts[idx].realm.scroll_y < 0 { eng.contexts[idx].realm.scroll_y = 0 }
+    eng.contexts[idx].realm.scroll_y
+}
+
+pub fn context_set_cookie_str(mut eng: BrowserEngine, cookie_hdr: str) {
+    if eng.contexts.is_empty() { return }
+    eng.contexts[eng.active_idx].realm.cookie_str = cookie_hdr.clone()
+}
+
+pub fn context_record_network(mut eng: BrowserEngine, url: str, status: u64, content_type: str, body_len: u64) {
+    if eng.contexts.is_empty() { return }
+    let idx = eng.active_idx
+    if eng.contexts[idx].network_log.len() >= 64 {
+        eng.contexts[idx].network_log = []
+    }
+    let rid = "nat-${std.text.show(eng.next_seq)}"
+    eng.next_seq += 1
+    eng.contexts[idx].network_log.push(NetworkEntry {
+        request_id: rid,
+        url: url.clone(),
+        status: status,
+        content_type: content_type.clone(),
+        body_len: body_len,
+    })
+}
+
+pub fn context_network_log(eng: BrowserEngine) -> Vec<NetworkEntry> {
+    if eng.contexts.is_empty() { return [] }
+    eng.contexts[eng.active_idx].network_log.clone()
+}
+
+// Finds a DOM node by @N, [eN], #id, or tag name (piercing #shadow and iframe children).
+fn find_node_by_selector(doc: DomDocument, raw_sel: str) -> Option<u64> {
+    let s = raw_sel.trim()
+    if s.starts_with("@") {
+        let n = try { std.num.parse_u64(s[1..s.len()])? } catch { _ => 0 }
+        if n > 0 && n <= doc.interactive_ids.len() { return .Some(doc.interactive_ids[n - 1]) }
+    }
+    if s.starts_with("[e") && s.ends_with("]") {
+        let n = try { std.num.parse_u64(s[2..s.len() - 1])? } catch { _ => 0 }
+        if n > 0 && n <= doc.interactive_ids.len() { return .Some(doc.interactive_ids[n - 1]) }
+    }
+    if s.starts_with("#") {
+        if query_selector_id(doc, s) is .Some(nid) { return .Some(nid) }
+    }
+    let low = ascii_lower(s)
+    loop (i: u64 = 0) {
+        if i >= doc.nodes.len() { break }
+        if ascii_lower(doc.nodes[i].tag) == low { return .Some(i) }
+        continue(i + 1)
+    }
+    .None
+}
+
+pub fn context_fill_selector(mut eng: BrowserEngine, sel: str, val: str) -> bool {
+    if eng.contexts.is_empty() { return false }
+    let idx = eng.active_idx
+    if find_node_by_selector(eng.contexts[idx].doc, sel) is .Some(nid) {
+        eng.contexts[idx].doc.nodes[nid].value = val.clone()
+        return true
+    }
+    false
+}
+
+pub fn context_check_selector(mut eng: BrowserEngine, sel: str) -> (bool, bool) {
+    if eng.contexts.is_empty() { return (false, false) }
+    let idx = eng.active_idx
+    if find_node_by_selector(eng.contexts[idx].doc, sel) is .Some(nid) {
+        let next = !eng.contexts[idx].doc.nodes[nid].checked
+        eng.contexts[idx].doc.nodes[nid].checked = next
+        return (true, next)
+    }
+    (false, false)
+}
+
+// Clicks a node natively: runs onclick JS if present, returns (found, href_to_follow).
+pub fn context_click_selector(mut eng: BrowserEngine, sel: str) -> (bool, str) {
+    if eng.contexts.is_empty() { return (false, "") }
+    let idx = eng.active_idx
+    if find_node_by_selector(eng.contexts[idx].doc, sel) is .Some(nid) {
+        let href = ""
+        let onclick = ""
+        let attrs = eng.contexts[idx].doc.nodes[nid].attrs.clone()
+        loop (a: u64 = 0) {
+            if a >= attrs.len() { break }
+            let k = ascii_lower(attrs[a].name)
+            if k == "href" { href = attrs[a].value.clone() }
+            if k == "onclick" { onclick = attrs[a].value.clone() }
+            continue(a + 1)
+        }
+        if !onclick.is_empty() {
+            let _ = js_eval(mut eng.contexts[idx].realm, mut eng.contexts[idx].doc, eng.profile, onclick)
+        }
+        return (true, href)
+    }
+    (false, "")
+}
+
+pub fn context_dom_nodes_count(eng: BrowserEngine) -> u64 {
+    if eng.contexts.is_empty() { return 0 }
+    eng.contexts[eng.active_idx].doc.nodes.len()
+}
+
+pub fn context_scripts_executed(eng: BrowserEngine) -> u64 {
+    if eng.contexts.is_empty() { return 0 }
+    eng.contexts[eng.active_idx].realm.scripts_executed
+}
+
+pub fn context_webgl(eng: BrowserEngine) -> WebGlContext {
+    if eng.contexts.is_empty() { return webgl_new(1, 1, "webgl2") }
+    eng.contexts[eng.active_idx].realm.webgl.clone()
+}
+
+pub fn context_webgl_draws(eng: BrowserEngine) -> u64 {
+    if eng.contexts.is_empty() { return 0 }
+    eng.contexts[eng.active_idx].realm.webgl.draw_calls
+}

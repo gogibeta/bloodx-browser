@@ -1,0 +1,158 @@
+namespace engine
+
+// BloodX Native RFC 6265-style Cookie Jar (pure Blood, caps: []).
+// Supports Set-Cookie ingestion, domain/path matching, Cookie header synthesis,
+// upsert/clear, and JSON serialization for profile & file persistence.
+
+@derive(Eq, Show, std.Json)
+pub struct JarCookie {
+    pub name: str,
+    pub value: str,
+    pub domain: str,
+    pub path: str,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CookieJar {
+    pub cookies: Vec<JarCookie>,
+}
+
+pub fn cookie_jar_new() -> CookieJar {
+    CookieJar { cookies: Vec.new<JarCookie>() }
+}
+
+fn normalize_domain(d: str) -> str {
+    let low = ascii_lower(d.trim())
+    if low.starts_with(".") { low[1..low.len()].clone() } else { low }
+}
+
+fn domain_matches(cookie_domain: str, req_host: str) -> bool {
+    let cd = normalize_domain(cookie_domain)
+    let rh = normalize_domain(req_host)
+    if cd.is_empty() || rh.is_empty() { return false }
+    if cd == rh { return true }
+    rh.ends_with(".$cd")
+}
+
+fn path_matches(cookie_path: str, req_path: str) -> bool {
+    if cookie_path.is_empty() || cookie_path == "/" { return true }
+    req_path.starts_with(cookie_path)
+}
+
+pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool) {
+    let n = name.trim()
+    if n.is_empty() { return }
+    let d = normalize_domain(domain)
+    let p = if path.trim().is_empty() { "/" } else { path.trim() }
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        if jar.cookies[i].name == n && jar.cookies[i].domain == d && jar.cookies[i].path == p {
+            jar.cookies[i].value = value.clone()
+            jar.cookies[i].secure = secure
+            jar.cookies[i].http_only = http_only
+            return
+        }
+        continue(i + 1)
+    }
+    if jar.cookies.len() >= 256 {
+        return
+    }
+    jar.cookies.push(JarCookie {
+        name: n.clone(),
+        value: value.clone(),
+        domain: d,
+        path: p.clone(),
+        secure: secure,
+        http_only: http_only,
+    })
+}
+
+pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str) {
+    let parts = header_val.split(";")
+    if parts.is_empty() { return }
+    let first = parts[0].trim()
+    let eq = try { first.find("=")? } catch { _ => first.len() }
+    if eq == 0 || eq >= first.len() { return }
+    let name = first[0..eq].trim()
+    let value = first[eq + 1..first.len()].trim()
+    let domain = req_host.clone()
+    let path = "/"
+    let secure = false
+    let http_only = false
+    loop (i: u64 = 1) {
+        if i >= parts.len() { break }
+        let attr = parts[i].trim()
+        let low = ascii_lower(attr)
+        if low == "secure" {
+            secure = true
+        } else if low == "httponly" {
+            http_only = true
+        } else if low.starts_with("domain=") {
+            domain = attr[7..attr.len()].trim()
+        } else if low.starts_with("path=") {
+            path = attr[5..attr.len()].trim()
+        }
+        continue(i + 1)
+    }
+    jar_set_cookie(mut jar, name, value, domain, path, secure, http_only)
+}
+
+pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
+    let pairs: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        let c = jar.cookies[i]
+        if (!c.secure || is_https) && domain_matches(c.domain, req_host) && path_matches(c.path, req_path) {
+            pairs.push("${c.name}=${c.value}")
+        }
+        continue(i + 1)
+    }
+    std.text.join(pairs, "; ")
+}
+
+pub fn jar_clear(mut jar: CookieJar) {
+    jar.cookies = Vec.new<JarCookie>()
+}
+
+pub fn jar_to_json(jar: CookieJar) -> str {
+    std.json.encode(jar.cookies)
+}
+
+pub fn jar_from_json(raw: str) -> CookieJar {
+    let jar = cookie_jar_new()
+    let cur = std.json.Cursor.new(std.bytes.of_str(raw))
+    let arr_cur = try { cur.field("result")?.field("cookies")? } catch { _ => cur }
+    loop (i: u64 = 0) {
+        if i >= 256 { break }
+        let c = try { arr_cur.index(i)? } catch { _ => break }
+        let name = try { c.field("name")?.as_str()? } catch { _ => "" }
+        let value = try { c.field("value")?.as_str()? } catch { _ => "" }
+        let domain = try { c.field("domain")?.as_str()? } catch { _ => "" }
+        let path = try { c.field("path")?.as_str()? } catch { _ => "/" }
+        let secure = try { c.field("secure")?.as_bool()? } catch { _ => false }
+        let http_only = try { c.field("http_only")?.as_bool()? } catch { _ => false }
+        if !name.is_empty() && !domain.is_empty() {
+            jar_set_cookie(mut jar, name, value, domain, path, secure, http_only)
+        }
+        continue(i + 1)
+    }
+    jar
+}
+
+test "native cookie jar ingests Set-Cookie, matches domain/path, and round-trips JSON" {
+    let jar = cookie_jar_new()
+    jar_ingest_set_cookie(mut jar, "sid=abc123; Path=/; Domain=.example.com; Secure; HttpOnly", "www.example.com")
+    jar_ingest_set_cookie(mut jar, "theme=dark; Path=/app", "www.example.com")
+    assert jar.cookies.len() == 2
+    let hdr_https = jar_cookie_header(jar, "www.example.com", "/app/home", true)
+    assert hdr_https.contains("sid=abc123")
+    assert hdr_https.contains("theme=dark")
+    let hdr_http = jar_cookie_header(jar, "www.example.com", "/app/home", false)
+    assert !hdr_http.contains("sid=abc123")
+    assert hdr_http.contains("theme=dark")
+    let encoded = jar_to_json(jar)
+    let jar2 = jar_from_json(encoded)
+    assert jar2.cookies.len() == 2
+}

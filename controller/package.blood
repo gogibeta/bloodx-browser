@@ -1,11 +1,12 @@
 Package {
     name: "controller"
-    version: "0.4.0"
+    version: "0.6.0"
     entry: "controller.main"
     deps: [
         Dep { name: "engine" }
         Dep { name: "cdp" }
         Dep { name: "html", source: .Blood }
         Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

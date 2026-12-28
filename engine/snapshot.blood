@@ -434,3 +434,47 @@ test "compact_snapshot strips generic wrapper noise" {
     assert compact.contains("[e1]")
     assert compact.contains("[e2]")
 }
+
+// Line-oriented compact snapshot diff for detecting DOM changes between actions.
+pub fn snapshot_diff(prev: str, next: str) -> str {
+    let p_lines = prev.lines()
+    let n_lines = next.lines()
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let added: u64 = 0
+    let removed: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= p_lines.len() { break }
+        let l = p_lines[i]
+        if !l.trim().is_empty() && !n_lines.contains(l) {
+            out.push_str("- ")
+            out.push_str(l)
+            out.push_byte(10)
+            removed += 1
+        }
+        continue(i + 1)
+    }
+    loop (j: u64 = 0) {
+        if j >= n_lines.len() { break }
+        let l = n_lines[j]
+        if !l.trim().is_empty() && !p_lines.contains(l) {
+            out.push_str("+ ")
+            out.push_str(l)
+            out.push_byte(10)
+            added += 1
+        }
+        continue(j + 1)
+    }
+    let body = try { out.to_str()? } catch { _ => "" }
+    "{\"changed\":${if added > 0 || removed > 0 { "true" } else { "false" }},\"added\":${std.text.show(added)},\"removed\":${std.text.show(removed)},\"diff\":${std.json.encode(body)}}"
+}
+
+test "snapshot_diff detects added and removed lines" {
+    let a = "- document Home\n  - button [@1] \"Login\" [e1]"
+    let b = "- document Home\n  - button [@1] \"Logout\" [e1]\n  - link [@2] \"Profile\" [e2]"
+    let d = snapshot_diff(a, b)
+    assert d.contains("\"changed\":true")
+    assert d.contains("\"added\":2")
+    assert d.contains("\"removed\":1")
+    let same = snapshot_diff(a, a)
+    assert same.contains("\"changed\":false")
+}

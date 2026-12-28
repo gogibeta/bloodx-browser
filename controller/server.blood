@@ -1,0 +1,284 @@
+namespace controller
+
+// BloodX Pure-Blood HTTP Multi-Session MCP Server + Interactive Headed Live-View UI.
+//
+// Endpoints:
+//   POST   /mcp                 - Streamable HTTP MCP JSON-RPC 2.0 with Mcp-Session-Id
+//   DELETE /mcp                 - Close/evict an active Mcp-Session-Id session
+//   GET    /health              - Live health JSON (sessions, tools, PSS/RSS, tier)
+//   GET    /api/state           - Active session state JSON (URL, title, snapshot, cookies, console, network, WebGL)
+//   GET    /api/sessions        - List all isolated HTTP MCP sessions
+//   GET    /api/screenshot.png  - Live native PNG screenshot (including composited WebGL canvas)
+//   POST   /api/action          - Interactive live-view control (goto, back, forward, reload, click, fill, eval, webgl_demo)
+//   GET    /                    - Interactive Headed Live-View UI
+//   GET    /live                - Alias of /
+
+fn http_response(status: str, content_type: str, extra_headers: str, body: str) -> str {
+    let clen = std.text.show(body.len())
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: $clen\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Mcp-Session-Id\r\nAccess-Control-Expose-Headers: Mcp-Session-Id\r\nConnection: close\r\n$extra_headers\r\n$body"
+}
+
+fn http_binary_response(status: str, content_type: str, payload: Vec<u8>) -> std.bytes.Bytes {
+    let hdr = "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${std.text.show(payload.len())}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+    let out = std.bytes.Bytes.with_capacity(hdr.len() + payload.len())
+    out.push_str(hdr)
+    out.push_bytes(payload.view_of())
+    out
+}
+
+fn extract_http_header(headers_block: str, name_low: str) -> str {
+    let lines = headers_block.lines()
+    loop (i: u64 = 0) {
+        if i >= lines.len() { break }
+        let line = lines[i].trim()
+        let colon = try { line.find(":")? } catch { _ => line.len() }
+        if colon < line.len() {
+            let k = engine.ascii_lower(line[0..colon].trim())
+            if k == name_low {
+                return line[colon + 1..line.len()].trim()
+            }
+        }
+        continue(i + 1)
+    }
+    ""
+}
+
+fn find_session_idx(sessions: Vec<BrowserSession>, sid: str) -> i64 {
+    if sid.is_empty() { return -1 }
+    loop (i: u64 = 0) {
+        if i >= sessions.len() { break }
+        if sessions[i].session_id == sid { return i.to_i64() }
+        continue(i + 1)
+    }
+    -1
+}
+
+fn latest_active_idx(sessions: Vec<BrowserSession>) -> u64 {
+    if sessions.is_empty() { return 0 }
+    let i = sessions.len()
+    loop () {
+        if i == 0 { break }
+        let idx = i - 1
+        if !sessions[idx].session_id.is_empty() { return idx }
+        i = idx
+        continue
+    }
+    0
+}
+
+fn sessions_list_json(sessions: Vec<BrowserSession>) -> str {
+    let parts: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= sessions.len() { break }
+        if !sessions[i].session_id.is_empty() {
+            let s = sessions[i]
+            let row = "{\"session_id\":${cdp.json_quote(s.session_id)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"cookies\":${std.text.show(s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(s.native_ctx))},\"path\":${cdp.json_quote(path_label(s.client_tier))}}"
+            parts.push(row)
+        }
+        continue(i + 1)
+    }
+    let joined = std.text.join(parts, ",")
+    "{\"ok\":true,\"sessions\":[$joined]}"
+}
+
+fn live_view_html(s: BrowserSession, port: u16, session_count: u64) -> str {
+    let p_str = std.text.show(port)
+    let sc_str = std.text.show(session_count)
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>BloodX v0.6.0 Headed Live View</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#0d1117;color:#e6edf3}header{background:#161b22;border-bottom:1px solid #30363d;padding:12px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}header h1{margin:0;font-size:16px;color:#58a6ff;margin-right:10px}input,button{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px}button{background:#21262d;cursor:pointer}button:hover{background:#30363d}button.primary{background:#238636;border-color:#2ea043}main{display:grid;grid-template-columns:500px 1fr;gap:16px;padding:16px 20px}@media(max-width:960px){main{grid-template-columns:1fr}}.panel{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}.viewport{width:100%;border-radius:6px;border:1px solid #30363d;background:#000}pre{background:#0d1117;padding:10px;border-radius:6px;overflow:auto;max-height:320px;font-size:12px;border:1px solid #30363d;margin:8px 0 0}.tabs{display:flex;gap:6px;margin-bottom:8px}.meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:#8b949e;margin:8px 0}</style></head><body><header><h1>BloodX Live View</h1><button onclick=\"act('back')\">Back</button><button onclick=\"act('forward')\">Fwd</button><button onclick=\"act('reload')\">Reload</button><input id=\"urlbar\" style=\"flex:1;min-width:220px\" value=\"${s.current_url}\" placeholder=\"https://example.com\"><button class=\"primary\" onclick=\"goUrl()\">Go</button><button onclick=\"act('webgl_demo')\">WebGL Demo</button></header><main><div class=\"panel\"><div><b>Native Viewport (480x300 PNG + WebGL)</b></div><div class=\"meta\"><span>Port: $p_str</span><span>Sessions: <b id=\"sc\">$sc_str</b></span><span>Path: <b id=\"path\">${path_label(s.client_tier)}</b></span><span>WebGL Draws: <b id=\"gl\">0</b></span></div><img id=\"vp\" class=\"viewport\" src=\"/api/screenshot.png\" alt=\"BloodX Native Viewport\"><div style=\"margin-top:10px;display:flex;gap:6px\"><input id=\"jsin\" style=\"flex:1\" placeholder=\"JS / WebGL eval (e.g. gl.getParameter('RENDERER'))\"><button onclick=\"runJs()\">Eval</button></div><pre id=\"jsout\" style=\"max-height:72px\">Ready (Native Pure-Blood Engine)</pre></div><div class=\"panel\"><div class=\"tabs\"><button onclick=\"showTab('snap')\">Snapshot</button><button onclick=\"showTab('console')\">Console</button><button onclick=\"showTab('net')\">Network</button><button onclick=\"showTab('sess')\">Sessions</button></div><div class=\"meta\"><span>Title: <b id=\"t\">${s.current_title}</b></span><span>Cookies: <b id=\"ck\">0</b></span></div><pre id=\"out\">${engine.cap_str(s.last_snapshot, 4000)}</pre></div></main><script>let curTab='snap',lastState={};function renderTab(){const o=document.getElementById('out');if(curTab==='snap')o.textContent=lastState.snapshot||'(empty)';else if(curTab==='console')o.textContent=lastState.console||'(no console logs)';else if(curTab==='net')o.textContent=lastState.network||'(no network entries)';else o.textContent=JSON.stringify(lastState.sessions||[],null,2);}function showTab(t){curTab=t;renderTab();}async function refresh(){try{const r=await fetch('/api/state');lastState=await r.json();const rs=await fetch('/api/sessions');const js=await rs.json();lastState.sessions=js.sessions||[];document.getElementById('t').textContent=lastState.title||'';document.getElementById('path').textContent=lastState.path||'native';document.getElementById('sc').textContent=lastState.active_sessions||1;document.getElementById('gl').textContent=lastState.webgl_draws||0;document.getElementById('ck').textContent=lastState.cookies||0;document.getElementById('vp').src='/api/screenshot.png?t='+Date.now();renderTab();}catch(e){}}async function act(a,extra){const body=Object.assign({action:a},extra||{});const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();document.getElementById('jsout').textContent=JSON.stringify(j).slice(0,260);refresh();}function goUrl(){act('goto',{url:document.getElementById('urlbar').value});}function runJs(){act('eval',{expression:document.getElementById('jsin').value});}setInterval(refresh,2500);refresh();</script></body></html>"
+}
+
+pub fn run_mcp_http_server(port: u16) needs { http.Client, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr { addr: 0x7f000001 },
+        port: port,
+    }
+    let opts = std.sys.ListenOptions {
+        reuse_addr: true,
+        reuse_port: false,
+        backlog: 128,
+        v6_only: .None,
+    }
+    let listener = std.sys.Net.listen(addr, opts)?
+    let banner = "bloodx v0.6.0 http mcp + headed live-view listening on http://127.0.0.1:${std.text.show(port)} (POST /mcp, DELETE /mcp, GET /health, GET /live, GET /api/screenshot.png)\n"
+    std.sys.Stdio.eprintln(banner)
+
+    let sessions: Vec<BrowserSession> = []
+    let default_s = session_new()
+    default_s.session_id = "bx-sess-0"
+    default_s.headed_port = port
+    sessions.push(default_s)
+    let next_sess_num: u64 = 1
+    let live_res = Option<cdp.CdpClient>.None
+    let running = true
+
+    loop () {
+        if !running { break }
+        let conn = try { std.sys.Net.accept(listener)? } catch { _ => continue }
+        let raw = std.bytes.Bytes.with_capacity(8192)
+        let tmp = std.bytes.Bytes.with_capacity(4096)
+        let header_end: u64 = 0
+        let content_len: u64 = 0
+        let got_headers = false
+        loop (reads: u64 = 0) {
+            if reads > 128 || raw.len() > 1048576 { break }
+            tmp.clear()
+            let n = try { std.sys.Net.recv_upto(conn, mut tmp, 4096)? } catch { _ => 0 }
+            if n == 0 { break }
+            raw.push_bytes(tmp.view_of())
+            let s_now = try { raw.to_str()? } catch { _ => "" }
+            if !got_headers {
+                let hend = try { s_now.find("\r\n\r\n")? } catch { _ => s_now.len() }
+                if hend < s_now.len() {
+                    got_headers = true
+                    header_end = hend + 4
+                    let cl_str = extract_http_header(s_now[0..hend], "content-length")
+                    content_len = try { std.num.parse_u64(cl_str)? } catch { _ => 0 }
+                }
+            }
+            if got_headers && raw.len() >= header_end + content_len { break }
+            continue(reads + 1)
+        }
+
+        let req_str = try { raw.to_str()? } catch { _ => "" }
+        let hend = try { req_str.find("\r\n\r\n")? } catch { _ => req_str.len() }
+        let hdr_part = if hend < req_str.len() { req_str[0..hend] } else { req_str }
+        let body_part = if hend + 4 <= req_str.len() { req_str[hend + 4..req_str.len()].trim() } else { "" }
+
+        let first_nl = try { hdr_part.find("\r\n")? } catch { _ => hdr_part.len() }
+        let req_line = hdr_part[0..first_nl].clone()
+        let rparts = req_line.split(" ")
+        let verb = if rparts.len() >= 1 { rparts[0].trim() } else { "GET" }
+        let raw_path = if rparts.len() >= 2 { rparts[1].trim() } else { "/" }
+        let qpos = try { raw_path.find("?")? } catch { _ => raw_path.len() }
+        let req_path = raw_path[0..qpos].clone()
+        let req_sid = extract_http_header(hdr_part, "mcp-session-id")
+
+        if verb == "GET" && req_path == "/api/screenshot.png" {
+            let sidx = find_session_idx(sessions, req_sid)
+            let uidx = if sidx >= 0 { sidx.to_u64() } else { latest_active_idx(sessions) }
+            let cur_s = sessions[uidx]
+            let png = engine.render_page_png_bytes(cur_s.current_url, cur_s.current_title, cur_s.current_text, cur_s.native_page, engine.context_webgl(cur_s.native_ctx))
+            let bin_resp = http_binary_response("200 OK", "image/png", png)
+            let _ = try { std.sys.Net.send(conn, bin_resp.view_of())? } catch { _ => () }
+            let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+            continue
+        }
+
+        let resp = if verb == "OPTIONS" {
+            http_response("204 No Content", "text/plain", "", "")
+        } else if verb == "GET" && req_path == "/health" {
+            let mem = read_self_mem()
+            let alive: u64 = 0
+            loop (k: u64 = 0) {
+                if k >= sessions.len() { break }
+                if !sessions[k].session_id.is_empty() { alive += 1 }
+                continue(k + 1)
+            }
+            let hjson = "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.6.0\",\"transport\":\"http-mcp\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"active_sessions\":${std.text.show(alive)},\"headed_port\":${std.text.show(port)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+            http_response("200 OK", "application/json", "", hjson)
+        } else if verb == "GET" && req_path == "/api/sessions" {
+            http_response("200 OK", "application/json", "", sessions_list_json(sessions))
+        } else if verb == "GET" && req_path == "/api/state" {
+            let sidx = find_session_idx(sessions, req_sid)
+            let uidx = if sidx >= 0 { sidx.to_u64() } else { latest_active_idx(sessions) }
+            let cur_s = sessions[uidx]
+            let clog = std.text.join(engine.context_console_logs(cur_s.native_ctx), "\n")
+            let nlog = std.json.encode(engine.context_network_log(cur_s.native_ctx))
+            let sjson = "{\"ok\":true,\"session_id\":${cdp.json_quote(cur_s.session_id)},\"active_sessions\":${std.text.show(sessions.len())},\"url\":${cdp.json_quote(cur_s.current_url)},\"title\":${cdp.json_quote(cur_s.current_title)},\"path\":${cdp.json_quote(path_label(cur_s.client_tier))},\"cookies\":${std.text.show(cur_s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(cur_s.native_ctx))},\"webgl_renderer\":${cdp.json_quote(engine.webgl_get_parameter(engine.context_webgl(cur_s.native_ctx), "RENDERER"))},\"console\":${cdp.json_quote(engine.cap_str(clog, 2000))},\"network\":${cdp.json_quote(engine.cap_str(nlog, 2000))},\"snapshot\":${cdp.json_quote(engine.cap_str(cur_s.last_snapshot, 4000))}}"
+            http_response("200 OK", "application/json", "", sjson)
+        } else if verb == "POST" && req_path == "/api/action" {
+            let sidx = find_session_idx(sessions, req_sid)
+            let uidx = if sidx >= 0 { sidx.to_u64() } else { latest_active_idx(sessions) }
+            let acur = std.json.Cursor.new(std.bytes.of_str(body_part))
+            let act = cur_str(acur, "action")
+            let out_json = if act == "goto" {
+                let u = cur_str(acur, "url")
+                native_navigate(mut sessions[uidx], u, false, true, body_part)
+            } else if act == "webgl_demo" {
+                let demo = "canvas.getContext('webgl2'); gl.clearColor(0.05, 0.08, 0.14, 1.0); gl.clear(16384); gl.bufferData([0,0.85,0,1,0.2,0.2, -0.85,-0.8,0,0.2,1,0.4, 0.85,-0.8,0,0.2,0.5,1]); gl.drawArrays('TRIANGLES', 0, 3); gl.getParameter('RENDERER')"
+                dispatch_native_tool(mut sessions[uidx], "eval", "{\"expression\":${cdp.json_quote(demo)}}")
+            } else if act == "eval" || act == "back" || act == "forward" || act == "reload" || act == "click" || act == "fill" {
+                dispatch_native_tool(mut sessions[uidx], act, body_part)
+            } else {
+                "{\"ok\":false,\"error\":\"UNKNOWN_ACTION\"}"
+            }
+            http_response("200 OK", "application/json", "", out_json)
+        } else if verb == "GET" && (req_path == "/" || req_path == "/live") {
+            let idx = latest_active_idx(sessions)
+            let html = live_view_html(sessions[idx], port, sessions.len())
+            http_response("200 OK", "text/html; charset=utf-8", "", html)
+        } else if verb == "DELETE" && req_path == "/mcp" {
+            let sidx = find_session_idx(sessions, req_sid)
+            if sidx > 0 {
+                let uidx = sidx.to_u64()
+                sessions[uidx].session_id = ""
+                sessions[uidx].current_url = ""
+                sessions[uidx].current_html = ""
+                sessions[uidx].current_text = ""
+            }
+            let alive: u64 = 0
+            loop (k: u64 = 0) {
+                if k >= sessions.len() { break }
+                if !sessions[k].session_id.is_empty() { alive += 1 }
+                continue(k + 1)
+            }
+            http_response("200 OK", "application/json", "", "{\"ok\":true,\"closed\":${cdp.json_quote(req_sid)},\"active_sessions\":${std.text.show(alive)}}")
+        } else if verb == "POST" && req_path == "/mcp" {
+            let cur_req = std.json.Cursor.new(std.bytes.of_str(body_part))
+            let rpc_method = cur_str(cur_req, "method")
+            let target_idx: i64 = find_session_idx(sessions, req_sid)
+            let assigned_sid = req_sid.clone()
+            if target_idx < 0 {
+                if rpc_method == "initialize" || req_sid.is_empty() {
+                    assigned_sid = "bx-sess-${std.text.show(next_sess_num)}"
+                    next_sess_num += 1
+                    let reuse: i64 = -1
+                    loop (k: u64 = 1) {
+                        if k >= sessions.len() { break }
+                        if sessions[k].session_id.is_empty() {
+                            reuse = k.to_i64()
+                            break
+                        }
+                        continue(k + 1)
+                    }
+                    let ns = session_new()
+                    ns.session_id = assigned_sid.clone()
+                    ns.headed_port = port
+                    if reuse >= 0 {
+                        sessions[reuse.to_u64()] = ns
+                        target_idx = reuse
+                    } else if sessions.len() < 16 {
+                        sessions.push(ns)
+                        target_idx = (sessions.len() - 1).to_i64()
+                    } else {
+                        sessions[1] = ns
+                        target_idx = 1
+                    }
+                } else {
+                    target_idx = 0
+                    assigned_sid = sessions[0].session_id.clone()
+                }
+            }
+            let uidx = target_idx.to_u64()
+            sessions[uidx].active_sessions = sessions.len()
+            sessions[uidx].headed_port = port
+            let rpc_reply = handle_mcp_frame(mut sessions[uidx], mut live_res, body_part)
+            let hdr_sid = "Mcp-Session-Id: $assigned_sid\r\n"
+            if rpc_reply.is_empty() {
+                http_response("202 Accepted", "application/json", hdr_sid, "{}")
+            } else {
+                http_response("200 OK", "application/json", hdr_sid, rpc_reply)
+            }
+        } else {
+            http_response("404 Not Found", "application/json", "", "{\"ok\":false,\"error\":\"NOT_FOUND\"}")
+        }
+
+        let _ = try { std.sys.Net.send(conn, std.bytes.of_str(resp).view_of())? } catch { _ => () }
+        let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+    }
+    match move live_res {
+        .Some(c) => { teardown_fallback_client(move c) }
+        .None => {}
+    }
+    let _ = try { std.sys.Net.close(move listener)? } catch { _ => () }
+}

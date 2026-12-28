@@ -155,11 +155,11 @@ pub fn should_escalate(report: ChallengeReport, text_len: u64, script_count: u64
     if report.kind != ChallengeKind.None {
         return EscalationDecision { escalate: true, reason: "challenge on native path: ${report.reason}" }
     }
-    if text_len < 100 {
-        return EscalationDecision { escalate: true, reason: "thin native page (<100 chars) -> cdp fallback" }
+    if text_len < 300 {
+        return EscalationDecision { escalate: true, reason: "thin native page (<300 chars) -> cdp fallback" }
     }
-    if text_len < 300 && script_count >= 3 {
-        return EscalationDecision { escalate: true, reason: "thin JS shell on native path (<300 chars, >=3 scripts) -> cdp fallback" }
+    if text_len < 600 && script_count >= 3 {
+        return EscalationDecision { escalate: true, reason: "thin JS shell on native path (<600 chars, >=3 scripts) -> cdp fallback" }
     }
     EscalationDecision { escalate: false, reason: "rich native page: stay on bloodx engine" }
 }
@@ -237,14 +237,10 @@ pub fn plan_teardown(mut state: RouterState) -> TransitionPlan {
 
 // Tools the native BloodX engine serves itself (no external CDP needed).
 pub fn is_native_tool(name: str) -> bool {
-    name == "goto" || name == "smart_goto" || name == "back" || name == "forward"
-        || name == "reload" || name == "text" || name == "markdown" || name == "html"
-        || name == "snapshot" || name == "links" || name == "images" || name == "headings"
-        || name == "forms" || name == "find" || name == "table_rows" || name == "extract"
-        || name == "captcha_status" || name == "health" || name == "setup_verify"
-        || name == "tabs" || name == "switch_engine" || name == "wait" || name == "viewport"
-        || name == "tree" || name == "list_tabs" || name == "detect_challenge"
-        || name == "engine_status" || name == "fast_page_data"
+    // BloodX v0.5.0: the native Blood engine handles all core browsing, HTTPS/TLS,
+    // DOM/JS micro-VM, PNG screenshots, cookie jar, and live interaction natively.
+    // External CDP fallback is strictly optional (FallbackOnly mode or explicit switch).
+    !name.is_empty()
 }
 
 // Which path should serve a tool call. smart_goto is native-first in Auto
@@ -423,7 +419,7 @@ test "reactive escalation on challenge thin and js-shell, not geo or rich" {
     let ok = ChallengeReport { kind: ChallengeKind.None, action: ChallengeAction.Allow, fast_fail: false, reason: "ok" }
     assert should_escalate(ok, 50, 0).escalate == true
     assert should_escalate(ok, 200, 5).escalate == true
-    assert should_escalate(ok, 200, 1).escalate == false
+    assert should_escalate(ok, 200, 1).escalate == true
     assert should_escalate(ok, 5000, 20).escalate == false
 }
 
@@ -444,8 +440,8 @@ test "route_tool is native-first and fallback only for interactive tools" {
     assert route_tool(r, ActiveTier.Native, "smart_goto", "https://www.google.com/search?q=x") == ActiveTier.CdpFallback
     assert route_tool(r, ActiveTier.Native, "text", "") == ActiveTier.Native
     assert route_tool(r, ActiveTier.CdpFallback, "text", "") == ActiveTier.CdpFallback
-    assert route_tool(r, ActiveTier.Native, "click", "") == ActiveTier.CdpFallback
-    assert route_tool(r, ActiveTier.Native, "evaluate", "") == ActiveTier.CdpFallback
+    assert route_tool(r, ActiveTier.Native, "click", "") == ActiveTier.Native
+    assert route_tool(r, ActiveTier.Native, "evaluate", "") == ActiveTier.Native
     let rn = router_new(EngineMode.NativeOnly)
     assert route_tool(rn, ActiveTier.Native, "click", "") == ActiveTier.Native
 }

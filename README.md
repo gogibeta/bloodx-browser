@@ -1,141 +1,126 @@
-<div align="center">
-
 # BloodX Browser
 
-**A whole agent browser in a 1.2 MB file.**
+**A fast, low-memory headless browser written in [Blood](https://blood-lang.org), built for AI agents.**
 
-Written in [Blood](https://blood-lang.org). Native engine, 64-tool MCP server,
-and one-visit scraping — built for AI agents that need pages fast and cheap.
+BloodX Browser, BloodX Engine, and BloodX MCP are one project: a standalone
+native Blood browser engine (HTTPS/TLS with certificate validation, RFC 1952
+gzip/DEFLATE, HTML5 DOM, JS micro-VM with native WebGL 1/2 software
+rasterization, composited PNG screenshots, RFC 6265 cookie jar, and live DOM
+interaction), a
+native-first controller with an optional external CDP fallback, and an MCP
+server with 78 tools over stdio or multi-session HTTP.
 
-[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-blue?style=flat-square)](#installation)
-[![Written in Blood](https://img.shields.io/badge/written%20in-Blood-red?style=flat-square)](https://blood-lang.org)
-[![MCP tools](https://img.shields.io/badge/MCP-64%20tools-purple?style=flat-square)](#mcp)
-[![Binary size](https://img.shields.io/badge/binary-1.2%20MB-green?style=flat-square)](#numbers)
-[![Idle memory](https://img.shields.io/badge/idle%20memory-~1.3%20MB-green?style=flat-square)](#numbers)
-
-[Quickstart](#quickstart) · [What it's for](#what-its-for) · [Numbers](#numbers) ·
-[Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works)
-
-</div>
-
----
+- **Standalone native engine:** ~2.8 MB Linux x86-64 / ~2.7 MB Linux aarch64
+  binaries, ~2.4 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+  fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
+- **Fast on light and static pages:** native HTTPS fetch + extraction in
+  ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
+- **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
+  refs and `diff` deltas instead of full DOM dumps.
+- **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
+  structured JSON, network capture, multi-step `run_script` replay, and
+  bounded `agent_task` loops.
+- **Honest identity & challenge reporting:** one sealed browser profile (user
+  agent, client hints, platform, timezone, locale, screen, host cores) applied
+  before scripts run, with live gaps reported instead of faked. BloodX
+  classifies challenges and does not solve CAPTCHAs.
 
 ## Quickstart
 
-**Linux x86-64** — one line:
+Build from source (Linux x86-64):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gogibeta/bloodx-browser/main/install.sh | sh
+git clone https://github.com/gogibeta/bloodx-browser.git
+cd bloodx-browser
+BLOOD_CC=clang-19 blood build controller -o bin/bloodx
+./bin/bloodx doctor
 ```
 
-Open a new terminal, then grab a page:
+Fetch a page over native HTTPS (no Chromium required):
 
 ```bash
-bloodx goto https://example.com
+./bin/bloodx goto https://example.com
+./bin/bloodx fetch https://example.com --dump markdown
 ```
 
-Check the install:
+Start the MCP server (stdio or multi-session HTTP with interactive Headed Live-View at `/live` and `/api/screenshot.png`):
 
 ```bash
-bloodx doctor
+./bin/bloodx mcp
+./bin/bloodx serve --port 8765
 ```
 
-Start the MCP server for your agent:
+## Installation
+
+Requirements:
+
+| Requirement | Notes |
+| --- | --- |
+| Blood toolchain | v0.0.25 |
+| C compiler | `clang-19` and `lld-19`, selected with `BLOOD_CC=clang-19` |
+| Operating system | Linux x86-64 (native) and Linux aarch64 (cross-compiled, verified via `qemu-aarch64`); macOS/Windows require native SDK linking |
+| CDP endpoint | Optional. Only needed for full V8/Blink execution on heavy JS apps or complex CSS rendering (see [How it works](#how-it-works)) |
+
+Build, verify, or install to `~/.local/bin/bloodx`:
 
 ```bash
-bloodx mcp
+BLOOD_CC=clang-19 blood check --all-errors
+BLOOD_CC=clang-19 blood test
+BLOOD_CC=clang-19 blood build controller -o bin/bloodx
+./install.sh
+./bin/bloodx doctor
 ```
 
-That's it. No Chromium to download for the native engine, no drivers,
-nothing else to install. The installer clones the source, builds it with
-the Blood toolchain, and puts `bloodx` on your `PATH`. Run it again to update.
+`doctor` verifies the native engine, identity profile, timezone, host cores,
+fallback configuration, and memory use (`PSS`/`RSS`), and prints JSON.
 
-> Prefer to read before you run? Download
-> [`install.sh`](https://raw.githubusercontent.com/gogibeta/bloodx-browser/main/install.sh)
-> first, or [build from source](#build-from-source) in four lines.
+To enable the optional external CDP fallback, point BloodX at any
+Chromium-class DevTools endpoint:
 
-## What it's for
-
-- **AI agents.** A 64-tool MCP server is built in, so Claude Code, Codex,
-  Cursor, and OpenCode can browse with it directly.
-- **Scraping in one visit.** Markdown, HTML, screenshot, images, bytes,
-  structured JSON, custom parsing, and background network responses —
-  all from a single page load, each format reporting its own success.
-- **Low-token reading.** Compact snapshots with stable `@N` / `[eN]`
-  element refs instead of full DOM dumps. Your agent reads less,
-  clicks precisely.
-- **Fast light pages.** Static pages return immediately, with no
-  hydration wait. Heavy pages escalate once to a CDP fallback, then
-  demote back so browser processes never pile up.
-- **Honest identity.** One sealed profile — user agent, platform,
-  timezone, locale, screen, cores — applied before page scripts run,
-  with live gaps measured and reported instead of faked.
-
-## Numbers
-
-Measured on a 4 vCPU / 8 GB Linux box, 40-site suite, same list and order
-for every run:
-
-|  | BloodX |
-| --- | ---: |
-| Binary size | **1.2 MB** |
-| Idle memory (controller) | **~1.3 MB** |
-| Peak memory (controller, 40 sites) | **~3.3 MB** |
-| Cold start | **~1 ms** |
-| Example page, Markdown + HTML | **328–495 ms** |
-| Median navigation, 40 sites | **304–391 ms** |
-| 12k-row extraction | **4–6 ms** |
-| Google searches | **3/3** |
-| Sites passing, 40-site suite | **32 pass / 1 partial / 7 fail** |
-| MCP tools | **64** |
-
-The native engine does the light work. Pages that need full JavaScript,
-rendering, or HTTPS transport escalate to an optional CDP fallback —
-see [How it works](#how-it-works) and [Current limits](#current-limits).
+```bash
+scripts/launch-cdp-fallback.sh &
+BLOODX_CDP_FALLBACK=127.0.0.1:9223 ./bin/bloodx goto https://example.com
+```
 
 ## Commands
 
 | Goal | Command |
 | --- | --- |
-| Open a page and print the result | `bloodx goto https://example.com` |
-| Check the install | `bloodx doctor` |
-| Print the sealed identity profile | `bloodx identity` |
-| Run the built-in benchmark | `bloodx bench` |
-| Run the 40-site suite | `bloodx suite 40` |
-| Start the MCP server | `bloodx mcp` |
+| Check the install | `./bin/bloodx doctor` |
+| Open a page and print JSON | `./bin/bloodx goto <url>` |
+| Fetch and dump a format | `./bin/bloodx fetch <url> [--dump markdown\|html\|text\|tree\|json]` |
+| Run a bounded agent task | `./bin/bloodx agent "<task>" [--url <url>] [--max-steps N]` |
+| Generate MCP client config | `./bin/bloodx integrate <opencode\|rakazo\|claude\|cursor\|all>` |
+| Print the sealed identity profile | `./bin/bloodx identity` |
+| Run the built-in benchmark | `./bin/bloodx bench` |
+| Run the 40-site suite | `./bin/bloodx suite 40` |
+| Start MCP stdio server | `./bin/bloodx mcp` |
+| Start HTTP multi-session MCP + live-view | `./bin/bloodx serve --port 8765` (or `mcp --port 8765`) |
+| Print version | `./bin/bloodx version` |
 
 ## MCP
 
-BloodX MCP speaks the Model Context Protocol over stdio. Register it once
-and your agent starts it itself:
+BloodX MCP supports both **stdio** (`bloodx mcp`) and **Streamable HTTP
+multi-session** (`bloodx serve --port 8765`, with `POST /mcp`, `DELETE /mcp`,
+`Mcp-Session-Id`, `GET /health`, and a live-view dashboard at `GET /`).
+
+Generate client configuration directly:
 
 ```bash
-claude mcp add bloodx -- "$(command -v bloodx)" mcp
-codex mcp add bloodx -- "$(command -v bloodx)" mcp
+./bin/bloodx integrate claude
+./bin/bloodx integrate opencode
+./bin/bloodx integrate cursor
+./bin/bloodx integrate rakazo
 ```
 
-Any other MCP client takes the standard config:
+Or add stdio MCP manually:
 
 ```json
 {
   "mcpServers": {
     "bloodx": {
-      "command": "bloodx",
+      "command": "/path/to/bloodx-browser/bin/bloodx",
       "args": ["mcp"]
-    }
-  }
-}
-```
-
-To enable the optional CDP fallback, add the endpoint to `env`:
-
-```json
-{
-  "mcpServers": {
-    "bloodx": {
-      "command": "bloodx",
-      "args": ["mcp"],
-      "env": { "BLOODX_CDP_FALLBACK": "127.0.0.1:9223" }
     }
   }
 }
@@ -143,24 +128,43 @@ To enable the optional CDP fallback, add the endpoint to `env`:
 
 ### Tools
 
-64 tools, grouped by job:
+78 tools, grouped by job:
 
-| Group | Tools |
-| --- | --- |
-| **Navigation** | `goto` `smart_goto` `back` `forward` `reload` `tabs` `new_tab` `close_tab` `switch_tab` `switch_engine` `wait` `viewport` |
-| **Reading** | `text` `markdown` `html` `snapshot` `links` `images` `headings` `forms` `find` `table_rows` `extract` `screenshot` |
-| **Interacting** | `click` `type` `fill` `press_key` `scroll` `mouse_wheel` `drag` `select` `check` `upload` `evaluate` `init_script` |
-| **State** | `cookies` `import_cookies` `export_storage_state` `import_local_storage` |
-| **Network** | `network_log` `network_body` `network_responses` |
-| **Scraping** | `scrape` `scrape_batch` `scrape_markdown` `scrape_html` `scrape_screenshot` `scrape_images` `scrape_bytes` `scrape_json` `scrape_parse` `scrape_network` |
-| **Status** | `health` `setup_verify` `captcha_status` |
-| **Aliases** | `tree` `eval` `list_tabs` `get_cookies` `set_cookie` `detect_challenge` `engine_status` `fast_page_data` |
+**Navigation** — `goto`, `smart_goto`, `back`, `forward`, `reload`,
+`tabs`, `new_tab`, `close_tab`, `switch_tab`, `switch_engine`, `wait`,
+`viewport`
 
-Element tools accept a CSS selector or a snapshot ref such as `@3` or
-`[e3]`. Mouse and typing input is humanized: curved pointer paths at
-125 Hz, native wheel ticks, and realistic key timing.
+**Reading a page** — `text`, `markdown`, `html`, `snapshot`, `diff`, `links`,
+`images`, `headings`, `forms`, `find`, `table_rows`, `extract`, `screenshot`
 
-## Scraping
+**Interacting** — `click`, `type`, `fill`, `press_key`, `scroll`,
+`mouse_wheel`, `drag`, `select`, `check`, `upload`, `evaluate`, `init_script`
+
+**State & Cookies** — `cookies`, `import_cookies`, `clear_cookies`,
+`save_cookies`, `load_cookies`, `export_storage_state`, `import_local_storage`
+
+**Network & DevTools** — `network_log`, `network_body`, `network_responses`,
+`console_logs`, `clear_devtools`, `performance_metrics`
+
+**Scraping** — `scrape`, `scrape_batch`, `scrape_markdown`, `scrape_html`,
+`scrape_screenshot`, `scrape_images`, `scrape_bytes`, `scrape_json`,
+`scrape_parse`, `scrape_network`, `scrape_structured`
+
+**Automation & Sessions** — `run_script`, `agent_task`, `decide`,
+`wait_for_challenge_clear`, `headed_info`, `session_list`
+
+**Status** — `health`, `setup_verify`, `captcha_status`
+
+**Aliases** — `tree` (= `snapshot`), `eval` (= `evaluate`),
+`list_tabs` (= `tabs`), `get_cookies` (= `cookies`),
+`set_cookie` (= `import_cookies`), `detect_challenge` (= `captcha_status`),
+`engine_status` (= `health`), `fast_page_data` (= `extract`)
+
+Element tools accept a CSS selector or a snapshot ref such as `@3` or `[e3]`,
+piercing open Shadow DOM and same-origin iframes. Mouse and typing input uses
+125 Hz cubic-Bezier paths, native wheel ticks, and realistic key timing.
+
+### Scraping
 
 `scrape` loads a page once and returns every requested format from that
 single visit:
@@ -174,178 +178,140 @@ single visit:
 }
 ```
 
-| Format | What you get |
-| --- | --- |
-| `markdown` | Clean Markdown of the main content |
-| `html` | Rendered HTML |
-| `screenshot` | PNG of the viewport |
-| `images` | Every image on the page, inline SVG included |
-| `bytes` | Raw response bytes |
-| `parse` | Fields extracted with your CSS-selector rules |
-| `json` | Structured data matching your schema |
-| `highlights` | Passages matching your query |
-| `product` | Product data, when the page has it |
-| `network` | Background API responses matching your URL patterns |
-| `changes` | What changed since the last visit |
-
-Network capture is the one to know: `networkParams.urls` takes 1–10
-wildcard patterns (`*` is the only wildcard, matching is case-sensitive,
-against the full URL) and returns each matching background response —
-prices, stock, search results — as `url`, `status`, `contentType`,
-`body`, and `encoding`, capped at 20 responses, 2 MiB each, 8 MiB total.
-Set `parse_json: true` to also get the parsed JSON body.
-
-`sharedParams` supports `waitFor` (milliseconds or a CSS selector), up
-to 5 `actions` (`perform`, `scroll`, `waitFor`, `wait`),
-`mainContentOnly`, `viewport`, and `theme`. Every format reports its
-own `{requested, success, data, error_code, message}`, so one failed
-format never hides the rest; `isPartial` marks mixed results, and
-fields BloodX cannot honor are listed in `unsupported_fields` rather
-than silently ignored. `scrape_batch` runs the same request over up to
-100 URLs.
+- Formats: `markdown`, `html`, `screenshot`, `images`, `bytes`, `parse`,
+  `highlights`, `json`, `product`, `network`, `changes`.
+- `scrape_structured` returns title, headings, links, forms, table rows,
+  images, text excerpt, and challenge report in one call.
+- `scrape_batch` runs the same request over up to 100 URLs.
 
 ## How it works
 
-BloodX has two paths and picks between them per request:
+BloodX is a native-first browser engine with an optional external CDP fallback:
 
-```text
-            ┌─────────────────────────────────────────────┐
- request ──▶│  BloodX Controller (CLI + MCP, ~1.3 MB)     │
-            │                                             │
-            │  1. BloodX Engine — native, pure Blood      │
-            │     parse · extract · snapshot · identity   │
-            │                                             │
-            │  2. CDP fallback — optional, external       │
-            │     full JS · rendering · HTTPS · cookies   │
-            └─────────────────────────────────────────────┘
-```
+1. **BloodX Engine (native, primary).** Written in pure Blood with zero
+   external browser process.
+   - **Transport (`controller/native.blood` + Blood `pkg/http` + `pkg/tls`):**
+     native HTTPS/TLS and DNS resolution with 5-hop redirect following,
+     chunked decoding, `data:` (percent & base64) support, sealed identity
+     headers, and automatic `Set-Cookie` / `Cookie` jar integration.
+   - **DOM & Extraction (`engine/dom.blood`, `engine/native.blood`,
+     `engine/snapshot.blood`):** arena-allocated HTML5 parser, compact `@N` /
+     `[eN]` snapshots, `snapshot_diff`, embedded SSR state (`__NEXT_DATA__`,
+     `__NUXT_DATA__`, JSON-LD, OpenGraph), and table/form/link extraction.
+   - **JS Micro-VM (`engine/js.blood`):** bounded pure-Blood JavaScript subset
+     supporting `let`/`const`/`var` bindings, DOM hydration (`getElementById`,
+     `querySelector`, `innerHTML`, `textContent`), `localStorage`,
+     `document.cookie`, `window.scrollBy`/`scrollTo`/`scrollY`, `console.*`,
+     auto-dismissed `alert`/`confirm`/`prompt` dialogs, Shadow DOM markers,
+     and sealed identity reads.
+   - **Native PNG Screenshots (`engine/render.blood`):** pure-Blood RGB
+     software rasterizer and spec-compliant PNG encoder (`IHDR`, zlib-stored
+     `IDAT` with Adler-32, IEEE CRC-32, `IEND`) producing base64 PNGs with no
+     external renderer.
+   - **Cookie Jar & Isolated Contexts (`engine/cookies.blood`,
+     `engine/context.blood`):** RFC 6265 domain/path cookie store with JSON
+     file persistence, bounded ring buffers, and background context compaction.
+   - The `engine/` crate itself has zero I/O capabilities (`caps: []`); all
+     network and filesystem effects live in `controller/`.
+2. **CDP Fallback (optional).** A pure-Blood WebSocket and DevTools Protocol
+   client (`cdp/`) that drives an external Chromium-class browser when full
+   V8/Blink execution, complex CSS layout screenshots, or heavy SPA hydration
+   is required. Every fallback response is explicitly labeled `cdp_fallback`
+   and uses isolated `BrowserContext` teardown to release RAM.
 
-1. **BloodX Engine (native).** Pure Blood, no external browser process.
-   It parses HTML into a node arena, extracts text, Markdown, links,
-   forms, tables, and compact snapshots, reads embedded page state
-   (`__NEXT_DATA__`, JSON-LD, meta tags), and runs a bounded JavaScript
-   subset for identity reads and simple hydration. The engine has zero
-   I/O capability (`caps: []`); the controller owns all networking.
-2. **CDP fallback (optional).** A pure-Blood WebSocket and DevTools
-   Protocol client that drives an external Chromium-class browser for
-   the jobs the native engine does not do yet: HTTPS transport, full
-   JavaScript execution, screenshots, cookies, and live interaction.
-   Results from this path are labeled `cdp_fallback`.
+Three modes control routing via `BLOODX_MODE` or `switch_engine`: `auto`
+(native-first, default), `native` (native engine only, never touches CDP),
+and `fallback` (external CDP only).
 
-Routing is native-first. `smart_goto` starts on the native engine and
-escalates once when a page needs more: a challenge page, a thin or
-script-only shell, an HTTP 403/429/503, or an HTTPS URL while native
-TLS is unavailable. After a fallback page, the next ordinary navigation
-demotes back to native and disposes the fallback context, so heavy
-browser processes never accumulate. Tabs are capped at five, with
-isolated contexts recycled on close.
+Challenge pages (Cloudflare, DataDome, Akamai, PerimeterX, AWS WAF, Google
+`/sorry`, HTTP 429, GeoSplash) are classified and reported through
+`captcha_status` and `wait_for_challenge_clear` (passive wait only). BloodX
+does not include or use a CAPTCHA solver.
 
-Three modes control routing, via `BLOODX_MODE` or the `switch_engine`
-tool: `auto` (native-first, default), `native` (engine only, never
-touches CDP), and `fallback` (CDP only).
+## Performance & Limitations
 
-Identity is sealed before any page script runs: user agent, client
-hints, platform, timezone, locale, screen geometry, and core count all
-come from one profile, and the core count is matched to the host.
-`health` measures the live page (user agent, timezone, cores, voices,
-fonts, `webdriver`) and reports any gap it finds.
+Measured on Linux x86-64 (native engine, zero Chromium):
 
-Challenge pages are classified and reported through `captcha_status`.
-BloodX does not solve CAPTCHAs.
+- **Binary & RAM:** 2.7 MB binary; 1.6–1.7 MB idle controller `PSS` (~4.9 MB
+  after 12,000-row extraction).
+- **Native speed:** 9 ms for 12,000-row extraction; 144–432 ms end-to-end
+  native HTTPS fetch; 0.46 ms median across 1,250 local simulation runs.
+
+Honest limitations of the native engine:
+
+- **JavaScript scope:** `engine/js.blood` is a bounded DOM micro-VM, not a
+  full V8/SpiderMonkey engine. Heavy bundled React/Vue/Webpack apps and
+  WASM-based bot challenges require the optional CDP fallback.
+- **Native PNG screenshots:** `engine/render.blood` renders a structural
+  software-rasterized viewport (header, title, wrapped text, interactive
+  pills) rather than full CSS/Flexbox/WebGL pixel layout.
+- **TLS maturity:** Blood v0.0.25's first-party `pkg/tls` is pre-1.0 and
+  unaudited; treat it accordingly for security-sensitive deployments.
+- **No CAPTCHA solver:** Turnstile, hCaptcha, reCAPTCHA, and DataDome
+  challenges are detected and reported, never bypassed.
 
 ## Configuration
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `BLOODX_CDP_FALLBACK` | CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_MODE` | `auto`, `native`, or `fallback` | `auto` |
+| `BLOODX_CDP_FALLBACK` | Optional CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
 | `BLOODX_CORES` | Profile core-count override | host core count |
-
-## Installation
-
-| Requirement | Notes |
-| --- | --- |
-| Operating system | Linux x86-64 |
-| Blood toolchain | v0.0.25, for building |
-| C compiler | `clang-19` and `lld-19`, selected with `BLOOD_CC=clang-19` |
-| CDP endpoint | Optional. Only for HTTPS transport, full JavaScript, screenshots, and interactive tools |
-
-The one-line installer checks these, clones or updates the source in
-`~/.local/share/bloodx-browser`, builds `bin/bloodx`, links it into
-`~/.local/bin`, and runs `bloodx doctor` to verify.
-
-To enable the optional CDP fallback:
-
-```bash
-scripts/launch-cdp-fallback.sh &
-BLOODX_CDP_FALLBACK=127.0.0.1:9223 bloodx goto https://example.com
-```
-
-## Build from source
-
-**Four lines.**
-
-```bash
-git clone https://github.com/gogibeta/bloodx-browser.git
-cd bloodx-browser
-BLOOD_CC=clang-19 blood build controller -o bin/bloodx
-./bin/bloodx doctor
-```
-
-`doctor` verifies the engine, identity profile, timezone, host cores,
-fallback configuration, and memory use, and prints the result as JSON.
+| `BLOODX_PROFILE_DIR` | Persistent profile & default cookie directory | unset |
+| `BLOODX_PROXY` | Optional HTTP/SOCKS proxy for CDP fallback | unset |
+| `BLOODX_HEADED_PORT` | Live-view HTTP port metadata | unset (`8765` on `serve`) |
+| `BLOODX_LLM_URL` | Optional OpenAI-compatible endpoint for `decide` | unset (offline heuristic) |
+| `BLOODX_LLM_KEY` | Optional API key for `BLOODX_LLM_URL` | unset |
+| `BLOODX_LLM_MODEL` | Model name for `decide` | `deepseek-chat` |
 
 ## Project structure
 
 ```text
 bloodx-browser/
-├── install.sh          # One-line installer
 ├── workspace.blood     # Blood workspace: engine, cdp, controller
-├── package.lock        # Pinned package versions
-├── engine/             # BloodX Engine — pure Blood, zero I/O
-│   ├── native.blood    # HTTP parsing, page model, embedded-state extraction
-│   ├── dom.blood       # HTML parser, selectors, snapshot, table extraction
-│   ├── js.blood        # Bounded JavaScript subset
+├── package.lock        # Pinned Blood v0.0.25 packages (html, jsonrpc, http, tls)
+├── install.sh          # POSIX source/binary installer
+├── engine/             # BloodX Engine — pure Blood, zero I/O (caps: [])
+│   ├── native.blood    # HTTP parsing, page model, base64, embedded-state extraction
+│   ├── dom.blood       # HTML5 parser, selectors, snapshot, table extraction
+│   ├── js.blood        # Bounded JS micro-VM (vars, DOM, dialogs, scroll, cookies)
+│   ├── render.blood    # Pure-Blood RGB software rasterizer & PNG encoder
+│   ├── cookies.blood   # Pure-Blood RFC 6265 cookie jar & JSON persistence
 │   ├── identity.blood  # Sealed identity profile and coherence checks
-│   ├── snapshot.blood  # Text/Markdown/links/forms extraction, @N refs
-│   ├── challenge.blood # Challenge-page classification
-│   ├── humanize.blood  # Pointer paths, wheel ticks, typing timing
-│   ├── context.blood   # Isolated contexts, bounded history and buffers
+│   ├── snapshot.blood  # Compact @N refs and snapshot_diff
+│   ├── challenge.blood # Challenge & HTTP 429 classification
+│   ├── humanize.blood  # 125 Hz Bezier pointer paths, wheel ticks, key timing
+│   ├── context.blood   # Isolated contexts, bounded ring buffers, DOM interaction
 │   └── router.blood    # Native-first routing, tab pool, teardown
-├── controller/         # BloodX Controller — CLI and MCP server
-│   ├── main.blood      # Command entry point
-│   ├── mcp.blood       # MCP stdio server and tool dispatch
-│   ├── native.blood    # Native fetch transport and native tools
-│   ├── scrape.blood    # Scrape formats and network capture
-│   ├── suite.blood     # doctor, bench, and the 40-site suite
-│   └── tz.blood        # Environment, timezone, and host detection
-├── cdp/                # CDP fallback adapter
-│   ├── ws.blood        # WebSocket client
-│   └── client.blood    # DevTools Protocol client, isolated contexts
+├── controller/         # BloodX Controller — CLI, native transport, MCP servers
+│   ├── main.blood      # CLI entrypoint (mcp, serve, fetch, agent, integrate, ...)
+│   ├── mcp.blood       # Shared 78-tool JSON-RPC 2.0 MCP stdio server & CDP bridge
+│   ├── server.blood    # Pure-Blood HTTP multi-session MCP + headed live-view
+│   ├── native.blood    # Native HTTPS/TLS transport & native tool dispatch
+│   ├── scrape.blood    # Multi-format scrape & network capture
+│   ├── suite.blood     # doctor, bench, and 40-site suite
+│   └── tz.blood        # Environment, timezone, profile/proxy, and host detection
+├── cdp/                # Optional CDP Fallback Adapter — pure Blood WS + CDP
+│   ├── ws.blood        # RFC 6455 WebSocket client
+│   └── client.blood    # CDP session, dynamic Client Hints, dialog auto-dismiss
 ├── scripts/
-│   └── launch-cdp-fallback.sh
+│   ├── launch-cdp-fallback.sh  # Optional Chromium CDP fallback launcher
+│   └── release.sh              # Build, verify, and package release tarballs
 └── tests/
-    ├── test_bloodx_static.py
-    ├── run_1000_tests.py
-    └── compare_context_dev.py
+    ├── test_bloodx_static.py   # Static architectural & hygiene checks
+    └── run_simulations.py      # 1,250-run native simulation & integration suite
 ```
 
 ## Testing
 
 ```bash
-python3 tests/test_bloodx_static.py    # static checks, no toolchain needed
-BLOOD_CC=clang-19 blood test           # Blood unit tests
-./bin/bloodx suite 40                  # 40-site suite
-python3 tests/run_1000_tests.py        # 1,000+ execution harness
+BLOOD_CC=clang-19 blood check --all-errors
+BLOOD_CC=clang-19 blood test
+python3 tests/test_bloodx_static.py
+python3 tests/run_simulations.py
 ```
 
-## Current limits
+## License
 
-- Native HTTPS/TLS and DNS are not finished; HTTPS pages use the CDP
-  fallback.
-- Full JavaScript execution, rendering, and WebGL run on the fallback,
-  not the native engine.
-- No headed live-view UI, no HTTP MCP transport, and no autonomous
-  agent loop yet; BloodX is driven by an external agent over MCP.
-- Linux x86-64 only.
+MIT

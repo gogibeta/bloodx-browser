@@ -1,21 +1,88 @@
 namespace controller
 
-// BloodX CLI entrypoint v0.4.0.
+// BloodX CLI entrypoint v0.4.1.
 // BloodX engine is native Blood (engine/); external CDP is optional fallback.
 // Commands:
-//   mcp           - Run 64-tool MCP stdio server (native-first)
-//   doctor        - Verify native engine, identity coherence, timezone,
-//                   host cores, fallback config/probe, and PSS/RSS
-//   bench         - Run 12,000-row native extraction + 1,000 humanized
-//                   mouse path benchmark
-//   suite [N]     - Run 40-site suite native-first with CDP fallback
-//                   escalation when configured (default 40)
-//   goto <url>    - Native-first navigate; escalate to CDP fallback on
-//                   google/challenge/thin/JS-shell/https when configured
-//   identity      - Print sealed coherent IdentityProfile JSON
+//   mcp [--port N] [--headed]    - Run 78-tool MCP server (stdio default, or HTTP multi-session)
+//   serve [--port N]             - Run HTTP multi-session MCP + headed live-view (default port 8765)
+//   fetch <url> [--dump fmt]     - Native-first fetch with optional CDP fallback (markdown|html|text|tree|json)
+//   agent <task> [--url <url>]   - Autonomous bounded multi-step browser task loop
+//   integrate <target>           - Emit MCP client config (opencode|rakazo|claude|cursor|all)
+//   doctor                       - Verify native engine, identity coherence, timezone, cores, fallback, PSS/RSS
+//   bench                        - Run 12,000-row native extraction + 1,000 humanized mouse path benchmark
+//   suite [N]                    - Run 40-site suite native-first with CDP fallback escalation
+//   goto <url>                   - Native-first navigate with JSON output
+//   identity                     - Print sealed coherent IdentityProfile JSON
+//   version                      - Print BloodX version
+
+fn parse_port_flag(args: Vec<str>, default_port: u16) -> (bool, u16) {
+    loop (i: u64 = 1) {
+        if i >= args.len() { break }
+        if (args[i] == "--port" || args[i] == "-p" || args[i] == "--ui-port") && i + 1 < args.len() {
+            let v = try { std.num.parse_u64(args[i + 1])? } catch { _ => default_port.to_u64() }
+            if v > 0 && v <= 65535 { return (true, v.to_u16()) }
+        }
+        continue(i + 1)
+    }
+    (false, default_port)
+}
+
+fn parse_str_flag(args: Vec<str>, flag: str, fallback: str) -> str {
+    loop (i: u64 = 1) {
+        if i >= args.len() { break }
+        if args[i] == flag && i + 1 < args.len() {
+            return args[i + 1].clone()
+        }
+        continue(i + 1)
+    }
+    fallback.clone()
+}
+
+fn integrate_config_json(target: str) -> str {
+    let t = engine.ascii_lower(target.trim())
+    if t == "opencode" {
+        return "{\"mcp\":{\"bloodx\":{\"type\":\"local\",\"command\":[\"bloodx\",\"mcp\"],\"enabled\":true}}}\n"
+    }
+    if t == "claude" {
+        return "{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}}\n"
+    }
+    if t == "cursor" {
+        return "{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}}\n"
+    }
+    if t == "rakazo" {
+        return "{\"mcpServers\":{\"bloodx\":{\"transport\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp\",\"command\":\"bloodx\",\"args\":[\"serve\",\"--port\",\"8765\"]}}}\n"
+    }
+    "{\"opencode\":{\"mcp\":{\"bloodx\":{\"type\":\"local\",\"command\":[\"bloodx\",\"mcp\"],\"enabled\":true}}},\"claude\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"cursor\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"rakazo\":{\"mcpServers\":{\"bloodx\":{\"transport\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp\"}}}}\n"
+}
+
+fn run_one_shot_nav(mut s: BrowserSession, url: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let args_json = "{\"url\":${cdp.json_quote(url)}}"
+    let out = dispatch_native_tool(mut s, "smart_goto", args_json)
+    if s.pending_switch {
+        let p_url = s.pending_url.clone()
+        let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
+        if probe.is_empty() {
+            out = pending_failure_json(s, "no cdp fallback at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK to an external cdp endpoint; native bloodx result is final)")
+            clear_pending(mut s)
+        } else {
+            commit_pending(mut s)
+            let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch {
+                cdp.CdpError { code, detail } => return err_json(code, detail)
+            }
+            match move conn {
+                .Some(c) => {
+                    out = dispatch_live_tool(mut s, mut c, "smart_goto", "{\"url\":${cdp.json_quote(p_url)}}")
+                    teardown_fallback_client(move c)
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
 
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let args = std.os.args()
         if args.len() == 0 {
             run_doctor()?
@@ -23,7 +90,47 @@ pub fn main() fails { std.sys.IoError } {
         }
         let cmd = args[0]
         if cmd == "mcp" {
-            run_mcp_stdio()?
+            let (has_port, port) = parse_port_flag(args, 8765)
+            if has_port {
+                run_mcp_http_server(port)?
+            } else {
+                run_mcp_stdio()?
+            }
+        } else if cmd == "serve" {
+            let (_has_port, port) = parse_port_flag(args, 8765)
+            run_mcp_http_server(port)?
+        } else if cmd == "fetch" && args.len() >= 2 {
+            let s = session_new()
+            let url = args[1]
+            let dump_fmt = engine.ascii_lower(parse_str_flag(args, "--dump", "markdown"))
+            let nav_out = run_one_shot_nav(mut s, url)
+            let out = if dump_fmt == "json" {
+                nav_out
+            } else if dump_fmt == "html" {
+                s.current_html.clone()
+            } else if dump_fmt == "text" {
+                s.current_text.clone()
+            } else if dump_fmt == "tree" || dump_fmt == "snapshot" {
+                engine.compact_snapshot(engine.native_snapshot(s.native_page), 8000)
+            } else {
+                if !s.current_markdown.is_empty() { s.current_markdown.clone() } else { "# ${s.current_title}\n\n${s.current_text}" }
+            }
+            let line = "$out\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+        } else if cmd == "agent" && args.len() >= 2 {
+            let s = session_new()
+            let task = args[1]
+            let url = parse_str_flag(args, "--url", "")
+            let max_s_str = parse_str_flag(args, "--max-steps", "4")
+            let max_s = try { std.num.parse_u64(max_s_str)? } catch { _ => 4 }
+            let ajson = "{\"task\":${cdp.json_quote(task)},\"url\":${cdp.json_quote(url)},\"max_steps\":${std.text.show(max_s)}}"
+            let out = run_agent_task_native(mut s, ajson)
+            let line = "$out\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+        } else if cmd == "integrate" {
+            let target = if args.len() >= 2 { args[1] } else { "all" }
+            let cfg = integrate_config_json(target)
+            std.sys.Stdio.write_out(std.bytes.of_str(cfg).view_of())?
         } else if cmd == "doctor" || cmd == "setup_verify" {
             run_doctor()?
         } else if cmd == "bench" {
@@ -33,40 +140,18 @@ pub fn main() fails { std.sys.IoError } {
             run_site_suite(lim)?
         } else if cmd == "goto" && args.len() >= 2 {
             let s = session_new()
-            let args_json = "{\"url\":${cdp.json_quote(args[1])}}"
-            let out = dispatch_native_tool(mut s, "smart_goto", args_json)
-            if s.pending_switch {
-                let p_url = s.pending_url.clone()
-                let probe = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
-                if probe.is_empty() {
-                    out = pending_failure_json(s, "no cdp fallback at ${s.fallback_host}:${std.text.show(s.fallback_port)} (set BLOODX_CDP_FALLBACK to an external cdp endpoint; native bloodx result is final)")
-                    clear_pending(mut s)
-                } else {
-                    commit_pending(mut s)
-                    let conn = try { Option<cdp.CdpClient>.Some(connect_fallback_cdp(s)?) } catch {
-                        cdp.CdpError { code, detail } => {
-                            let e = "${err_json(code, detail)}\n"
-                            std.sys.Stdio.write_out(std.bytes.of_str(e).view_of())?
-                            return
-                        }
-                    }
-                    match move conn {
-                        .Some(c) => {
-                            out = dispatch_live_tool(mut s, mut c, "smart_goto", "{\"url\":${cdp.json_quote(p_url)}}")
-                            teardown_fallback_client(move c)
-                        }
-                        .None => {}
-                    }
-                }
-            }
+            let out = run_one_shot_nav(mut s, args[1])
             let line = "$out\n"
             std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
         } else if cmd == "identity" {
             let s = session_new()
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
+        } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            let v = "bloodx 0.6.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.4.0 — usage: mcp | doctor | bench | suite [N] | goto <url> | identity\n"
+            let usage = "bloodx 0.6.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
     }

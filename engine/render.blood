@@ -1,0 +1,344 @@
+namespace engine
+
+// BloodX Native Pure-Blood Software Rasterizer & PNG Screenshot Encoder (caps: []).
+// Renders parsed page content (header bar, title, headings, body text, interactive
+// elements) onto an RGB pixel buffer and encodes a spec-compliant PNG binary
+// (IHDR + uncompressed zlib IDAT with Adler32 + IEEE CRC32 + IEND) -> base64.
+// Zero Chromium, zero external libraries, zero FFI.
+
+fn crc32_ieee(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFF
+    loop (i: u64 = 0) {
+        if i >= data.len() { break }
+        crc = crc ^ data[i].to_u32()
+        loop (b: u64 = 0) {
+            if b >= 8 { break }
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+            continue(b + 1)
+        }
+        continue(i + 1)
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+fn adler32_raw(data: [u8]) -> u32 {
+    let a: u32 = 1
+    let b: u32 = 0
+    loop (i: u64 = 0) {
+        if i >= data.len() { break }
+        a = (a + data[i].to_u32()) % 65521
+        b = (b + a) % 65521
+        continue(i + 1)
+    }
+    (b << 16) | a
+}
+
+fn push_png_chunk(mut out: std.bytes.Bytes, ctype: str, payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    let body = std.bytes.Bytes.with_capacity(4 + payload.len())
+    body.push_str(ctype)
+    body.push_bytes(payload)
+    let crc = crc32_ieee(body.view_of())
+    out.push_bytes(body.view_of())
+    out.push_u32_be(crc)
+}
+
+pub fn base64_encode(data: [u8]) -> str {
+    let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.with_capacity(((data.len() + 2) / 3) * 4)
+    let i: u64 = 0
+    loop () {
+        if i >= data.len() { break }
+        let b0 = data[i].to_u64()
+        let has1 = i + 1 < data.len()
+        let has2 = i + 2 < data.len()
+        let b1: u64 = if has1 { data[i + 1].to_u64() } else { 0 }
+        let b2: u64 = if has2 { data[i + 2].to_u64() } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(tbl.byte((triple >> 18) & 63))
+        out.push_byte(tbl.byte((triple >> 12) & 63))
+        out.push_byte(if has1 { tbl.byte((triple >> 6) & 63) } else { 61 })
+        out.push_byte(if has2 { tbl.byte(triple & 63) } else { 61 })
+        i += 3
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// Minimal 4x5 uppercase/digit/symbol glyph bitmask (20 bits packed into u32).
+fn glyph_bits(ch: u8) -> u32 {
+    let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    if c == 65 { return 0x69F99 } // A
+    if c == 66 { return 0xE9E9E } // B
+    if c == 67 { return 0x78887 } // C
+    if c == 68 { return 0xE999E } // D
+    if c == 69 { return 0xF8E8F } // E
+    if c == 70 { return 0xF8E88 } // F
+    if c == 71 { return 0x78B97 } // G
+    if c == 72 { return 0x99F99 } // H
+    if c == 73 { return 0xE444E } // I
+    if c == 74 { return 0x31196 } // J
+    if c == 75 { return 0x9ACA9 } // K
+    if c == 76 { return 0x8888F } // L
+    if c == 77 { return 0x9FF99 } // M
+    if c == 78 { return 0x9DFB9 } // N
+    if c == 79 { return 0x69996 } // O
+    if c == 80 { return 0xE9E88 } // P
+    if c == 81 { return 0x699A5 } // Q
+    if c == 82 { return 0xE9EA9 } // R
+    if c == 83 { return 0x7861E } // S
+    if c == 84 { return 0xF4444 } // T
+    if c == 85 { return 0x99996 } // U
+    if c == 86 { return 0x99966 } // V
+    if c == 87 { return 0x99FF9 } // W
+    if c == 88 { return 0x96669 } // X
+    if c == 89 { return 0x99644 } // Y
+    if c == 90 { return 0xF248F } // Z
+    if c == 48 { return 0x69B96 } // 0
+    if c == 49 { return 0x4C44E } // 1
+    if c == 50 { return 0xE168F } // 2
+    if c == 51 { return 0xE161E } // 3
+    if c == 52 { return 0x99F11 } // 4
+    if c == 53 { return 0xF8E1E } // 5
+    if c == 54 { return 0x78E96 } // 6
+    if c == 55 { return 0xF1244 } // 7
+    if c == 56 { return 0x69696 } // 8
+    if c == 57 { return 0x6971E } // 9
+    if c == 45 { return 0x00F00 } // -
+    if c == 46 { return 0x00004 } // .
+    if c == 58 { return 0x04040 } // :
+    if c == 47 { return 0x12488 } // /
+    if c == 32 { return 0x00000 } // space
+    0x69696
+}
+
+fn fill_rect(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, rw: u64, rh: u64, r: u8, g: u8, b: u8) {
+    loop (dy: u64 = 0) {
+        if dy >= rh { break }
+        let y = y0 + dy
+        if y >= h { break }
+        loop (dx: u64 = 0) {
+            if dx >= rw { break }
+            let x = x0 + dx
+            if x >= w { break }
+            let idx = (y * w + x) * 3
+            px[idx] = r
+            px[idx + 1] = g
+            px[idx + 2] = b
+            continue(dx + 1)
+        }
+        continue(dy + 1)
+    }
+}
+
+fn draw_text(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, text: str, scale: u64, r: u8, g: u8, b: u8, max_chars: u64) {
+    let cx = x0
+    loop (i: u64 = 0) {
+        if i >= text.len() || i >= max_chars { break }
+        if cx + 4 * scale >= w { break }
+        let bits = glyph_bits(text.byte(i))
+        loop (row: u64 = 0) {
+            if row >= 5 { break }
+            loop (col: u64 = 0) {
+                if col >= 4 { break }
+                let shift = (19 - (row * 4 + col)).to_u32()
+                if ((bits >> shift) & 1) != 0 {
+                    fill_rect(mut px, w, h, cx + col * scale, y0 + row * scale, scale, scale, r, g, b)
+                }
+                continue(col + 1)
+            }
+            continue(row + 1)
+        }
+        cx += 5 * scale
+        continue(i + 1)
+    }
+}
+
+// Encodes an RGB pixel buffer (w * h * 3 bytes) as a valid PNG binary.
+pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(w * h * 3 + 256)
+    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+    out.push_byte(137)
+    out.push_byte(80)
+    out.push_byte(78)
+    out.push_byte(71)
+    out.push_byte(13)
+    out.push_byte(10)
+    out.push_byte(26)
+    out.push_byte(10)
+
+    // IHDR chunk (width, height, bit_depth=8, color_type=2 RGB, comp=0, filter=0, interlace=0)
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(w.to_u32())
+    ihdr.push_u32_be(h.to_u32())
+    ihdr.push_byte(8)
+    ihdr.push_byte(2)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    push_png_chunk(mut out, "IHDR", ihdr.view_of())
+
+    // Build raw scanlines (filter byte 0 + w*3 RGB bytes per row)
+    let row_bytes = w * 3
+    let raw = std.bytes.Bytes.with_capacity(h * (row_bytes + 1))
+    loop (y: u64 = 0) {
+        if y >= h { break }
+        raw.push_byte(0)
+        let base = y * row_bytes
+        loop (x: u64 = 0) {
+            if x >= row_bytes { break }
+            raw.push_byte(px[base + x])
+            continue(x + 1)
+        }
+        continue(y + 1)
+    }
+
+    // Wrap raw scanlines in zlib stream using uncompressed stored DEFLATE blocks (<=65535 B each)
+    let raw_v = raw.view_of()
+    let z = std.bytes.Bytes.with_capacity(raw_v.len() + 64)
+    z.push_byte(0x78)
+    z.push_byte(0x01)
+    let pos: u64 = 0
+    loop () {
+        if pos >= raw_v.len() { break }
+        let rem = raw_v.len() - pos
+        let blk = if rem > 65535 { 65535 } else { rem }
+        let is_final: u8 = if pos + blk >= raw_v.len() { 1 } else { 0 }
+        z.push_byte(is_final)
+        let len16 = blk.to_u16()
+        let nlen16 = len16 ^ 0xFFFF
+        z.push_u16_le(len16)
+        z.push_u16_le(nlen16)
+        loop (k: u64 = 0) {
+            if k >= blk { break }
+            z.push_byte(raw_v[pos + k])
+            continue(k + 1)
+        }
+        pos += blk
+    }
+    z.push_u32_be(adler32_raw(raw_v))
+    push_png_chunk(mut out, "IDAT", z.view_of())
+
+    // IEND chunk
+    let empty: Vec<u8> = []
+    push_png_chunk(mut out, "IEND", empty.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Encodes a WebGlContext RGBA framebuffer as raw RGB PNG bytes.
+pub fn render_webgl_png_bytes(gl: WebGlContext) -> Vec<u8> {
+    let n = gl.width * gl.height
+    let rgb = Vec.filled<u8>(n * 3, 0)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let si = i * 4
+        let di = i * 3
+        if si + 2 < gl.rgba.len() && di + 2 < rgb.len() {
+            rgb[di] = gl.rgba[si]
+            rgb[di + 1] = gl.rgba[si + 1]
+            rgb[di + 2] = gl.rgba[si + 2]
+        }
+        continue(i + 1)
+    }
+    encode_rgb_png(rgb, gl.width, gl.height)
+}
+
+pub fn render_webgl_png_base64(gl: WebGlContext) -> str {
+    let png = render_webgl_png_bytes(gl)
+    base64_encode(png.view_of())
+}
+
+// Renders a BloodX native page (plus optional WebGL/2D canvas viewport) into a 480x300 RGB PNG.
+pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPage, gl: WebGlContext) -> Vec<u8> {
+    let w: u64 = 480
+    let h: u64 = 300
+    let px = Vec.filled<u8>(w * h * 3, 248)
+    // Header bar (#161b22)
+    fill_rect(mut px, w, h, 0, 0, w, 34, 22, 27, 34)
+    draw_text(mut px, w, h, 10, 10, "BLOODX NATIVE", 2, 88, 166, 255, 16)
+    draw_text(mut px, w, h, 185, 12, url, 1, 201, 209, 217, 56)
+
+    // Title band
+    let heading = if !title.is_empty() { title } else { "UNTITLED PAGE" }
+    draw_text(mut px, w, h, 14, 46, heading, 2, 15, 23, 42, 42)
+    fill_rect(mut px, w, h, 14, 62, w - 28, 2, 203, 213, 225)
+
+    let has_gl = gl.draw_calls > 0 || gl.cleared
+    let text_cols: u64 = if has_gl { 42 } else { 78 }
+
+    // Body text lines (wrapped)
+    let y: u64 = 74
+    let pos: u64 = 0
+    loop (ln: u64 = 0) {
+        if ln >= 12 || pos >= text.len() || y + 10 >= h - 56 { break }
+        let end = if pos + text_cols < text.len() { text.floor_char_boundary(pos + text_cols) } else { text.len() }
+        if end <= pos { break }
+        draw_text(mut px, w, h, 14, y, text[pos..end], 1, 51, 65, 85, text_cols)
+        y += 11
+        pos = end
+        continue(ln + 1)
+    }
+
+    // Composite native WebGL / Canvas 2D framebuffer when drawn
+    if has_gl && gl.width > 0 && gl.height > 0 {
+        let vx: u64 = 286
+        let vy: u64 = 72
+        let vw: u64 = 180
+        let vh: u64 = 135
+        fill_rect(mut px, w, h, vx - 2, vy - 2, vw + 4, vh + 4, 88, 166, 255)
+        loop (dy: u64 = 0) {
+            if dy >= vh { break }
+            let sy = (dy * gl.height) / vh
+            loop (dx: u64 = 0) {
+                if dx >= vw { break }
+                let sx = (dx * gl.width) / vw
+                let si = (sy * gl.width + sx) * 4
+                let di = ((vy + dy) * w + (vx + dx)) * 3
+                if si + 2 < gl.rgba.len() && di + 2 < px.len() {
+                    px[di] = gl.rgba[si]
+                    px[di + 1] = gl.rgba[si + 1]
+                    px[di + 2] = gl.rgba[si + 2]
+                }
+                continue(dx + 1)
+            }
+            continue(dy + 1)
+        }
+        fill_rect(mut px, w, h, vx, vy, 68, 12, 15, 23, 42)
+        draw_text(mut px, w, h, vx + 4, vy + 2, "NATIVE WEBGL", 1, 88, 166, 255, 14)
+    }
+
+    // Interactive link/form pills at bottom
+    let bx: u64 = 14
+    let by: u64 = h - 44
+    loop (i: u64 = 0) {
+        if i >= page.links.len() || i >= 4 || bx + 105 >= w { break }
+        fill_rect(mut px, w, h, bx, by, 102, 24, 37, 99, 235)
+        draw_text(mut px, w, h, bx + 6, by + 9, page.links[i].text, 1, 255, 255, 255, 18)
+        bx += 110
+        continue(i + 1)
+    }
+
+    encode_rgb_png(px, w, h)
+}
+
+pub fn render_page_png_base64_gl(url: str, title: str, text: str, page: ExtractedPage, gl: WebGlContext) -> str {
+    let png_bytes = render_page_png_bytes(url, title, text, page, gl)
+    base64_encode(png_bytes.view_of())
+}
+
+pub fn render_page_png_base64(url: str, title: str, text: str, page: ExtractedPage) -> str {
+    let empty_gl = webgl_new(1, 1, "webgl")
+    render_page_png_base64_gl(url, title, text, page, empty_gl)
+}
+
+test "native png renderer produces valid PNG signature and non-empty base64" {
+    let pg = parse_html_page("https://example.com", 200, "<html><head><title>Hello</title></head><body><h1>BloodX</h1><p>Native screenshot test.</p><a href='/docs'>Docs</a></body></html>")
+    let png = encode_rgb_png(Vec.filled<u8>(16 * 16 * 3, 200), 16, 16)
+    assert png.len() > 60
+    assert png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71
+    let b64 = render_page_png_base64("https://example.com", "Hello", "Native screenshot test.", pg)
+    assert b64.starts_with("iVBORw0KGgo")
+}
