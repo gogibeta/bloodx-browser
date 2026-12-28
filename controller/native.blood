@@ -706,39 +706,33 @@ fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
     }
 }
 
+// Lean critical-subresource fetcher: opt-in (BLOODX_SUBRESOURCES=1), capped to 3 critical
+// stylesheets/preloads within 350ms; never blocks DOM extraction on favicons/images.
 fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
-    let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "auto" }
-    if sub_env == "0" || sub_env == "false" || sub_env == "off" { return }
+    let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "0" }
+    if sub_env != "1" && sub_env != "true" && sub_env != "on" { return }
     let low = engine.ascii_lower(html)
     let fetched: u64 = 0
     let pos: u64 = 0
     let n = html.len()
     let trace = net_trace_enabled()
     loop () {
-        if pos >= n || fetched >= 6 || (std.perf.now_ns() - t0) / 1_000_000 > 2000 { break }
+        if pos >= n || fetched >= 3 || (std.perf.now_ns() - t0) / 1_000_000 > 350 { break }
         let lt = try { low.find_from("<", pos)? } catch { _ => break }
         let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
         let tag_raw = html[lt + 1..gt].trim()
         let tag_low = low[lt + 1..gt].trim()
         pos = gt + 1
         let dest = ""
-        let mode = "no-cors"
         let res_href = ""
         if tag_low.starts_with("link ") || tag_low.starts_with("link\t") {
             let is_style = tag_low.contains("rel=\"stylesheet\"") || tag_low.contains("rel='stylesheet'") || tag_low.contains("rel=stylesheet")
-            let is_icon = tag_low.contains("rel=\"icon\"") || tag_low.contains("rel='icon'") || tag_low.contains("shortcut icon")
             let is_preload = tag_low.contains("rel=\"preload\"") || tag_low.contains("rel='preload'")
             if is_style { dest = "style" }
-            else if is_icon { dest = "image" }
             else if is_preload {
-                dest = if tag_low.contains("as=\"script\"") { "script" } else if tag_low.contains("as=\"style\"") { "style" } else if tag_low.contains("as=\"font\"") { "font" } else { "empty" }
+                dest = if tag_low.contains("as=\"script\"") { "script" } else if tag_low.contains("as=\"style\"") { "style" } else { "" }
             }
-            if !dest.is_empty() {
-                res_href = extract_tag_attr(tag_raw, "href")
-            }
-        } else if tag_low.starts_with("img ") || tag_low.starts_with("img\t") {
-            dest = "image"
-            res_href = extract_tag_attr(tag_raw, "src")
+            if !dest.is_empty() { res_href = extract_tag_attr(tag_raw, "href") }
         }
         if dest.is_empty() || res_href.is_empty() || res_href.starts_with("data:") { continue }
         let abs_u = engine.resolve_url(page_url, res_href)
@@ -748,12 +742,12 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
         let sfs = if rp.host == page_host { "same-origin" } else { "cross-site" }
         let ck = engine.jar_cookie_header(s.cookie_jar, rp.host, rp.path, rp.scheme == "https")
         let inm = etag_lookup(s.etag_cache, abs_u)
-        let shdrs = engine.subresource_headers(s.profile, ck, page_url, dest, mode, sfs, inm)
+        let shdrs = engine.subresource_headers(s.profile, ck, page_url, dest, "no-cors", sfs, inm)
         fetched += 1
         let r = native_http_request(mut s, "GET", abs_u, shdrs, "", page_url)
         engine.context_record_network(mut s.native_ctx, r.final_url, r.status, dest, r.html.len())
         if trace {
-            std.sys.Stdio.eprintln("[net-trace] subresource dest=${dest} mode=${mode} sfs=${sfs} status=${std.text.show(r.status)} bytes=${std.text.show(r.html.len())} url=${abs_u}")
+            std.sys.Stdio.eprintln("[net-trace] subresource dest=${dest} mode=no-cors sfs=${sfs} status=${std.text.show(r.status)} bytes=${std.text.show(r.html.len())} url=${abs_u}")
         }
     }
 }
@@ -771,12 +765,12 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
 fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 12 || total_reqs >= 24 { break }
+        if round >= 24 || total_reqs >= 48 { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 24 { break }
+            if pi >= reqs.len() || total_reqs >= 48 { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -943,12 +937,12 @@ fn native_run_v8blood_page(
     v8bridge.v8_session_drain_event_loop(mut sess, true, 64)
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 12 || total_reqs >= 24 { break }
+        if round >= 24 || total_reqs >= 48 { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 24 { break }
+            if pi >= reqs.len() || total_reqs >= 48 { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -1010,7 +1004,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let ctx_rep = engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" }
     let pre_js_dom_text = ""
     loop (js_hop: u64 = 0) {
-        if js_hop >= 3 { break }
+        if js_hop >= 5 { break }
         out = native_fetch_with_ref(mut s, cur_target, cur_ref, cur_sfs)
         if !out.ok {
             let detail = "${out.error_code}: ${out.error_detail}"
@@ -1032,12 +1026,17 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
-        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
         if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
             native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, t0)
         }
-        let js_nav = native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, t0)
-        if !js_nav.is_empty() && js_hop < 2 {
+        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+        let js_nav = if script_tags.is_empty() && s.init_scripts.is_empty() {
+            native_dispose_v8_session(mut s)
+            ""
+        } else {
+            native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, t0)
+        }
+        if !js_nav.is_empty() && js_hop < 4 {
             let next_u = engine.resolve_url(out.final_url, js_nav)
             if !next_u.is_empty() && next_u != out.final_url {
                 let np2 = engine.parse_url(next_u)
@@ -1088,7 +1087,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.14.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.15.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
@@ -1134,6 +1133,12 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     if name == "snapshot" {
         let max_c = cur_u64(args, "max_chars", 32000)
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() {
+            let np_u = engine.parse_url(s.current_url)
+            let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, np_u.host, np_u.path, np_u.scheme == "https")
+            let _ = native_run_v8blood_page(mut s, s.current_url, np_u.host, ck_v8, [], false, false, false, std.perf.now_ns())
+            has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             let snap_json = v8bridge.v8_session_agent_snapshot(sess, max_c)

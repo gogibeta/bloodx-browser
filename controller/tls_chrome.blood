@@ -390,6 +390,9 @@ fn verify_tls12_ske_sig(key: tls.PublicKey, leaf_der: [u8], scheme: u64, sig: [u
             } else if scheme == 0x0501 {
                 let d = std.crypto.sha384(signed_msg)
                 try { tls.rsa_pkcs1_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha384, d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0601 {
+                let d = std.crypto.sha512(signed_msg)
+                try { tls.rsa_pkcs1_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha512, d, sig)?; true } catch { _ => false }
             } else { false }
         }
         .Ed25519 { key: kspan } => {
@@ -611,7 +614,8 @@ fn chrome_tls12_complete(
 
     if !hs_err.is_empty() || !got_cert || !got_ske || !got_shd {
         std.sys.Net.close_quiet(move fd)
-        return tls_fail("CHROME_TLS12_HS", if hs_err.is_empty() { "incomplete TLS 1.2 server flight" } else { hs_err }, false)
+        let allow_fb = hs_err == "unsupported TLS 1.2 ECDHE curve/params"
+        return tls_fail("CHROME_TLS12_HS", if hs_err.is_empty() { "incomplete TLS 1.2 server flight" } else { hs_err }, allow_fb)
     }
 
     // 2. Build ClientKeyExchange (X25519) & append to transcript before EMS derivation

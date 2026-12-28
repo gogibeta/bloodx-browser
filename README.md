@@ -28,8 +28,8 @@ server with 78 tools over stdio or multi-session HTTP.
 
 - **Standalone native engine:** 9.5 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
-- **Fast on light and static pages:** native HTTPS fetch + extraction in
-  ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
+- **Fast on light and static pages:** native HTTPS fetch + extraction with a
+  192 ms median across the 40-site suite; local extraction of 12,000 rows in ~9 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -248,14 +248,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9.5 MB |
-| Idle RAM (PSS) | ~4.5 MB |
+| Binary | 9,501,080 B (9.5 MB) |
+| Idle RAM (PSS) | 4,197 KB (~4.2 MB); suite peak sampled PSS ~164.5 MB, suite-end ~51.5 MB |
 | MCP tools | 78 |
-| Native 40-site suite (`BLOODX_JS_ENGINE=v8blood`) | 27 PASS / 2 PARTIAL / 11 FAIL, median 550 ms (p95 5,959 ms), suite-end PSS ~52.2 MB |
-| Google Search | 0/3 SERP (/sorry or enablejs shell; stock Moli same IP 2/3 SERP) |
-| CreepJS | FP ID rendered in extracted text (~25.8k chars; 13% like headless / 0% headless / 20% stealth) |
+| Native 40-site suite (`BLOODX_MODE=native`, no CDP fallback) | 31 PASS / 1 PARTIAL / 8 FAIL, median 192 ms (p95 6,486 ms), suite-end PSS ~51.5 MB |
+| Google Search | 0/3 SERP (enablejs shell, 133 chars; stock Moli same IP 3/3 SERP) |
+| CreepJS | FP ID rendered in extracted text (~26.0k chars; 13% like headless / 0% headless / 20% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic (0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 regressions (0 failed) |
 
 ## Current limits
 
@@ -282,7 +282,7 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `BLOODX_MODE` | `auto`, `native`, or `fallback` | `auto` |
-| `BLOODX_JS_ENGINE` | `bytecode` (default), `v8blood`, or `ast` | `bytecode` |
+| `BLOODX_SUBRESOURCES` | `1` enables bounded critical CSS/script subresource fetching | unset (off) |
 | `BLOODX_TLS_BACKEND` | `chrome` (default) or `legacy` | `chrome` |
 | `BLOODX_CDP_FALLBACK` | Optional CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
@@ -305,7 +305,6 @@ bloodx-browser/
 │   ├── native.blood    # HTTP parsing, page model, base64, embedded-state extraction
 │   ├── dom.blood       # HTML5 parser, selectors, snapshot, table extraction
 │   ├── http2.blood     # Pure-Blood RFC 9113 HTTP/2 framing + RFC 7541 HPACK
-│   ├── js*.blood       # JS parser/VM/builtins (closures, Promise, timers, DOM)
 │   ├── render.blood    # Pure-Blood RGB software rasterizer & PNG encoder
 │   ├── cookies.blood   # Pure-Blood RFC 6265 cookie jar & JSON persistence
 │   ├── identity.blood  # Sealed identity profile and coherence checks
@@ -338,11 +337,9 @@ bloodx-browser/
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 86 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 native integration tests
+./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 8 regression tests
 ```
 
 ## License
 
 MIT
-
-

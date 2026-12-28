@@ -22,13 +22,22 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     timers: [],
     nextTimerId: 1,
     logs: [],
-    queueImport(specifier) {
+    moduleCache: Object.create(null),
+    modulePromises: Object.create(null),
+    importMap: Object.create(null),
+    queueImport(specifier, baseUrl) {
+      let spec = String(specifier || "");
+      if (__state.importMap && __state.importMap[spec]) spec = __state.importMap[spec];
+      const href = __parseUrl(spec, baseUrl || location.href).href;
+      if (__state.moduleCache[href]) return Promise.resolve(__state.moduleCache[href]);
+      if (__state.modulePromises[href]) return __state.modulePromises[href];
       const id = __state.nextHttpId++;
-      const href = __parseUrl(String(specifier || ""), location.href).href.split("/./").join("/");
       __state.httpReqs.push({ id, method: "__MODULE__", url: href, body: "", contentType: "" });
-      return new Promise((resolve, reject) => {
+      const p = new Promise((resolve, reject) => {
         __state.httpResolvers[id] = { resolve, reject, isModule: true };
       });
+      __state.modulePromises[href] = p;
+      return p;
     },
     title: __cfg.title || ""
   };
@@ -62,9 +71,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     if (!pm) {
       return { href: u, protocol: "https:", hostname: "", host: "", port: "", pathname: "/", search: "", hash: "", origin: "null" };
     }
-    const protocol = pm[1], hostname = pm[2], port = pm[3] || "", pathname = pm[4] || "/", search = pm[5] || "", hash = pm[6] || "";
+    const protocol = pm[1], hostname = pm[2], port = pm[3] || "", rawPath = pm[4] || "/", search = pm[5] || "", hash = pm[6] || "";
+    const segs = [];
+    for (const seg of rawPath.split("/")) {
+      if (seg === "..") { if (segs.length > 0) segs.pop(); }
+      else if (seg !== "" && seg !== ".") segs.push(seg);
+    }
+    const pathname = "/" + segs.join("/") + (rawPath.endsWith("/") && segs.length > 0 ? "/" : "");
     const host = port ? (hostname + ":" + port) : hostname;
-    return { href: u, protocol, hostname, host, port, pathname, search, hash, origin: protocol + "//" + host };
+    const origin = protocol + "//" + host;
+    const normHref = origin + pathname + search + hash;
+    return { href: normHref, protocol, hostname, host, port, pathname, search, hash, origin };
   }
 
   const __locParsed = __parseUrl(__cfg.url, __cfg.url);
@@ -656,6 +673,30 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
   }
   class HTMLElement extends Element {}
+  class HTMLTemplateElement extends HTMLElement {
+    constructor() { super("template", "", 0); }
+    cloneNode(deep) {
+      const c = new HTMLTemplateElement();
+      if (deep) c.innerHTML = this._innerHTML || "";
+      return c;
+    }
+  }
+  class CharacterData extends Node {
+    constructor(type, name, data) { super(type, name); this.data = String(data || ""); }
+    get length() { return this.data.length; }
+    get textContent() { return this.data; }
+    set textContent(v) { this.data = String(v || ""); }
+  }
+  class Text extends CharacterData { constructor(d) { super(3, "#text", d); } }
+  class Comment extends CharacterData { constructor(d) { super(8, "#comment", d); } }
+  class CDATASection extends Text { constructor(d) { super(d); this.nodeType = 4; this.nodeName = "#cdata-section"; } }
+  class ProcessingInstruction extends CharacterData { constructor(t, d) { super(7, String(t || ""), d); this.target = String(t || ""); } }
+  class DocumentType extends Node { constructor(n) { super(10, String(n || "html")); this.name = String(n || "html"); } }
+  class XMLDocument extends Node { constructor() { super(9, "#document"); } }
+  class Attr extends Node { constructor(n, v) { super(2, String(n || "")); this.name = String(n || ""); this.value = String(v || ""); } }
+  class NodeList extends Array {}
+  class HTMLCollection extends Array {}
+  class DOMTokenList { constructor() { this._s = new Set(); } add(...a){a.forEach(x=>this._s.add(x));} remove(...a){a.forEach(x=>this._s.delete(x));} contains(x){return this._s.has(x);} }
   class DocumentFragment extends Node {
     constructor() { super(11, "#document-fragment"); }
     cloneNode(deep) {
@@ -757,7 +798,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     head: __head,
     body: __body,
     currentScript: null,
-    createElement(t) { return new Element(t, "", 0); },
+    createElement(t) {
+      const low = String(t || "div").toLowerCase();
+      if (low === "template") return new HTMLTemplateElement();
+      const el = new Element(low, "", 0);
+      const ctor = __customEls[low];
+      if (ctor && ctor.prototype) { try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {} }
+      return el;
+    },
     createElementNS(ns, t) { return new Element(t, "", 0); },
     createTextNode(t) { const n = new Node(3, "#text"); n._text = String(t == null ? "" : t); return n; },
     createDocumentFragment() { return new DocumentFragment(); },
@@ -1413,12 +1461,40 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
   }
   const __customEls = Object.create(null);
-  const customElements = {
-    define(name, ctor) { __customEls[String(name).toLowerCase()] = ctor; },
-    get(name) { return __customEls[String(name).toLowerCase()]; },
-    whenDefined(name) { return Promise.resolve(__customEls[String(name).toLowerCase()]); },
-    upgrade() {}
-  };
+  const __customElWaiters = Object.create(null);
+  class CustomElementRegistry {
+    define(name, ctor) {
+      const k = String(name || "").toLowerCase();
+      __customEls[k] = ctor;
+      if (__customElWaiters[k]) {
+        const ws = __customElWaiters[k].splice(0);
+        for (const r of ws) r(ctor);
+      }
+      for (const el of __allElements) {
+        if (el.tagName && el.tagName.toLowerCase() === k && ctor && ctor.prototype) {
+          try {
+            Object.setPrototypeOf(el, ctor.prototype);
+            if (typeof el.connectedCallback === "function") el.connectedCallback();
+          } catch (_) {}
+        }
+      }
+    }
+    get(name) { return __customEls[String(name || "").toLowerCase()]; }
+    whenDefined(name) {
+      const k = String(name || "").toLowerCase();
+      if (__customEls[k]) return Promise.resolve(__customEls[k]);
+      return new Promise((res) => { (__customElWaiters[k] = __customElWaiters[k] || []).push(res); });
+    }
+    upgrade(root) {
+      if (!root) return;
+      const k = root.tagName ? root.tagName.toLowerCase() : "";
+      const ctor = __customEls[k];
+      if (ctor && ctor.prototype) {
+        try { Object.setPrototypeOf(root, ctor.prototype); if (typeof root.connectedCallback === "function") root.connectedCallback(); } catch (_) {}
+      }
+    }
+  }
+  const customElements = new CustomElementRegistry();
   const __blobUrls = new Map();
   let __nextBlobUrlId = 1;
   class FontFace { constructor(f, s, d) { this.family = f; this.status = "loaded"; this.loaded = Promise.resolve(this); } load() { return Promise.resolve(this); } }
@@ -1552,7 +1628,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const binds = bindSpec(list).map(([k, v]) => "const " + v + " = " + m + "." + k + ";").join(" ");
       return "const " + m + " = await __bx_import(" + JSON.stringify(mod) + "); const " + def + " = " + m + ".default; " + binds;
     });
-    code = code.replace(/import\\s*\\*\\s*as\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, ns, mod) => {
+    code = code.replace(/import\\s*\\*\\s*as\\s+([A-Za-z_$][\\w$]*)\\s*from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, ns, mod) => {
       return "const " + ns + " = await __bx_import(" + JSON.stringify(mod) + ");";
     });
     code = code.replace(/import\\s*\\{([^}]+)\\}\\s*from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, list, mod) => {
@@ -1563,6 +1639,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     code = code.replace(/import\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, def, mod) => {
       return "const " + def + " = (await __bx_import(" + JSON.stringify(mod) + ")).default;";
     });
+    code = code.replace(/import\\s*['"]([^'"]+)['"]\\s*;?/g, (_, mod) => {
+      return "await __bx_import(" + JSON.stringify(mod) + ");";
+    });
     code = code.replace(/export\\s+default\\s+/g, "exports.default = ");
     code = code.replace(/export\\s+(const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*([^;\\n]+);?/g, (_, kw, name, expr) => {
       return kw + " " + name + " = " + expr + "; exports." + name + " = " + name + ";";
@@ -1570,9 +1649,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     code = code.replace(/export\\s+function\\s+([A-Za-z_$][\\w$]*)/g, (_, name) => {
       return "exports." + name + " = " + name + "; function " + name;
     });
+    code = code.replace(/export\\s+async\\s+function\\s+([A-Za-z_$][\\w$]*)/g, (_, name) => {
+      return "exports." + name + " = " + name + "; async function " + name;
+    });
+    code = code.replace(/export\\s+class\\s+([A-Za-z_$][\\w$]*)/g, (_, name) => {
+      return "exports." + name + " = class " + name;
+    });
     code = code.replace(/export\\s*\\{([^}]+)\\}\\s*;?/g, (_, list) => {
       return bindSpec(list).map(([k, v]) => "exports." + v + " = " + k + ";").join(" ");
     });
+    code = code.replace(/\\bimport\\.meta\\b/g, "__bx_meta");
     code = code.replace(/\\bimport\\s*\\(/g, "__bx_import(");
     return code;
   };
@@ -1985,11 +2071,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: __dpr,
     setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame,
     fetch, XMLHttpRequest, Worker, SharedWorker: Worker,
-    Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, DocumentFragment, FontFace,
+    Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, HTMLTemplateElement, DocumentFragment, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, XMLDocument, Attr, NodeList, HTMLCollection, DOMTokenList, CustomElementRegistry, FontFace,
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
     HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
     HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
-    SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: function Window() {}, Document: function Document() {}, HTMLDocument: function HTMLDocument() {}, Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
+    SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; return HTMLDocument; })(), Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
     URL, URLSearchParams, atob, btoa,
     OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,
     MutationObserver, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
@@ -2006,6 +2092,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     removeEventListener(t, fn) { document.removeEventListener(t, fn); },
     dispatchEvent(ev) { return document.dispatchEvent(ev); }
   });
+  try { Object.setPrototypeOf(globalThis, globalThis.Window.prototype); } catch (_) {}
+  try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
+  __state.mutated = false;
+  __state.patches.length = 0;
 })(
 """
     "${s}${cfg_json});"
