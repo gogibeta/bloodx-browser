@@ -826,9 +826,10 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
 
 fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
+    let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         if round >= 48 || total_reqs >= 96 { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 4500 { break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
             if pci >= pre_ck.len() { break }
@@ -853,11 +854,17 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
             } else if req.method == "__SCRIPT__" {
-                if (std.perf.now_ns() - t0) / 1_000_000 < 3500 {
+                let already_ran = false
+                for su in seen_scripts { if su == target_u { already_ran = true; break } }
+                if already_ran {
+                    v8bridge.v8_session_resolve_script(sess, req.id, true, target_u, "")
+                } else if (std.perf.now_ns() - t0) / 1_000_000 < 3500 {
+                    seen_scripts.push(target_u.clone())
                     let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
-                    v8bridge.v8_session_resolve_script(sess, req.id, res.ok, target_u, res.html)
+                    let ok_sz = res.ok && res.html.len() <= 12582912
+                    v8bridge.v8_session_resolve_script(sess, req.id, ok_sz, target_u, if ok_sz { res.html } else { "" })
                 } else {
                     v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
                 }

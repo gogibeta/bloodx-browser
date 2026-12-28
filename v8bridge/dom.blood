@@ -113,6 +113,16 @@ fn host_dynamic_import(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails 
     v8.call(iso, qfn, st, [spec])?
 }
 
+fn host_new_iframe_realm(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    let saved_idx = v8_root_push(iso, iso.root(v8.R_CURRENT_CONTEXT))
+    let parent_nc_idx = v8_root_push(iso, v8.native_context(iso))
+    let nctx = v8_new_context(iso)
+    let parent_nc = v8_root_get(iso, parent_nc_idx)
+    v8.ctx_set(iso, nctx, v8.NC_SECURITY_TOKEN, v8.ctx_get(parent_nc, v8.NC_SECURITY_TOKEN))
+    iso.set_root(v8.R_CURRENT_CONTEXT, v8_root_get(iso, saved_idx))
+    v8.ctx_get(nctx, v8.NC_GLOBAL_PROXY)
+}
+
 fn host_now_ms(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
     let t: [i64; 2] = [0; 2]
     let _ = v8.Sys.clock_gettime(1, mut t)
@@ -146,7 +156,7 @@ fn utf8_prefix(s: str, max_bytes: u64) -> str {
 
 fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
     let elems: Vec<str> = []
-    let limit = if doc.nodes.len() > 1400 { 1400 } else { doc.nodes.len() }
+    let limit = if doc.nodes.len() > 8000 { 8000 } else { doc.nodes.len() }
     let script_seq: i64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
@@ -239,11 +249,12 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             if has_required { obj = "${obj},\"required\":true" }
             if has_selected { obj = "${obj},\"selected\":true" }
             if has_hidden { obj = "${obj},\"hidden\":true" }
-            if nd.tag.contains("-") && !nd.attrs.is_empty() {
+            if !nd.attrs.is_empty() {
+                let is_ce = nd.tag.contains("-")
                 let extra_a: Vec<str> = []
                 for a in nd.attrs {
                     let ak = engine.ascii_lower(a.name)
-                    if !ak.is_empty() && ak != "id" && ak != "class" && ak != "style" && a.value.len() <= 200 {
+                    if !ak.is_empty() && a.value.len() <= 200 && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-")) {
                         extra_a.push("\"${json_esc(ak)}\":\"${json_esc(a.value)}\"")
                     }
                 }
@@ -271,6 +282,7 @@ pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, 
     let e = v8.entry_id()
     v8_install_host_fn(iso, ctx, g, "__bx_sha256_hex", v8.Sys.entry(e, |i, a| v8.js(i, try host_sha256_hex(i, a))))
     v8_install_host_fn(iso, ctx, g, "__bx_now_ms", v8.Sys.entry(e, |i, a| v8.js(i, try host_now_ms(i, a))))
+    v8_install_host_fn(iso, ctx, g, "__bx_new_iframe_realm", v8.Sys.entry(e, |i, a| v8.js(i, try host_new_iframe_realm(i, a))))
     v8.set_import_hook(iso, v8.Sys.entry(e, |i, a| v8.js(i, try host_dynamic_import(i, a))))
 
     let cfg = build_cfg_json(doc, profile, cookie_str)

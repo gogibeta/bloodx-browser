@@ -243,7 +243,12 @@ pub fn v8_eval_script_budgeted(iso: v8.Iso, ctx: v8.Val, code: str, filename: st
         }
         .Err(_) => {
             let term = iso.root(v8.R_PENDING_EXCEPTION) == iso.root(v8.R_TERMINATION_EXCEPTION)
-            let msg = if term { "WALL_CLOCK_BUDGET_EXCEEDED(${std.text.show(budget_ms)}ms)" } else { v8_val_to_str(iso, iso.root(v8.R_PENDING_EXCEPTION)) }
+            let exc = iso.root(v8.R_PENDING_EXCEPTION)
+            let msg = if term { "WALL_CLOCK_BUDGET_EXCEEDED(${std.text.show(budget_ms)}ms)" } else {
+                let base = v8_val_to_str(iso, exc)
+                let st = try { v8_val_to_str(iso, v8.get_named(iso, exc, v8.intern(iso, "stack"))?) } catch { _ => "" }
+                if !st.is_empty() && st != "undefined" { st } else { base }
+            }
             v8_clear_terminate(iso)
             V8EvalResult { ok: false, value: "", error: msg, terminated: term }
         }
