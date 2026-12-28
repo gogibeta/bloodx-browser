@@ -1,17 +1,32 @@
+<div align="center">
+
 # BloodX Browser
+
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
+[![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
+[![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
+[![Binary](https://img.shields.io/badge/binary-4.0%20MB-orange)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.6%20MB-brightgreen)](#numbers)
+
+[Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
+
+</div>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gogibeta/bloodx-browser/main/install.sh | sh
+```
 
 **A fast, low-memory headless browser written in [Blood](https://blood-lang.org), built for AI agents.**
 
 BloodX Browser, BloodX Engine, and BloodX MCP are one project: a standalone
 native Blood browser engine (HTTPS/TLS with certificate validation, RFC 1952
-gzip/DEFLATE, HTML5 DOM, JS engine (closures, Promise, timers, fetch/XHR, external scripts) with native WebGL 1/2 software
+gzip/DEFLATE, HTML5 DOM, JS engine (closures, Promise, async/await, ES modules, Workers, timers, fetch/XHR, external scripts) with native WebGL 1/2 software
 rasterization, composited PNG screenshots, RFC 6265 cookie jar, and live DOM
 interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** ~2.8 MB Linux x86-64 / ~2.7 MB Linux aarch64
-  binaries, ~2.4 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 4.0 MB Linux x86-64 binary, ~2.6 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction in
   ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
@@ -228,32 +243,35 @@ Challenge pages (Cloudflare, DataDome, Akamai, PerimeterX, AWS WAF, Google
 `captcha_status` and `wait_for_challenge_clear` (passive wait only). BloodX
 does not include or use a CAPTCHA solver.
 
-## Performance & Limitations
+## Numbers
 
-Measured on Linux x86-64 (native engine, zero Chromium):
+Measured on Linux x86-64, native engine only, zero Chromium:
 
-- **Binary & RAM:** 3.8 MB binary; ~2.5 MB idle controller `PSS`.
-- **Native 40-site suite (v0.7.1, native only):** 29 PASS / 1 PARTIAL /
-  10 FAIL, median 116 ms, p95 1,610 ms. Google Search 0/3 (enablejs gate);
-  CreepJS does not finish computing. No CAPTCHA solver is included.
+| Metric | Value |
+| --- | --- |
+| Binary | 4.0 MB |
+| Idle RAM (PSS) | ~2.6 MB |
+| MCP tools | 78 |
+| Native 40-site suite | 30 PASS / 1 PARTIAL / 9 FAIL, median 162 ms |
+| Google Search | 0/3 (enablejs gate) |
+| CreepJS | does not finish computing |
+| Tests | 112 Blood unit + 976 integration |
 
-Honest limitations of the native engine:
+## Current limits
 
-- **JavaScript scope:** `engine/js_ast.blood` + `engine/js_vm.blood` +
-  `engine/js_builtins.blood` implement closures, prototypes, Promise,
-  timers, fetch/XHR and external scripts, but are not a full
-  V8/SpiderMonkey engine (no ES modules, async/await syntax, Workers or
-  WebRTC). Heavy bundled apps may require the optional CDP fallback.
-- **TLS fingerprint:** live native HTTPS uses Blood `pkg/tls` (TLS 1.3,
-  3 ciphers, HTTP/1.1; JA4 `t13d36h1_...`). A Chrome-cohort ClientHello
-  builder/probe exists in `engine/tls_fp.blood` /
-  `controller/tls_chrome.blood` but is not wired into live fetching, and
-  HTTP/2 framing is not implemented.
-- **Native PNG screenshots:** `engine/render.blood` renders a structural
-  software-rasterized viewport (header, title, wrapped text, interactive
-  pills) rather than full CSS/Flexbox/WebGL pixel layout.
-- **TLS maturity:** Blood v0.0.25's first-party `pkg/tls` is pre-1.0 and
-  unaudited; treat it accordingly for security-sensitive deployments.
+- **JavaScript scope:** closures, prototypes, Promise, async/await, ES
+  modules, generators, Workers, timers, fetch/XHR and external scripts are
+  implemented in Blood, but this is not a full V8/SpiderMonkey engine.
+  Heavy bundled apps may need the optional CDP fallback.
+- **TLS:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
+  transport (GREASE, 15 cipher suites, X.509 validation, honest
+  `http/1.1` ALPN; JA4 `t13d1515h1_8daaf6152771_de4a06bb82e3`).
+  HTTP/2 framing is not implemented. A legacy backend remains available
+  with `BLOODX_TLS_BACKEND=legacy`.
+- **Screenshots:** native PNG screenshots are a structural
+  software-rasterized viewport, not full CSS/Flexbox pixel layout.
+- **Platforms:** Linux x86-64 and aarch64. macOS/Windows require native
+  SDK linking.
 - **No CAPTCHA solver:** Turnstile, hCaptcha, reCAPTCHA, and DataDome
   challenges are detected and reported, never bypassed.
 
@@ -262,6 +280,7 @@ Honest limitations of the native engine:
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `BLOODX_MODE` | `auto`, `native`, or `fallback` | `auto` |
+| `BLOODX_TLS_BACKEND` | `chrome` (default) or `legacy` | `chrome` |
 | `BLOODX_CDP_FALLBACK` | Optional CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
 | `BLOODX_CORES` | Profile core-count override | host core count |
@@ -314,8 +333,8 @@ bloodx-browser/
 
 ```bash
 BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood test          # 100 pure-Blood tests
-./scripts/run_all_tests.sh            # + 930 native integration tests
+BLOOD_CC=clang-19 blood test          # 112 pure-Blood tests
+./scripts/run_all_tests.sh            # + 976 native integration tests
 ```
 
 ## License

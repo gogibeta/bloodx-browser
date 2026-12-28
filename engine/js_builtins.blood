@@ -162,6 +162,7 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     vm.obj_proto = vm_alloc_obj(mut vm, move JsObjKind.Plain, -1)
     vm.arr_proto = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.obj_proto.to_i64())
     vm.func_proto = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.obj_proto.to_i64())
+    vm_obj_set(mut vm, vm.func_proto, "toString", vm_alloc_native(mut vm, "obj.toString"))
     vm.global_obj = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.obj_proto.to_i64())
     vm.objects[vm.global_obj].dom_id = -1
     vm.global_env = vm_new_env(mut vm, -1)
@@ -322,6 +323,9 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     vm_obj_set(mut vm, cry, "getRandomValues", vm_alloc_native(mut vm, "crypto.getRandomValues"))
     let subtle = vm_alloc_plain(mut vm)
     vm_obj_set(mut vm, subtle, "digest", vm_alloc_native(mut vm, "crypto.subtle.digest"))
+    vm_obj_set(mut vm, subtle, "importKey", vm_alloc_native(mut vm, "crypto.subtle.importKey"))
+    vm_obj_set(mut vm, subtle, "sign", vm_alloc_native(mut vm, "crypto.subtle.sign"))
+    vm_obj_set(mut vm, subtle, "verify", vm_alloc_native(mut vm, "crypto.subtle.verify"))
     vm_obj_set(mut vm, cry, "subtle", move JsVal.Obj { id: subtle })
     vm_def_global(mut vm, "crypto", move JsVal.Obj { id: cry })
 
@@ -419,7 +423,30 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     vm_def_global(mut vm, "RegExp", vm_alloc_native(mut vm, "RegExp"))
     vm_def_global(mut vm, "Map", vm_alloc_native(mut vm, "Map"))
     vm_def_global(mut vm, "Set", vm_alloc_native(mut vm, "Set"))
-    vm_def_global(mut vm, "URL", vm_alloc_native(mut vm, "URL"))
+    let url_ctor = vm_alloc_native(mut vm, "URL")
+    if url_ctor is .Obj { id: uc } {
+        vm_obj_set(mut vm, uc, "createObjectURL", vm_alloc_native(mut vm, "URL.createObjectURL"))
+        vm_obj_set(mut vm, uc, "revokeObjectURL", vm_alloc_native(mut vm, "URL.revokeObjectURL"))
+    }
+    vm_def_global(mut vm, "URL", move url_ctor)
+    vm_def_global(mut vm, "Blob", vm_alloc_native(mut vm, "Blob"))
+    vm_def_global(mut vm, "Worker", vm_alloc_native(mut vm, "Worker"))
+    vm_def_global(mut vm, "SharedWorker", vm_alloc_native(mut vm, "SharedWorker"))
+    vm_def_global(mut vm, "importScripts", vm_alloc_native(mut vm, "importScripts"))
+    vm_def_global(mut vm, "RTCPeerConnection", vm_alloc_native(mut vm, "RTCPeerConnection"))
+    vm_def_global(mut vm, "webkitRTCPeerConnection", vm_alloc_native(mut vm, "RTCPeerConnection"))
+    vm_def_global(mut vm, "OffscreenCanvas", vm_alloc_native(mut vm, "OffscreenCanvas"))
+    vm_def_global(mut vm, "IntersectionObserver", vm_alloc_native(mut vm, "IntersectionObserver"))
+    vm_def_global(mut vm, "ResizeObserver", vm_alloc_native(mut vm, "ResizeObserver"))
+    vm_def_global(mut vm, "FontFace", vm_alloc_native(mut vm, "FontFace"))
+    vm_def_global(mut vm, "WeakRef", vm_alloc_native(mut vm, "WeakRef"))
+    vm_def_global(mut vm, "FinalizationRegistry", vm_alloc_native(mut vm, "FinalizationRegistry"))
+    vm_def_global(mut vm, "BigInt", vm_alloc_native(mut vm, "BigInt"))
+    let ce_o = vm_alloc_plain(mut vm)
+    vm_obj_set(mut vm, ce_o, "define", vm_alloc_native(mut vm, "customElements.define"))
+    vm_obj_set(mut vm, ce_o, "get", vm_alloc_native(mut vm, "customElements.get"))
+    vm_obj_set(mut vm, ce_o, "whenDefined", vm_alloc_native(mut vm, "customElements.whenDefined"))
+    vm_def_global(mut vm, "customElements", move JsVal.Obj { id: ce_o })
     vm_def_global(mut vm, "URLSearchParams", vm_alloc_native(mut vm, "URLSearchParams"))
     vm_def_global(mut vm, "Error", vm_alloc_native(mut vm, "Error"))
     vm_def_global(mut vm, "TypeError", vm_alloc_native(mut vm, "TypeError"))
@@ -464,7 +491,16 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     vm_def_global(mut vm, "parseFloat", vm_alloc_native(mut vm, "parseFloat"))
     vm_def_global(mut vm, "isNaN", vm_alloc_native(mut vm, "isNaN"))
     vm_def_global(mut vm, "eval", vm_alloc_native(mut vm, "eval"))
-    vm_def_global(mut vm, "Symbol", vm_alloc_native(mut vm, "Symbol"))
+    let sym_ctor = vm_alloc_native(mut vm, "Symbol")
+    if sym_ctor is .Obj { id: sc_id } {
+        vm_obj_set(mut vm, sc_id, "iterator", move JsVal.Str { v: "@@iterator" })
+        vm_obj_set(mut vm, sc_id, "asyncIterator", move JsVal.Str { v: "@@asyncIterator" })
+        vm_obj_set(mut vm, sc_id, "toStringTag", move JsVal.Str { v: "@@toStringTag" })
+        vm_obj_set(mut vm, sc_id, "toPrimitive", move JsVal.Str { v: "@@toPrimitive" })
+        vm_obj_set(mut vm, sc_id, "hasInstance", move JsVal.Str { v: "@@hasInstance" })
+        vm_obj_set(mut vm, sc_id, "species", move JsVal.Str { v: "@@species" })
+    }
+    vm_def_global(mut vm, "Symbol", move sym_ctor)
     vm_def_global(mut vm, "Proxy", vm_alloc_native(mut vm, "Proxy"))
     vm_def_global(mut vm, "WeakMap", vm_alloc_native(mut vm, "Map"))
     vm_def_global(mut vm, "WeakSet", vm_alloc_native(mut vm, "Set"))
@@ -681,6 +717,12 @@ fn vm_get_dom_prop(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profi
         if key == "readyState" { return JsVal.Str { v: doc.ready_state.clone() } }
         if key == "cookie" { return JsVal.Str { v: realm.cookie_str.clone() } }
         if key == "referrer" { return JsVal.Str { v: "" } }
+        if key == "defaultView" { return JsVal.Obj { id: vm.global_obj } }
+        if key == "currentScript" {
+            let sids = dom_query_selector_all(doc, 0, "script")
+            if !sids.is_empty() { return vm_wrap_dom_node(mut vm, sids[sids.len() - 1].to_i64()) }
+            return JsVal.Null
+        }
         if key == "location" { return vm_build_location(mut vm, doc.url) }
         if key == "body" { return vm_wrap_dom_node(mut vm, dom_find_body(doc).to_i64()) }
         if key == "head" { return vm_wrap_dom_node(mut vm, dom_find_head(doc).to_i64()) }
@@ -733,16 +775,58 @@ fn vm_get_dom_prop(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profi
         let h = try { std.num.parse_f64(node_attr(nd, "height"))? } catch { _ => 150.0 }
         return JsVal.Num { v: h }
     }
-    if key == "offsetWidth" {
-        // Font-metric-aware deterministic width for font enumeration tests!
+    if key == "offsetWidth" || key == "clientWidth" || key == "scrollWidth" {
         let f_style = dom_style_get(doc, nid, "font-family")
-        let txt = subtree_text(doc, nid)
-        let factor = font_width_factor(f_style, profile)
-        let w = if txt.is_empty() { 100.0 } else { txt.len().to_f64() * 14.0 * factor }
-        return JsVal.Num { v: w }
+        if !f_style.is_empty() {
+            let txt = subtree_text(doc, nid)
+            let factor = font_width_factor(f_style, profile)
+            let w = if txt.is_empty() { 100.0 } else { txt.len().to_f64() * 14.0 * factor }
+            return JsVal.Num { v: w }
+        }
+        let lr = dom_compute_layout_rect(doc, nid)
+        return JsVal.Num { v: lr.width }
     }
-    if key == "offsetHeight" {
-        return JsVal.Num { v: 20.0 }
+    if key == "offsetHeight" || key == "clientHeight" || key == "scrollHeight" {
+        let lr = dom_compute_layout_rect(doc, nid)
+        return JsVal.Num { v: lr.height }
+    }
+    if key == "offsetTop" || key == "clientTop" || key == "scrollTop" {
+        let lr = dom_compute_layout_rect(doc, nid)
+        return JsVal.Num { v: if key == "offsetTop" { lr.y } else { 0.0 } }
+    }
+    if key == "offsetLeft" || key == "clientLeft" || key == "scrollLeft" {
+        let lr = dom_compute_layout_rect(doc, nid)
+        return JsVal.Num { v: if key == "offsetLeft" { lr.x } else { 0.0 } }
+    }
+    if key == "ownerDocument" { return vm_wrap_dom_node(mut vm, 0) }
+    if key == "contentWindow" && ascii_lower(nd.tag) == "iframe" {
+        if vm_obj_get_own(vm, oid, "__cw") is .Some(cw) { return cw }
+        let cw_id = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.global_obj.to_i64())
+        vm_obj_set(mut vm, cw_id, "self", move JsVal.Obj { id: cw_id })
+        vm_obj_set(mut vm, cw_id, "window", move JsVal.Obj { id: cw_id })
+        vm_obj_set(mut vm, cw_id, "parent", move JsVal.Obj { id: vm.global_obj })
+        vm_obj_set(mut vm, cw_id, "top", move JsVal.Obj { id: vm.global_obj })
+        let cdoc_id = dom_create_element(mut doc, "html")
+        let cbody_id = dom_create_element(mut doc, "body")
+        let _ = dom_append_child(mut doc, cdoc_id, cbody_id)
+        let cdoc_val = vm_wrap_dom_node(mut vm, cdoc_id.to_i64())
+        vm_obj_set(mut vm, cw_id, "document", cdoc_val.clone())
+        vm_obj_set(mut vm, oid, "__cw", move JsVal.Obj { id: cw_id })
+        vm_obj_set(mut vm, oid, "__cdoc", move cdoc_val)
+        return JsVal.Obj { id: cw_id }
+    }
+    if key == "contentDocument" && ascii_lower(nd.tag) == "iframe" {
+        if vm_obj_get_own(vm, oid, "__cdoc") is .Some(cd) { return cd }
+        let cdoc_id = dom_create_element(mut doc, "html")
+        let cbody_id = dom_create_element(mut doc, "body")
+        let _ = dom_append_child(mut doc, cdoc_id, cbody_id)
+        let cdoc_val = vm_wrap_dom_node(mut vm, cdoc_id.to_i64())
+        vm_obj_set(mut vm, oid, "__cdoc", cdoc_val.clone())
+        return cdoc_val
+    }
+    if key == "shadowRoot" {
+        if vm_obj_get_own(vm, oid, "__shadow") is .Some(sr) { return sr }
+        return JsVal.Null
     }
     if key == "parentNode" || key == "parentElement" {
         if nd.parent < 0 { return JsVal.Null }
@@ -803,6 +887,7 @@ pub fn vm_set_property(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
                     let semi = try { cs.find(";")? } catch { _ => cs.len() }
                     let pair = cs[0..semi].trim()
                     if !pair.is_empty() {
+                        vm.written_cookies.push(cs.clone())
                         if realm.cookie_str.is_empty() { realm.cookie_str = pair }
                         else { realm.cookie_str = "${realm.cookie_str}; $pair" }
                     }
@@ -933,10 +1018,11 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
     if name == "setTimeout" || name == "setInterval" {
         let tid = vm.next_timer_id
         vm.next_timer_id += 1
-        let delay = if args.len() > 1 {
+        let raw_delay = if args.len() > 1 {
             let d = js_to_num(arg1).to_i64()
             if d < 0 { 0u64 } else { d.to_u64() }
         } else { 0u64 }
+        let delay = if vm.timer_nesting > 5 && raw_delay < 4 { 4u64 } else { raw_delay }
         let extra_args: Vec<JsVal> = []
         loop (i: u64 = 2) {
             if i >= args.len() { break }
@@ -1744,16 +1830,93 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
                 continue(i + 1)
             }
         }
-        let d = std.crypto.sha256(input_bytes.view_of())
+        let alg_s = ascii_lower(js_to_str(vm, arg0))
         let arr_vals: Vec<JsVal> = []
-        loop (i: u64 = 0) {
-            if i >= 32 { break }
-            arr_vals.push(JsVal.Num { v: d[i].to_f64() })
-            continue(i + 1)
+        if alg_s.contains("384") {
+            let d384 = std.crypto.sha384(input_bytes.view_of())
+            loop (i: u64 = 0) { if i >= 48 { break }; arr_vals.push(JsVal.Num { v: d384[i].to_f64() }); continue(i + 1) }
+        } else if alg_s.contains("512") {
+            let d512 = std.crypto.sha512(input_bytes.view_of())
+            loop (i: u64 = 0) { if i >= 64 { break }; arr_vals.push(JsVal.Num { v: d512[i].to_f64() }); continue(i + 1) }
+        } else {
+            let d = std.crypto.sha256(input_bytes.view_of())
+            loop (i: u64 = 0) { if i >= 32 { break }; arr_vals.push(JsVal.Num { v: d[i].to_f64() }); continue(i + 1) }
         }
         let buf_id = vm_alloc_array(mut vm, move arr_vals)
         let (pid, oid) = vm_new_promise(mut vm)
         vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: buf_id })
+        return flow_ok(move JsVal.Obj { id: oid })
+    }
+    if name == "crypto.subtle.importKey" {
+        let key_obj = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, key_obj, "type", move JsVal.Str { v: "secret" })
+        vm_obj_set(mut vm, key_obj, "__raw", arg1.clone())
+        vm_obj_set(mut vm, key_obj, "algorithm", arg2.clone())
+        let (pid, oid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: key_obj })
+        return flow_ok(move JsVal.Obj { id: oid })
+    }
+    if name == "crypto.subtle.sign" || name == "crypto.subtle.verify" {
+        // Extract key bytes from arg1.__raw
+        let k_bytes: Vec<u8> = []
+        if arg1 is .Obj { id: kid } {
+            if vm_obj_get_own(vm, kid, "__raw") is .Some(rv) {
+                if rv is .Obj { id: rid } {
+                    if rid < vm.objects.len() {
+                        if vm.objects[rid].kind is .TypedArr {
+                            loop (i: u64 = 0) { if i >= vm.objects[rid].typed.len() { break }; k_bytes.push((vm.objects[rid].typed[i].to_u64() & 0xFF).to_u8()); continue(i + 1) }
+                        } else {
+                            loop (i: u64 = 0) { if i >= vm.objects[rid].arr.len() { break }; k_bytes.push((js_to_num(vm.objects[rid].arr[i]).to_u64() & 0xFF).to_u8()); continue(i + 1) }
+                        }
+                    }
+                } else {
+                    let ks = std.bytes.of_str(js_to_str(vm, rv))
+                    let kv = ks.view_of()
+                    loop (i: u64 = 0) { if i >= kv.len() { break }; k_bytes.push(kv[i]); continue(i + 1) }
+                }
+            }
+        }
+        let data_arg = if name == "crypto.subtle.verify" && args.len() > 3 { args[3].clone() } else { arg2.clone() }
+        let d_bytes: Vec<u8> = []
+        if data_arg is .Obj { id: did } {
+            if did < vm.objects.len() {
+                if vm.objects[did].kind is .TypedArr {
+                    loop (i: u64 = 0) { if i >= vm.objects[did].typed.len() { break }; d_bytes.push((vm.objects[did].typed[i].to_u64() & 0xFF).to_u8()); continue(i + 1) }
+                } else {
+                    loop (i: u64 = 0) { if i >= vm.objects[did].arr.len() { break }; d_bytes.push((js_to_num(vm.objects[did].arr[i]).to_u64() & 0xFF).to_u8()); continue(i + 1) }
+                }
+            }
+        } else {
+            let ds = std.bytes.of_str(js_to_str(vm, data_arg))
+            let dv = ds.view_of()
+            loop (i: u64 = 0) { if i >= dv.len() { break }; d_bytes.push(dv[i]); continue(i + 1) }
+        }
+        let mac = std.crypto.HmacSha256.new(k_bytes.view_of())
+        mac.update(d_bytes.view_of())
+        let tag = mac.finish()
+        let (pid, oid) = vm_new_promise(mut vm)
+        if name == "crypto.subtle.sign" {
+            let out: Vec<JsVal> = []
+            loop (i: u64 = 0) { if i >= 32 { break }; out.push(JsVal.Num { v: tag[i].to_f64() }); continue(i + 1) }
+            let buf_id = vm_alloc_array(mut vm, move out)
+            vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: buf_id })
+        } else {
+            let ok_v = true
+            if arg2 is .Obj { id: sid } {
+                if sid < vm.objects.len() {
+                    let slen = if vm.objects[sid].kind is .TypedArr { vm.objects[sid].typed.len() } else { vm.objects[sid].arr.len() }
+                    if slen != 32 { ok_v = false } else {
+                        loop (i: u64 = 0) {
+                            if i >= 32 { break }
+                            let sb = if vm.objects[sid].kind is .TypedArr { (vm.objects[sid].typed[i].to_u64() & 0xFF).to_u8() } else { (js_to_num(vm.objects[sid].arr[i]).to_u64() & 0xFF).to_u8() }
+                            if sb != tag[i] { ok_v = false; break }
+                            continue(i + 1)
+                        }
+                    }
+                }
+            } else { ok_v = false }
+            vm_settle_promise(mut vm, pid, 1u8, move JsVal.Bool { v: ok_v })
+        }
         return flow_ok(move JsVal.Obj { id: oid })
     }
     if name == "TextEncoder" || name == "new:TextEncoder" {
@@ -2161,6 +2324,266 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
         let u = if args.len() > 1 { resolve_url(js_to_str(vm, arg1), js_to_str(vm, arg0)) } else { js_to_str(vm, arg0) }
         return flow_ok(vm_build_location(mut vm, u))
     }
+    if name == "new:Blob" || name == "Blob" {
+        let content = ""
+        if arg0 is .Obj { id: aid } {
+            if aid < vm.objects.len() && (vm.objects[aid].kind is .Array) {
+                let parts: Vec<str> = []
+                loop (i: u64 = 0) { if i >= vm.objects[aid].arr.len() { break }; parts.push(js_to_str(vm, vm.objects[aid].arr[i])); continue(i + 1) }
+                content = std.text.join(parts, "")
+            }
+        }
+        let mime = ""
+        if arg1 is .Obj { id: oid } {
+            if vm_obj_get_own(vm, oid, "type") is .Some(tv) { mime = js_to_str(vm, tv) }
+        }
+        let bo = vm_alloc_plain(mut vm)
+        vm.objects[bo].str_val = content.clone()
+        vm_obj_set(mut vm, bo, "size", move JsVal.Num { v: content.len().to_f64() })
+        vm_obj_set(mut vm, bo, "type", move JsVal.Str { v: mime })
+        vm_obj_set(mut vm, bo, "text", vm_alloc_native(mut vm, "blob.text"))
+        return flow_ok(move JsVal.Obj { id: bo })
+    }
+    if name == "blob.text" {
+        let txt = match this_val { .Obj { id } => if id < vm.objects.len() { vm.objects[id].str_val.clone() } else { "" }, _ => "" }
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Str { v: txt })
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "URL.createObjectURL" {
+        let content = match arg0 { .Obj { id } => if id < vm.objects.len() { vm.objects[id].str_val.clone() } else { "" }, _ => js_to_str(vm, arg0) }
+        let bid = vm.blob_urls.len() + 1
+        let bu = "blob:https://bloodx.local/b-${std.text.show(bid)}"
+        vm.blob_urls.push(JsBlobEntry { url: bu.clone(), text: content, mime: "application/javascript" })
+        return flow_ok(move JsVal.Str { v: bu })
+    }
+    if name == "URL.revokeObjectURL" {
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "new:Worker" || name == "Worker" || name == "new:SharedWorker" || name == "SharedWorker" {
+        let w_url = js_to_str(vm, arg0)
+        let wo = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, wo, "postMessage", vm_alloc_native(mut vm, "worker.postMessage"))
+        vm_obj_set(mut vm, wo, "terminate", vm_alloc_native(mut vm, "worker.terminate"))
+        vm_obj_set(mut vm, wo, "addEventListener", vm_alloc_native(mut vm, "worker.addEventListener"))
+        vm_obj_set(mut vm, wo, "__terminated", move JsVal.Bool { v: false })
+        if name.contains("SharedWorker") {
+            let port = vm_alloc_plain(mut vm)
+            vm_obj_set(mut vm, port, "postMessage", vm_alloc_native(mut vm, "worker.postMessage"))
+            vm_obj_set(mut vm, port, "start", vm_alloc_native(mut vm, "worker.noop"))
+            vm_obj_set(mut vm, port, "close", vm_alloc_native(mut vm, "worker.terminate"))
+            vm_obj_set(mut vm, port, "addEventListener", vm_alloc_native(mut vm, "worker.addEventListener"))
+            vm_obj_set(mut vm, wo, "port", move JsVal.Obj { id: port })
+        }
+        // Check if blob URL is already in vm.blob_urls
+        let blob_code = ""
+        loop (bi: u64 = 0) {
+            if bi >= vm.blob_urls.len() { break }
+            if vm.blob_urls[bi].url == w_url { blob_code = vm.blob_urls[bi].text.clone(); break }
+            continue(bi + 1)
+        }
+        if !blob_code.is_empty() {
+            vm_obj_set(mut vm, wo, "__code", move JsVal.Str { v: blob_code.clone() })
+            // Execute worker script synchronously in child scope with postMessage bridge
+            let w_env = vm_new_env(mut vm, vm.global_env.to_i64())
+            let w_self = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.global_obj.to_i64())
+            let w_pm = vm_alloc_native(mut vm, "worker.self_postMessage")
+            if w_pm is .Obj { id: pmid } { vm_obj_set(mut vm, pmid, "__host", move JsVal.Obj { id: wo }) }
+            vm_obj_set(mut vm, w_self, "postMessage", w_pm.clone())
+            vm_obj_set(mut vm, w_self, "self", move JsVal.Obj { id: w_self })
+            vm_env_define(mut vm, w_env, "self", move JsVal.Obj { id: w_self }, false)
+            vm_env_define(mut vm, w_env, "postMessage", move w_pm, false)
+            vm_obj_set(mut vm, wo, "__wself", move JsVal.Obj { id: w_self })
+            let stmts = js_parse_program(mut vm.ast, blob_code)
+            let _ = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, stmts, w_env, JsVal.Obj { id: w_self })
+        } else if !w_url.is_empty() {
+            let rid = vm.next_http_id
+            vm.next_http_id += 1
+            vm.pending_http.push(JsPendingHttp {
+                req_id: rid,
+                method: "__WORKER__",
+                url: w_url,
+                headers: [],
+                body: "",
+                mode: "same-origin",
+                promise_id: -1,
+                xhr_obj_id: wo.to_i64(),
+                done: false,
+            })
+        }
+        return flow_ok(move JsVal.Obj { id: wo })
+    }
+    if name == "gen.next" {
+        let res_o = vm_alloc_plain(mut vm)
+        if this_val is .Obj { id: gid } {
+            let idx = match vm_obj_get_own(vm, gid, "__idx") { .Some(iv) => js_to_num(iv).to_u64(), _ => 0 }
+            if vm_obj_get_own(vm, gid, "__items") is .Some(.Obj { id: aid }) {
+                if aid < vm.objects.len() && idx < vm.objects[aid].arr.len() {
+                    let v = vm.objects[aid].arr[idx].clone()
+                    vm_obj_set(mut vm, gid, "__idx", move JsVal.Num { v: (idx + 1).to_f64() })
+                    vm_obj_set(mut vm, res_o, "value", move v)
+                    vm_obj_set(mut vm, res_o, "done", move JsVal.Bool { v: false })
+                    return flow_ok(move JsVal.Obj { id: res_o })
+                }
+            }
+        }
+        vm_obj_set(mut vm, res_o, "value", move JsVal.Undefined)
+        vm_obj_set(mut vm, res_o, "done", move JsVal.Bool { v: true })
+        return flow_ok(move JsVal.Obj { id: res_o })
+    }
+    if name == "worker.noop" || name == "importScripts" {
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "worker.terminate" {
+        if this_val is .Obj { id: woid } { vm_obj_set(mut vm, woid, "__terminated", move JsVal.Bool { v: true }) }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "worker.addEventListener" {
+        if this_val is .Obj { id: woid } {
+            let et = js_to_str(vm, arg0)
+            if et == "message" { vm_obj_set(mut vm, woid, "onmessage", arg1.clone()) }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "worker.self_postMessage" {
+        let msg_ev = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, msg_ev, "data", arg0.clone())
+        let host_id: i64 = match this_val {
+            .Obj { id } => match vm_obj_get_own(vm, id, "__host") { .Some(.Obj { id: hid }) => hid.to_i64(), _ => -1 },
+            _ => -1,
+        }
+        if host_id < 0 {
+            host_id = match vm_obj_get_own(vm, vm.global_obj, "__active_worker_host") { .Some(.Obj { id: hid }) => hid.to_i64(), _ => -1 }
+        }
+        if host_id >= 0 {
+            let hid = host_id.to_u64()
+            if vm_obj_get_own(vm, hid, "onmessage") is .Some(cb) {
+                vm.microtasks.push(JsMicrotask { callback: cb, arg: JsVal.Obj { id: msg_ev }, child_promise_id: -1, is_reject: false })
+            }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "worker.postMessage" {
+        if this_val is .Obj { id: woid } {
+            let term = match vm_obj_get_own(vm, woid, "__terminated") { .Some(.Bool { v }) => v, _ => false }
+            if !term {
+                if vm_obj_get_own(vm, woid, "__wself") is .Some(.Obj { id: wsid }) {
+                    if vm_obj_get_own(vm, wsid, "onmessage") is .Some(wcb) {
+                        vm_obj_set(mut vm, vm.global_obj, "__active_worker_host", move JsVal.Obj { id: woid })
+                        let ev = vm_alloc_plain(mut vm)
+                        vm_obj_set(mut vm, ev, "data", arg0.clone())
+                        let _ = vm_call_value(mut vm, mut realm, mut doc, profile, wcb, JsVal.Obj { id: wsid }, [JsVal.Obj { id: ev }])
+                    }
+                }
+            }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "new:RTCPeerConnection" || name == "RTCPeerConnection" {
+        let pc = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, pc, "createDataChannel", vm_alloc_native(mut vm, "rtc.createDataChannel"))
+        vm_obj_set(mut vm, pc, "createOffer", vm_alloc_native(mut vm, "rtc.createOffer"))
+        vm_obj_set(mut vm, pc, "setLocalDescription", vm_alloc_native(mut vm, "rtc.setLocalDescription"))
+        vm_obj_set(mut vm, pc, "close", vm_alloc_native(mut vm, "worker.noop"))
+        vm_obj_set(mut vm, pc, "addEventListener", vm_alloc_native(mut vm, "rtc.addEventListener"))
+        return flow_ok(move JsVal.Obj { id: pc })
+    }
+    if name == "rtc.createDataChannel" {
+        let dc = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, dc, "close", vm_alloc_native(mut vm, "worker.noop"))
+        return flow_ok(move JsVal.Obj { id: dc })
+    }
+    if name == "rtc.createOffer" {
+        let desc = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, desc, "type", move JsVal.Str { v: "offer" })
+        vm_obj_set(mut vm, desc, "sdp", move JsVal.Str { v: "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" })
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: desc })
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "rtc.setLocalDescription" {
+        if this_val is .Obj { id: pcid } {
+            if vm_obj_get_own(vm, pcid, "onicecandidate") is .Some(cb) {
+                let ev = vm_alloc_plain(mut vm)
+                vm_obj_set(mut vm, ev, "candidate", move JsVal.Null)
+                vm.microtasks.push(JsMicrotask { callback: cb, arg: JsVal.Obj { id: ev }, child_promise_id: -1, is_reject: false })
+            }
+        }
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Undefined)
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "rtc.addEventListener" {
+        if this_val is .Obj { id: pcid } {
+            if js_to_str(vm, arg0) == "icecandidate" { vm_obj_set(mut vm, pcid, "onicecandidate", arg1.clone()) }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "new:OffscreenCanvas" || name == "OffscreenCanvas" {
+        let cw = if args.len() > 0 { js_to_num(arg0).to_u64() } else { 300 }
+        let ch = if args.len() > 1 { js_to_num(arg1).to_u64() } else { 150 }
+        let co = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, co, "width", move JsVal.Num { v: cw.to_f64() })
+        vm_obj_set(mut vm, co, "height", move JsVal.Num { v: ch.to_f64() })
+        vm_obj_set(mut vm, co, "getContext", vm_alloc_native(mut vm, "dom.getContext"))
+        vm_obj_set(mut vm, co, "convertToBlob", vm_alloc_native(mut vm, "offscreen.convertToBlob"))
+        return flow_ok(move JsVal.Obj { id: co })
+    }
+    if name == "offscreen.convertToBlob" {
+        let bo = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, bo, "type", move JsVal.Str { v: "image/png" })
+        vm_obj_set(mut vm, bo, "size", move JsVal.Num { v: 128.0 })
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: bo })
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "new:IntersectionObserver" || name == "IntersectionObserver" || name == "new:ResizeObserver" || name == "ResizeObserver" {
+        let obs = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, obs, "observe", vm_alloc_native(mut vm, "worker.noop"))
+        vm_obj_set(mut vm, obs, "unobserve", vm_alloc_native(mut vm, "worker.noop"))
+        vm_obj_set(mut vm, obs, "disconnect", vm_alloc_native(mut vm, "worker.noop"))
+        return flow_ok(move JsVal.Obj { id: obs })
+    }
+    if name == "new:FontFace" || name == "FontFace" {
+        let ff = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, ff, "family", move JsVal.Str { v: js_to_str(vm, arg0) })
+        vm_obj_set(mut vm, ff, "status", move JsVal.Str { v: "loaded" })
+        vm_obj_set(mut vm, ff, "load", vm_alloc_native(mut vm, "fontface.load"))
+        return flow_ok(move JsVal.Obj { id: ff })
+    }
+    if name == "fontface.load" {
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, this_val.clone())
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
+    if name == "new:WeakRef" || name == "WeakRef" {
+        let wr = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, wr, "__target", arg0.clone())
+        vm_obj_set(mut vm, wr, "deref", vm_alloc_native(mut vm, "weakref.deref"))
+        return flow_ok(move JsVal.Obj { id: wr })
+    }
+    if name == "weakref.deref" {
+        if this_val is .Obj { id: wrid } {
+            if vm_obj_get_own(vm, wrid, "__target") is .Some(t) { return flow_ok(move t) }
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "new:FinalizationRegistry" || name == "FinalizationRegistry" {
+        let fr = vm_alloc_plain(mut vm)
+        vm_obj_set(mut vm, fr, "register", vm_alloc_native(mut vm, "worker.noop"))
+        vm_obj_set(mut vm, fr, "unregister", vm_alloc_native(mut vm, "worker.noop"))
+        return flow_ok(move JsVal.Obj { id: fr })
+    }
+    if name == "BigInt" {
+        return flow_ok(move JsVal.Num { v: js_to_num(arg0) })
+    }
+    if name == "customElements.define" { return flow_ok(move JsVal.Undefined) }
+    if name == "customElements.get" { return flow_ok(move JsVal.Undefined) }
+    if name == "customElements.whenDefined" {
+        let (pid, poid) = vm_new_promise(mut vm)
+        vm_settle_promise(mut vm, pid, 1u8, move JsVal.Undefined)
+        return flow_ok(move JsVal.Obj { id: poid })
+    }
     if name == "new:Float32Array" || name == "new:Uint8Array" || name == "new:Int32Array" || name == "new:ArrayBuffer" {
         let oid = vm_alloc_obj(mut vm, move JsObjKind.TypedArr, vm.obj_proto.to_i64())
         if arg0 is .Obj { id: src_id } {
@@ -2399,16 +2822,34 @@ fn vm_call_dom_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
         return flow_ok(move JsVal.Str { v: canvas2d_to_data_url(fresh) })
     }
     if name == "dom.getBoundingClientRect" {
+        let lr = dom_compute_layout_rect(doc, root_u)
         let r = vm_alloc_plain(mut vm)
-        vm_obj_set(mut vm, r, "x", move JsVal.Num { v: 0.0 })
-        vm_obj_set(mut vm, r, "y", move JsVal.Num { v: 0.0 })
-        vm_obj_set(mut vm, r, "width", move JsVal.Num { v: 100.0 })
-        vm_obj_set(mut vm, r, "height", move JsVal.Num { v: 20.0 })
-        vm_obj_set(mut vm, r, "top", move JsVal.Num { v: 0.0 })
-        vm_obj_set(mut vm, r, "left", move JsVal.Num { v: 0.0 })
-        vm_obj_set(mut vm, r, "right", move JsVal.Num { v: 100.0 })
-        vm_obj_set(mut vm, r, "bottom", move JsVal.Num { v: 20.0 })
+        vm_obj_set(mut vm, r, "x", move JsVal.Num { v: lr.x })
+        vm_obj_set(mut vm, r, "y", move JsVal.Num { v: lr.y })
+        vm_obj_set(mut vm, r, "width", move JsVal.Num { v: lr.width })
+        vm_obj_set(mut vm, r, "height", move JsVal.Num { v: lr.height })
+        vm_obj_set(mut vm, r, "top", move JsVal.Num { v: lr.y })
+        vm_obj_set(mut vm, r, "left", move JsVal.Num { v: lr.x })
+        vm_obj_set(mut vm, r, "right", move JsVal.Num { v: lr.x + lr.width })
+        vm_obj_set(mut vm, r, "bottom", move JsVal.Num { v: lr.y + lr.height })
         return flow_ok(move JsVal.Obj { id: r })
+    }
+    if name == "dom.write" || name == "dom.writeln" {
+        let html_s = js_to_str(vm, arg0)
+        let body_id = dom_find_body(doc)
+        let cur_in = dom_get_inner_html(doc, body_id)
+        dom_set_inner_html(mut doc, body_id, "${cur_in}${html_s}")
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "dom.attachShadow" {
+        if this_val is .Obj { id: host_oid } {
+            let sr_nid = dom_create_element(mut doc, "#shadow-root")
+            let _ = dom_append_child(mut doc, root_u, sr_nid)
+            let sr_val = vm_wrap_dom_node(mut vm, sr_nid.to_i64())
+            vm_obj_set(mut vm, host_oid, "__shadow", sr_val.clone())
+            return flow_ok(move sr_val)
+        }
+        return flow_ok(move JsVal.Null)
     }
     flow_ok(move JsVal.Undefined)
 }
@@ -2695,6 +3136,34 @@ pub fn vm_resolve_http(
     if found_idx < 0 { return }
     let req = vm.pending_http[found_idx.to_u64()].clone()
 
+    if req.method == "__MODULE__" && req.promise_id >= 0 {
+        let pid = req.promise_id.to_u64()
+        if !ok {
+            let err = vm_make_error(mut vm, "TypeError", if err_msg.is_empty() { "Failed to load module" } else { err_msg })
+            vm_settle_promise(mut vm, pid, 2u8, move err)
+        } else {
+            let exp_oid = vm_run_module(mut vm, mut realm, mut doc, profile, final_url, body)
+            vm_settle_promise(mut vm, pid, 1u8, move JsVal.Obj { id: exp_oid })
+        }
+        return
+    }
+    if req.method == "__WORKER__" && req.xhr_obj_id >= 0 {
+        if ok && !body.is_empty() {
+            let woid = req.xhr_obj_id.to_u64()
+            let w_env = vm_new_env(mut vm, vm.global_env.to_i64())
+            let w_self = vm_alloc_obj(mut vm, move JsObjKind.Plain, vm.global_obj.to_i64())
+            let w_pm = vm_alloc_native(mut vm, "worker.self_postMessage")
+            if w_pm is .Obj { id: pmid } { vm_obj_set(mut vm, pmid, "__host", move JsVal.Obj { id: woid }) }
+            vm_obj_set(mut vm, w_self, "postMessage", w_pm.clone())
+            vm_obj_set(mut vm, w_self, "self", move JsVal.Obj { id: w_self })
+            vm_env_define(mut vm, w_env, "self", move JsVal.Obj { id: w_self }, false)
+            vm_env_define(mut vm, w_env, "postMessage", move w_pm, false)
+            vm_obj_set(mut vm, woid, "__wself", move JsVal.Obj { id: w_self })
+            let stmts = js_parse_program(mut vm.ast, body)
+            let _ = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, stmts, w_env, JsVal.Obj { id: w_self })
+        }
+        return
+    }
     if req.promise_id >= 0 {
         let pid = req.promise_id.to_u64()
         if !ok {

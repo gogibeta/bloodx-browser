@@ -1,6 +1,6 @@
 Package {
     name: "controller"
-    version: "0.7.1"
+    version: "0.8.0"
     entry: "controller.main"
     deps: [
         Dep { name: "engine" }
@@ -8,6 +8,7 @@ Package {
         Dep { name: "html", source: .Blood }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "brotli", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

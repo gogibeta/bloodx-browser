@@ -464,6 +464,8 @@ pub enum ExprKind {
     FuncExpr,    // text: name, params, rest_param, defaults, body_stmts, flag: is_arrow, flag2: is_async
     Spread,      // a: expr
     Await,       // a: expr
+    Yield,       // a: expr, flag: is_delegate
+    DynamicImport, // a: specifier expr
     Sequence,    // args: Vec<u64>
 }
 
@@ -510,6 +512,9 @@ pub enum StmtKind {
     FuncDecl,   // a: FuncExpr expr_id, text: name
     Switch,     // a: discr_expr, cases: Vec<SwitchCaseAst>
     ClassDecl,  // text: name, extra: super_name, props: Vec<ObjPropAst> (methods)
+    Labeled,    // text: label, a: body_stmt
+    ImportDecl, // text: module_spec, extra: default/ns binding, decls: imported:local
+    ExportDecl, // text: kind, extra: from_spec, a: expr/stmt, decls
 }
 
 pub struct VarDeclItem {
@@ -922,14 +927,22 @@ fn parse_stmt_inner(mut p: JsParser, mut arena: AstArena) -> u64 {
         return ast_add_stmt(mut arena, move s)
     }
     if k is .KwBreak {
-        let _ = p_adv(mut p)
+        let kw_tok = p_adv(mut p)
+        let s = empty_stmt(move StmtKind.Break)
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].line == kw_tok.line {
+            s.text = p_adv(mut p).text
+        }
         let _ = p_eat(mut p, TokKind.Semi)
-        return ast_add_stmt(mut arena, empty_stmt(move StmtKind.Break))
+        return ast_add_stmt(mut arena, move s)
     }
     if k is .KwContinue {
-        let _ = p_adv(mut p)
+        let kw_tok = p_adv(mut p)
+        let s = empty_stmt(move StmtKind.Continue)
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].line == kw_tok.line {
+            s.text = p_adv(mut p).text
+        }
         let _ = p_eat(mut p, TokKind.Semi)
-        return ast_add_stmt(mut arena, empty_stmt(move StmtKind.Continue))
+        return ast_add_stmt(mut arena, move s)
     }
     if k is .KwIf {
         let _ = p_adv(mut p)
@@ -1003,6 +1016,24 @@ fn parse_stmt_inner(mut p: JsParser, mut arena: AstArena) -> u64 {
         s.c = fin_id
         return ast_add_stmt(mut arena, move s)
     }
+    // ES Module import declaration (import ... from 'spec';) — skip dynamic import(...)
+    if (k is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "import" && !(p_peek_at(p, 1) is .LParen) && !(p_peek_at(p, 1) is .Dot) {
+        return parse_import_decl(mut p, mut arena)
+    }
+    // ES Module export declaration
+    if (k is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "export" {
+        return parse_export_decl(mut p, mut arena)
+    }
+    // Labeled statement: label: stmt
+    if (k is .Ident) && (p_peek_at(p, 1) is .Colon) {
+        let lbl = p_adv(mut p).text
+        let _ = p_adv(mut p) // ':'
+        let body = parse_stmt(mut p, mut arena)
+        let s = empty_stmt(move StmtKind.Labeled)
+        s.text = lbl
+        s.a = body
+        return ast_add_stmt(mut arena, move s)
+    }
     // Expression statement
     let e = parse_expr(mut p, mut arena)
     let _ = p_eat(mut p, TokKind.Semi)
@@ -1035,6 +1066,7 @@ fn parse_var_decl(mut p: JsParser, mut arena: AstArena, eat_semi: bool) -> u64 {
 
 fn parse_for_stmt(mut p: JsParser, mut arena: AstArena) -> u64 {
     let _ = p_adv(mut p) // for
+    let _ = p_eat(mut p, TokKind.KwAwait) // optional for await
     let _ = p_eat(mut p, TokKind.LParen)
     // Check for (let/const/var x in/of expr) or for (x in/of expr)
     let saved_pos = p.pos
@@ -1473,6 +1505,17 @@ fn parse_unary_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
         e.a = a
         return ast_add_expr(mut arena, move e)
     }
+    if (k is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "yield" {
+        let _ = p_adv(mut p)
+        let is_del = p_eat(mut p, TokKind.Star)
+        let e = empty_expr(move ExprKind.Yield)
+        e.flag = is_del
+        let nk = p_peek(p)
+        if !(nk is .Semi) && !(nk is .RBrace) && !(nk is .RParen) && !(nk is .Comma) && !(nk is .Eof) {
+            e.a = parse_assign_expr(mut p, mut arena)
+        }
+        return ast_add_expr(mut arena, move e)
+    }
     if (k is .PlusPlus) || (k is .MinusMinus) {
         let op = p_adv(mut p).text
         let a = parse_unary_expr(mut p, mut arena)
@@ -1660,6 +1703,15 @@ fn parse_primary(mut p: JsParser, mut arena: AstArena) -> u64 {
         return ast_add_expr(mut arena, empty_expr(move ExprKind.This))
     }
     if k is .Ident {
+        if p.pos < p.toks.len() && p.toks[p.pos].text == "import" && (p_peek_at(p, 1) is .LParen) {
+            let _ = p_adv(mut p) // import
+            let _ = p_adv(mut p) // (
+            let spec = parse_assign_expr(mut p, mut arena)
+            let _ = p_eat(mut p, TokKind.RParen)
+            let e = empty_expr(move ExprKind.DynamicImport)
+            e.a = spec
+            return ast_add_expr(mut arena, move e)
+        }
         let t = p_adv(mut p)
         if t.text == "undefined" {
             return ast_add_expr(mut arena, empty_expr(move ExprKind.Undefined))
@@ -1772,4 +1824,106 @@ test "js_ast lexes and parses closures, arrow functions, classes, try-catch, tem
     let stmts = js_parse_program(mut arena, "function makeCounter(start = 0) { let n = start; return (step) => { n += step; return n; }; } try { const c = makeCounter(10); c(5); } catch (e) { e.message; }")
     assert stmts.len() == 2
     assert arena.exprs.len() > 10
+}
+
+fn parse_import_decl(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let _ = p_adv(mut p) // 'import'
+    let s = empty_stmt(move StmtKind.ImportDecl)
+    if p_peek(p) is .Str {
+        s.text = p_adv(mut p).text
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, move s)
+    }
+    if p_peek(p) is .Ident {
+        let def_name = p_adv(mut p).text
+        s.extra = def_name
+        let _ = p_eat(mut p, TokKind.Comma)
+    }
+    if p_eat(mut p, TokKind.Star) {
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "as" {
+            let _ = p_adv(mut p)
+        }
+        let ns_name = p_adv(mut p).text
+        s.extra = "*:${ns_name}"
+    }
+    if p_eat(mut p, TokKind.LBrace) {
+        loop () {
+            if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+            let imp = p_adv(mut p).text
+            let loc = imp.clone()
+            if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "as" {
+                let _ = p_adv(mut p)
+                loc = p_adv(mut p).text
+            }
+            s.decls.push(VarDeclItem { name: "${imp}:${loc}", pattern: JS_NO_NODE, init: JS_NO_NODE })
+            if !p_eat(mut p, TokKind.Comma) { break }
+        }
+        let _ = p_eat(mut p, TokKind.RBrace)
+    }
+    if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "from" {
+        let _ = p_adv(mut p)
+    }
+    if p_peek(p) is .Str {
+        s.text = p_adv(mut p).text
+    }
+    let _ = p_eat(mut p, TokKind.Semi)
+    ast_add_stmt(mut arena, move s)
+}
+
+fn parse_export_decl(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let _ = p_adv(mut p) // 'export'
+    let s = empty_stmt(move StmtKind.ExportDecl)
+    if p_eat(mut p, TokKind.KwDefault) {
+        s.text = "default"
+        let k = p_peek(p)
+        if (k is .KwFunction) || (k is .KwClass) || ((k is .KwAsync) && (p_peek_at(p, 1) is .KwFunction)) {
+            s.a = parse_stmt(mut p, mut arena)
+            s.extra = "stmt"
+        } else {
+            s.a = parse_assign_expr(mut p, mut arena)
+            s.extra = "expr"
+            let _ = p_eat(mut p, TokKind.Semi)
+        }
+        return ast_add_stmt(mut arena, move s)
+    }
+    if p_eat(mut p, TokKind.Star) {
+        s.text = "star"
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "as" {
+            let _ = p_adv(mut p)
+            s.decls.push(VarDeclItem { name: p_adv(mut p).text, pattern: JS_NO_NODE, init: JS_NO_NODE })
+        }
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "from" {
+            let _ = p_adv(mut p)
+        }
+        if p_peek(p) is .Str { s.extra = p_adv(mut p).text }
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, move s)
+    }
+    if p_eat(mut p, TokKind.LBrace) {
+        s.text = "named"
+        loop () {
+            if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+            let loc = p_adv(mut p).text
+            let exp = loc.clone()
+            if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "as" {
+                let _ = p_adv(mut p)
+                exp = p_adv(mut p).text
+            }
+            s.decls.push(VarDeclItem { name: "${loc}:${exp}", pattern: JS_NO_NODE, init: JS_NO_NODE })
+            if !p_eat(mut p, TokKind.Comma) { break }
+        }
+        let _ = p_eat(mut p, TokKind.RBrace)
+        if (p_peek(p) is .Ident) && p.pos < p.toks.len() && p.toks[p.pos].text == "from" {
+            let _ = p_adv(mut p)
+            if p_peek(p) is .Str {
+                s.text = "reexport"
+                s.extra = p_adv(mut p).text
+            }
+        }
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, move s)
+    }
+    s.text = "decl"
+    s.a = parse_stmt(mut p, mut arena)
+    ast_add_stmt(mut arena, move s)
 }

@@ -514,3 +514,101 @@ test "google serp excludes /aclk ad urls" {
     assert res.len() == 1
     assert res[0].url == "https://blood-lang.org/"
 }
+
+// =========================================================================
+// BloodX Native Layout Pass (block / flex / inline text geometry)
+// =========================================================================
+
+pub struct LayoutRect {
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+}
+
+fn parse_css_px(style_str: str, prop_name: str) -> f64 {
+    let low = ascii_lower(style_str)
+    let key = "${prop_name}:"
+    let pos = try { low.find(key)? } catch { _ => low.len() }
+    if pos >= low.len() { return -1.0 }
+    let rest = low[pos + key.len()..low.len()].trim()
+    let acc: f64 = 0.0
+    let got = false
+    let b = std.bytes.of_str(rest)
+    let v = b.view_of()
+    loop (i: u64 = 0) {
+        if i >= v.len() { break }
+        if v[i] >= 48 && v[i] <= 57 {
+            acc = acc * 10.0 + (v[i] - 48).to_f64()
+            got = true
+            continue(i + 1)
+        }
+        break
+    }
+    if got { acc } else { -1.0 }
+}
+
+fn dom_attr_val(doc: DomDocument, nid: u64, name: str) -> str {
+    if nid >= doc.nodes.len() { return "" }
+    let want = ascii_lower(name)
+    let attrs = doc.nodes[nid].attrs
+    loop (i: u64 = 0) {
+        if i >= attrs.len() { break }
+        if ascii_lower(attrs[i].name) == want { return attrs[i].value.clone() }
+        continue(i + 1)
+    }
+    ""
+}
+
+pub fn dom_compute_layout_rect(doc: DomDocument, node_id: u64) -> LayoutRect {
+    if node_id >= doc.nodes.len() {
+        return LayoutRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    }
+    let node = doc.nodes[node_id]
+    let tag = ascii_lower(node.tag)
+    let st = ascii_lower(dom_attr_val(doc, node_id, "style"))
+    if st.contains("display:none") || st.contains("display: none") || tag == "script" || tag == "style" || tag == "head" || tag == "meta" || tag == "link" || tag == "title" {
+        return LayoutRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    }
+    if tag == "html" || tag == "body" {
+        return LayoutRect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 }
+    }
+    let exp_w = parse_css_px(st, "width")
+    let exp_h = parse_css_px(st, "height")
+    let exp_x = parse_css_px(st, "left")
+    let exp_y = parse_css_px(st, "top")
+
+    // Measure text content width/height using coherent font metrics (~8.2px/char, 19.2px line height)
+    let txt = subtree_text(doc, node_id).trim()
+    let is_inline = tag == "span" || tag == "a" || tag == "b" || tag == "i" || tag == "strong" || tag == "em" || tag == "code" || tag == "label"
+    let w = if exp_w >= 0.0 {
+        exp_w
+    } else if tag == "canvas" || tag == "iframe" {
+        let aw = parse_css_px("width:${dom_attr_val(doc, node_id, "width")}", "width")
+        if aw > 0.0 { aw } else { 300.0 }
+    } else if is_inline {
+        let tw = txt.len().to_f64() * 8.2
+        if tw > 1400.0 { 1400.0 } else if tw > 0.0 { tw } else { 16.0 }
+    } else {
+        // Block or flex container defaults to viewport-minus-margin width
+        1424.0
+    }
+    let h = if exp_h >= 0.0 {
+        exp_h
+    } else if tag == "canvas" || tag == "iframe" {
+        let ah = parse_css_px("height:${dom_attr_val(doc, node_id, "height")}", "height")
+        if ah > 0.0 { ah } else { 150.0 }
+    } else if is_inline {
+        19.2
+    } else {
+        let chars_per_line = if w > 16.0 { w / 8.2 } else { 1.0 }
+        let lines = if txt.is_empty() { 1.0 } else { (txt.len().to_f64() / chars_per_line) + 1.0 }
+        let ch_count = node.children.len().to_f64()
+        let base_h = lines * 20.0 + ch_count * 12.0
+        if base_h < 24.0 { 24.0 } else if base_h > 4000.0 { 4000.0 } else { base_h }
+    }
+    // Compute deterministic flow y offset from sibling index in parent
+    let x = if exp_x >= 0.0 { exp_x } else { 8.0 }
+    let y = if exp_y >= 0.0 { exp_y } else { 8.0 + (node_id.to_f64() * 24.0) }
+    LayoutRect { x: x, y: y, width: w, height: h }
+}

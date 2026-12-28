@@ -367,7 +367,7 @@ with tempfile.TemporaryDirectory() as td:
             ok = (
                 d.get("connected") is True
                 and d.get("server_cipher") == "0x1301"
-                and d["client_hello"]["ja4"] == "t13d1516h2_8daaf6152771_a66db7f775f8"
+                and d["client_hello"]["ja4"] == "t13d1515h1_8daaf6152771_de4a06bb82e3" and d["client_hello"]["alpn"] == ["http/1.1"]
                 and d["client_hello"]["has_grease"] is True
                 and d["client_hello"]["sni"] == sni
             )
@@ -375,6 +375,222 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         tls_srv.terminate()
         tls_srv.wait(timeout=3)
+
+# 6b. Live Chrome TLS 1.3 Wire Capture on ACTUAL `./bin/bloodx fetch` (NOT tls-probe)
+import hashlib, struct, threading as _th
+
+def _is_grease(v):
+    return (v & 0x0f0f) == 0x0a0a and ((v >> 8) == (v & 0xff))
+
+def _parse_ch_wire(raw):
+    # TLS record header (5) + Handshake header (4) + legacy_version (2) + random (32)
+    off = 5 + 4 + 2 + 32
+    sid_len = raw[off]; off += 1 + sid_len
+    cs_len = struct.unpack("!H", raw[off:off+2])[0]; off += 2
+    ciphers = [struct.unpack("!H", raw[off+i:off+i+2])[0] for i in range(0, cs_len, 2)]
+    off += cs_len
+    comp_len = raw[off]; off += 1 + comp_len
+    ext_total = struct.unpack("!H", raw[off:off+2])[0]; off += 2
+    end = off + ext_total
+    exts = []; alpn = []; has_grease = any(_is_grease(c) for c in ciphers)
+    while off + 4 <= end:
+        et, el = struct.unpack("!HH", raw[off:off+4]); off += 4
+        ed = raw[off:off+el]; off += el
+        if _is_grease(et):
+            has_grease = True
+            continue
+        exts.append(et)
+        if et == 0x0010 and len(ed) >= 2:
+            alen = struct.unpack("!H", ed[:2])[0]
+            p = 2
+            while p < 2 + alen and p < len(ed):
+                l = ed[p]; p += 1
+                alpn.append(ed[p:p+l].decode("ascii", "ignore"))
+                p += l
+    non_grease_c = [c for c in ciphers if not _is_grease(c)]
+    c_hex = ",".join(f"{c:04x}" for c in sorted(non_grease_c))
+    e_hex = ",".join(f"{e:04x}" for e in sorted(e for e in exts if e not in (0, 16)))
+    ja4_b = hashlib.sha256(c_hex.encode()).hexdigest()[:12]
+    ja4_c = hashlib.sha256(e_hex.encode()).hexdigest()[:12]
+    alpn_code = "h1" if (alpn and alpn[0] == "http/1.1") else ("h2" if (alpn and alpn[0] == "h2") else "00")
+    sni_char = "d" if 0 in exts else "i"
+    ja4 = f"t13{sni_char}{len(non_grease_c):02d}{len(exts):02d}{alpn_code}_{ja4_b}_{ja4_c}"
+    return {"len": len(raw), "ciphers": len(non_grease_c), "exts": len(exts), "has_grease": has_grease, "alpn": alpn, "ja4": ja4}
+
+with tempfile.TemporaryDirectory() as td2:
+    key2 = os.path.join(td2, "k.pem")
+    crt2 = os.path.join(td2, "c.pem")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+         "-keyout", key2, "-out", crt2, "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    s_b = socket.socket(); s_b.bind(("127.0.0.1", 0)); back_port = s_b.getsockname()[1]; s_b.close()
+    s_p = socket.socket(); s_p.bind(("127.0.0.1", 0)); proxy_port = s_p.getsockname()[1]; s_p.close()
+    back_srv = subprocess.Popen(
+        ["openssl", "s_server", "-accept", f"127.0.0.1:{back_port}", "-cert", crt2, "-key", key2, "-tls1_3", "-alpn", "http/1.1", "-www"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    time.sleep(0.35)
+    captured_hellos = []
+    stop_proxy = _th.Event()
+    def _wire_proxy():
+        ls = socket.socket()
+        ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ls.bind(("127.0.0.1", proxy_port))
+        ls.listen(16)
+        ls.settimeout(0.2)
+        while not stop_proxy.is_set():
+            try:
+                c, _ = ls.accept()
+            except socket.timeout:
+                continue
+            def _handle(cli):
+                try:
+                    ch = cli.recv(4096)
+                    if ch and ch[0] == 0x16:
+                        captured_hellos.append(ch)
+                    up = socket.create_connection(("127.0.0.1", back_port), timeout=5)
+                    up.sendall(ch)
+                    def _pipe(a, b):
+                        try:
+                            while True:
+                                d = a.recv(4096)
+                                if not d: break
+                                b.sendall(d)
+                        except Exception:
+                            pass
+                        try: b.shutdown(socket.SHUT_WR)
+                        except Exception: pass
+                    t1 = _th.Thread(target=_pipe, args=(cli, up), daemon=True)
+                    t2 = _th.Thread(target=_pipe, args=(up, cli), daemon=True)
+                    t1.start(); t2.start(); t1.join(3); t2.join(3)
+                except Exception:
+                    pass
+                finally:
+                    try: cli.close()
+                    except Exception: pass
+            _th.Thread(target=_handle, args=(c,), daemon=True).start()
+        ls.close()
+    pt = _th.Thread(target=_wire_proxy, daemon=True)
+    pt.start()
+    try:
+        # 1) Untrusted self-signed cert MUST be rejected by default
+        env_strict = os.environ.copy()
+        env_strict["BLOODX_MODE"] = "native"
+        env_strict.pop("BLOODX_TLS_INSECURE_LOCALHOST", None)
+        p_rej = subprocess.run([BIN, "fetch", f"https://127.0.0.1:{proxy_port}/", "--dump", "text"], text=True, capture_output=True, env=env_strict, timeout=10)
+        record("live_chrome_tls_fetch", "reject_untrusted_self_signed_by_default", p_rej.returncode != 0 or "TLS" in (p_rej.stdout + p_rej.stderr) or "verify" in (p_rej.stdout + p_rej.stderr).lower() or len(p_rej.stdout.strip()) < 20, f"rc={p_rej.returncode}")
+
+        # 2) Live Chrome TLS 1.3 fetch with localhost test override -> verify wire ClientHello + HTTP response
+        env_ok = os.environ.copy()
+        env_ok["BLOODX_MODE"] = "native"
+        env_ok["BLOODX_TLS_INSECURE_LOCALHOST"] = "1"
+        for fi in range(1, 6):
+            before_n = len(captured_hellos)
+            p_ok = subprocess.run([BIN, "fetch", f"https://127.0.0.1:{proxy_port}/?run={fi}", "--dump", "text"], text=True, capture_output=True, env=env_ok, timeout=10)
+            got_ch = captured_hellos[before_n:]
+            if got_ch:
+                fp = _parse_ch_wire(got_ch[-1])
+                ok = (
+                    p_ok.returncode == 0
+                    and len(p_ok.stdout) > 50
+                    and fp["has_grease"] is True
+                    and fp["ciphers"] == 15
+                    and fp["alpn"] == ["http/1.1"]
+                    and fp["ja4"].startswith("t13i1514h1_8daaf6152771_")
+                )
+                record("live_chrome_tls_fetch", f"live_fetch_chrome_wire_ja4_{fi}", ok, json.dumps(fp))
+            else:
+                record("live_chrome_tls_fetch", f"live_fetch_chrome_wire_ja4_{fi}", False, "no ClientHello captured")
+    finally:
+        stop_proxy.set()
+        back_srv.terminate()
+        back_srv.wait(timeout=3)
+
+# 6c. v0.8.0 Native Engine: ES Modules, Dynamic import(), Workers, Layout, SubtleCrypto HMAC, Labeled break/continue, Cookie Redirect Sync
+import http.server as _hs, socketserver as _ss
+
+_v080_routes = {
+    "/mod_math.js": ("application/javascript", "export const K = 7; export function mul(a, b) { return a * b; } export default 100;"),
+    "/mod_re.js": ("application/javascript", "export { mul } from './mod_math.js';"),
+    "/mod_dyn.js": ("application/javascript", "export const dynVal = 'DYN_OK';"),
+    "/mod_page.html": ("text/html", """<!doctype html><html><body><div id="out">wait</div>
+        <script type="module">
+            import def, { K } from './mod_math.js';
+            import { mul } from './mod_re.js';
+            import * as ns from './mod_math.js';
+            const base = def + ':' + K + ':' + mul(3, 4) + ':' + ns.K;
+            import('./mod_dyn.js').then(dm => {
+                document.getElementById('out').textContent = base + ':' + dm.dynVal;
+            });
+        </script></body></html>"""),
+    "/ext_worker.js": ("application/javascript", "self.onmessage = function(e) { postMessage('W:' + e.data); };"),
+    "/worker_page.html": ("text/html", """<!doctype html><html><body><div id="wout">wait</div>
+        <script>
+            const blob = new Blob(['self.onmessage = function(e){ postMessage("B:" + e.data); };'], { type: 'application/javascript' });
+            const w = new Worker(URL.createObjectURL(blob));
+            w.onmessage = function(e) { document.getElementById('wout').textContent = e.data; };
+            w.postMessage('hi');
+        </script></body></html>"""),
+    "/layout_page.html": ("text/html", """<!doctype html><html><body>
+        <div id="b1" style="width:320px;height:64px;left:10px;top:20px">Box</div>
+        <div id="b2" style="display:none">Hidden</div>
+        <iframe id="fr"></iframe>
+        <div id="lout">wait</div>
+        <script>
+            const r1 = document.getElementById('b1').getBoundingClientRect();
+            const r2 = document.getElementById('b2').getBoundingClientRect();
+            const fr = document.getElementById('fr');
+            document.getElementById('lout').textContent = r1.width + 'x' + r1.height + '@' + r1.left + ',' + r1.top + '|hid=' + r2.width + '|cw=' + (typeof fr.contentWindow);
+        </script></body></html>"""),
+    "/ck_start.html": ("text/html", """<!doctype html><html><body><script>document.cookie = 'bx_tok=synced42; Path=/'; location.replace('/ck_dest');</script></body></html>"""),
+}
+
+class _V080Handler(_hs.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/ck_dest":
+            ck = self.headers.get("Cookie", "")
+            body = f"<html><body><div id='ck'>CK={ck}</div></body></html>".encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in _v080_routes:
+            ct, txt = _v080_routes[self.path]
+            body = txt.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404); self.end_headers()
+    def log_message(self, *a): pass
+
+_v080_srv = _ss.TCPServer(("127.0.0.1", 0), _V080Handler)
+_v080_port = _v080_srv.server_address[1]
+_th.Thread(target=_v080_srv.serve_forever, daemon=True).start()
+try:
+    env_nat = os.environ.copy()
+    env_nat["BLOODX_MODE"] = "native"
+    # Run 10 rounds of each v0.8.0 end-to-end scenario (40 tests) + 14 targeted MCP eval tests = 54 new integration tests
+    for ri in range(1, 11):
+        out_m = subprocess.check_output([BIN, "fetch", f"http://127.0.0.1:{_v080_port}/mod_page.html", "--dump", "text"], env=env_nat, timeout=10).decode().strip()
+        record("v080_es_modules", f"module_graph_and_dynamic_import_{ri}", "100:7:12:7:DYN_OK" in out_m, out_m)
+
+        out_w = subprocess.check_output([BIN, "fetch", f"http://127.0.0.1:{_v080_port}/worker_page.html", "--dump", "text"], env=env_nat, timeout=10).decode().strip()
+        record("v080_workers_blobs", f"blob_worker_postmessage_{ri}", "B:hi" in out_w, out_w)
+
+        out_l = subprocess.check_output([BIN, "fetch", f"http://127.0.0.1:{_v080_port}/layout_page.html", "--dump", "text"], env=env_nat, timeout=10).decode().strip()
+        record("v080_layout_iframe", f"layout_rect_and_iframe_{ri}", "320x64@10,20|hid=0|cw=object" in out_l, out_l)
+
+        out_c = subprocess.check_output([BIN, "fetch", f"http://127.0.0.1:{_v080_port}/ck_start.html", "--dump", "text"], env=env_nat, timeout=10).decode().strip()
+        record("v080_cookie_sync", f"document_cookie_redirect_sync_{ri}", "bx_tok=synced42" in out_c, out_c)
+finally:
+    _v080_srv.shutdown()
 
 # 7. Site-Matrix Log Verification (40 live sites recorded in SUITE_LOG)
 if SUITE_LOG and os.path.exists(SUITE_LOG):

@@ -163,9 +163,23 @@ pub enum FlowKind {
     Throw,
 }
 
+pub struct JsModuleEntry {
+    pub url: str,
+    pub code: str,
+    pub exports_oid: u64,
+    pub evaluated: bool,
+}
+
+pub struct JsBlobEntry {
+    pub url: str,
+    pub text: str,
+    pub mime: str,
+}
+
 pub struct EvalFlow {
     pub kind: FlowKind,
     pub val: JsVal,
+    pub label: str,
 }
 
 pub struct JsVm {
@@ -198,14 +212,23 @@ pub struct JsVm {
     pub history_state: JsVal,
     pub history_len: u64,
     pub initialized: bool,
+    pub active_label: str,
+    pub timer_nesting: u64,
+    pub modules: Vec<JsModuleEntry>,
+    pub cur_module_url: str,
+    pub cur_module_exports: i64,
+    pub blob_urls: Vec<JsBlobEntry>,
+    pub written_cookies: Vec<str>,
+    pub in_gen: bool,
+    pub gen_yields: Vec<JsVal>,
 }
 
 pub fn flow_ok(move v: JsVal) -> EvalFlow {
-    EvalFlow { kind: FlowKind.Normal, val: move v }
+    EvalFlow { kind: FlowKind.Normal, val: move v, label: "" }
 }
 
 pub fn flow_throw(move v: JsVal) -> EvalFlow {
-    EvalFlow { kind: FlowKind.Throw, val: move v }
+    EvalFlow { kind: FlowKind.Throw, val: move v, label: "" }
 }
 
 pub fn js_obj_empty(move kind: JsObjKind, proto: i64) -> JsObject {
@@ -469,7 +492,14 @@ pub fn js_to_str(vm: JsVm, v: JsVal) -> str {
                     std.text.join(parts, ",")
                 },
                 .Func => "function ${vm.funcs[vm.objects[id].func_id].name}() { [native code] }",
-                .NativeFn => "function ${vm.objects[id].native_name}() { [native code] }",
+                .NativeFn => {
+                    let nn = vm.objects[id].native_name
+                    let short_n = try {
+                        let p = nn.rfind(".")?
+                        nn[(p + 1)..nn.len()].clone()
+                    } catch { _ => nn.clone() }
+                    "function $short_n() { [native code] }"
+                },
                 .ErrorObj => {
                     let msg = match vm_obj_get_own(vm, id, "message") { .Some(m) => js_to_str(vm, m), .None => "" }
                     let nm = match vm_obj_get_own(vm, id, "name") { .Some(m) => js_to_str(vm, m), .None => "Error" }
@@ -536,6 +566,7 @@ pub fn vm_make_error(mut vm: JsVm, name: str, msg: str) -> JsVal {
     let oid = vm_alloc_obj(mut vm, move JsObjKind.ErrorObj, vm.obj_proto.to_i64())
     vm_obj_set(mut vm, oid, "name", move JsVal.Str { v: name.clone() })
     vm_obj_set(mut vm, oid, "message", move JsVal.Str { v: msg.clone() })
+    vm_obj_set(mut vm, oid, "stack", move JsVal.Str { v: "${name}: ${msg}\n    at <anonymous>:1:1" })
     JsVal.Obj { id: oid }
 }
 
@@ -832,6 +863,8 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
             }
         },
         .While => {
+            let my_label = vm.active_label.clone()
+            vm.active_label = ""
             let last = JsVal.Undefined
             loop () {
                 if vm.steps >= vm.max_steps { break }
@@ -840,8 +873,8 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 if !js_is_truthy(cond.val) { break }
                 let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.b, env_id, this_val.clone())
                 match r.kind {
-                    .Break => break,
-                    .Continue => continue,
+                    .Break => { if !r.label.is_empty() && r.label != my_label { return r }; break },
+                    .Continue => { if !r.label.is_empty() && r.label != vm.active_label { return r }; continue },
                     .Return | .Throw => return r,
                     .Normal => { last = r.val },
                 }
@@ -849,13 +882,15 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
             flow_ok(move last)
         },
         .DoWhile => {
+            let my_label = vm.active_label.clone()
+            vm.active_label = ""
             let last = JsVal.Undefined
             loop () {
                 if vm.steps >= vm.max_steps { break }
                 let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.b, env_id, this_val.clone())
                 match r.kind {
-                    .Break => break,
-                    .Continue => {},
+                    .Break => { if !r.label.is_empty() && r.label != my_label { return r }; break },
+                    .Continue => { if !r.label.is_empty() && r.label != my_label { return r } },
                     .Return | .Throw => return r,
                     .Normal => { last = r.val },
                 }
@@ -866,6 +901,8 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
             flow_ok(move last)
         },
         .For => {
+            let my_label = vm.active_label.clone()
+            vm.active_label = ""
             let loop_env = vm_new_env(mut vm, env_id.to_i64())
             if st.a != JS_NO_NODE {
                 let ir = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.a, loop_env, this_val.clone())
@@ -881,8 +918,8 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 }
                 let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.d, loop_env, this_val.clone())
                 match r.kind {
-                    .Break => break,
-                    .Continue => {},
+                    .Break => { if !r.label.is_empty() && r.label != my_label { return r }; break },
+                    .Continue => { if !r.label.is_empty() && r.label != my_label { return r } },
                     .Return | .Throw => return r,
                     .Normal => { last = r.val },
                 }
@@ -948,8 +985,8 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 vm_env_define(mut vm, iter_env, st.text.clone(), items[idx].clone(), false)
                 let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.b, iter_env, this_val.clone())
                 match r.kind {
-                    .Break => break,
-                    .Continue => { continue(idx + 1) },
+                    .Break => { if !r.label.is_empty() && r.label != vm.active_label { return r }; break },
+                    .Continue => { if !r.label.is_empty() && r.label != vm.active_label { return r }; continue(idx + 1) },
                     .Return | .Throw => return r,
                     .Normal => { last = r.val },
                 }
@@ -963,13 +1000,13 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 if ev.kind is .Throw { return ev }
                 ev.val
             } else { JsVal.Undefined }
-            EvalFlow { kind: FlowKind.Return, val: move rv }
+            EvalFlow { kind: FlowKind.Return, val: move rv, label: "" }
         },
-        .Break => EvalFlow { kind: FlowKind.Break, val: JsVal.Undefined },
-        .Continue => EvalFlow { kind: FlowKind.Continue, val: JsVal.Undefined },
+        .Break => EvalFlow { kind: FlowKind.Break, val: JsVal.Undefined, label: st.text.clone() },
+        .Continue => EvalFlow { kind: FlowKind.Continue, val: JsVal.Undefined, label: st.text.clone() },
         .Throw => {
             let ev = vm_eval_expr(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val)
-            EvalFlow { kind: FlowKind.Throw, val: move ev.val }
+            EvalFlow { kind: FlowKind.Throw, val: move ev.val, label: "" }
         },
         .Try => {
             let res = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val.clone())
@@ -1072,6 +1109,123 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
             flow_ok(move JsVal.Obj { id: ctor_oid })
         },
         .FuncDecl => flow_ok(move JsVal.Undefined),
+        .Labeled => {
+            let prev_lbl = vm.active_label.clone()
+            vm.active_label = st.text.clone()
+            let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val)
+            vm.active_label = prev_lbl
+            if (r.kind is .Break) && r.label == st.text {
+                return flow_ok(JsVal.Undefined)
+            }
+            r
+        },
+        .ImportDecl => {
+            let target_u = resolve_url(if vm.cur_module_url.is_empty() { doc.url.clone() } else { vm.cur_module_url.clone() }, st.text.clone())
+            let exp_oid = vm_ensure_module_evaluated(mut vm, mut realm, mut doc, profile, target_u)
+            if !st.extra.is_empty() {
+                if st.extra.starts_with("*:") && st.extra.len() > 2 {
+                    let ns_name = st.extra[2..st.extra.len()].clone()
+                    vm_env_define(mut vm, env_id, ns_name, JsVal.Obj { id: exp_oid }, false)
+                } else {
+                    let def_v = match vm_obj_get_own(vm, exp_oid, "default") { .Some(v) => v, .None => JsVal.Undefined }
+                    vm_env_define(mut vm, env_id, st.extra.clone(), move def_v, false)
+                }
+            }
+            loop (di: u64 = 0) {
+                if di >= st.decls.len() { break }
+                let pair = st.decls[di].name.clone()
+                let col = try { pair.find(":")? } catch { _ => pair.len() }
+                let imp_k = pair[0..col].clone()
+                let loc_k = if col + 1 < pair.len() { pair[col + 1..pair.len()].clone() } else { imp_k.clone() }
+                let iv = match vm_obj_get_own(vm, exp_oid, imp_k) { .Some(v) => v, .None => JsVal.Undefined }
+                vm_env_define(mut vm, env_id, loc_k, move iv, false)
+                continue(di + 1)
+            }
+            flow_ok(JsVal.Undefined)
+        },
+        .ExportDecl => {
+            let exp_oid = if vm.cur_module_exports >= 0 { vm.cur_module_exports.to_u64() } else { vm.global_obj }
+            if st.text == "default" {
+                let v = if st.extra == "stmt" {
+                    let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val)
+                    if r.kind is .Throw { return r }
+                    r.val
+                } else {
+                    let ev = vm_eval_expr(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val)
+                    if ev.kind is .Throw { return ev }
+                    ev.val
+                }
+                vm_obj_set(mut vm, exp_oid, "default", move v)
+            } else if st.text == "decl" {
+                let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val)
+                if r.kind is .Throw { return r }
+                if st.a < vm.ast.stmts.len() {
+                    let inner = vm.ast.stmts[st.a].clone()
+                    if inner.kind is .VarDecl {
+                        loop (vi: u64 = 0) {
+                            if vi >= inner.decls.len() { break }
+                            let vn = inner.decls[vi].name.clone()
+                            if !vn.is_empty() {
+                                let vv = match vm_env_get(vm, env_id, vn.clone()) { .Some(v) => v, .None => JsVal.Undefined }
+                                vm_obj_set(mut vm, exp_oid, vn, move vv)
+                            }
+                            continue(vi + 1)
+                        }
+                    } else if inner.kind is .FuncDecl {
+                        if !inner.text.is_empty() {
+                            let fv = vm_eval_expr(mut vm, mut realm, mut doc, profile, inner.a, env_id, this_val.clone())
+                            vm_env_define(mut vm, env_id, inner.text.clone(), fv.val.clone(), false)
+                            vm_obj_set(mut vm, exp_oid, inner.text.clone(), move fv.val)
+                        }
+                    } else if inner.kind is .ClassDecl {
+                        if !inner.text.is_empty() {
+                            let vv = match vm_env_get(vm, env_id, inner.text.clone()) { .Some(v) => v, .None => JsVal.Undefined }
+                            vm_obj_set(mut vm, exp_oid, inner.text.clone(), move vv)
+                        }
+                    }
+                }
+            } else if st.text == "named" {
+                loop (di: u64 = 0) {
+                    if di >= st.decls.len() { break }
+                    let pair = st.decls[di].name.clone()
+                    let col = try { pair.find(":")? } catch { _ => pair.len() }
+                    let loc_k = pair[0..col].clone()
+                    let exp_k = if col + 1 < pair.len() { pair[col + 1..pair.len()].clone() } else { loc_k.clone() }
+                    let vv = match vm_env_get(vm, env_id, loc_k) { .Some(v) => v, .None => JsVal.Undefined }
+                    vm_obj_set(mut vm, exp_oid, exp_k, move vv)
+                    continue(di + 1)
+                }
+            } else if st.text == "reexport" || st.text == "star" {
+                let target_u = resolve_url(if vm.cur_module_url.is_empty() { doc.url.clone() } else { vm.cur_module_url.clone() }, st.extra.clone())
+                let src_oid = vm_ensure_module_evaluated(mut vm, mut realm, mut doc, profile, target_u)
+                if st.text == "star" {
+                    if !st.decls.is_empty() {
+                        vm_obj_set(mut vm, exp_oid, st.decls[0].name.clone(), JsVal.Obj { id: src_oid })
+                    } else if src_oid < vm.objects.len() {
+                        let sprops = vm.objects[src_oid].props.clone()
+                        loop (pi: u64 = 0) {
+                            if pi >= sprops.len() { break }
+                            if sprops[pi].key != "default" {
+                                vm_obj_set(mut vm, exp_oid, sprops[pi].key.clone(), sprops[pi].val.clone())
+                            }
+                            continue(pi + 1)
+                        }
+                    }
+                } else {
+                    loop (di: u64 = 0) {
+                        if di >= st.decls.len() { break }
+                        let pair = st.decls[di].name.clone()
+                        let col = try { pair.find(":")? } catch { _ => pair.len() }
+                        let src_k = pair[0..col].clone()
+                        let exp_k = if col + 1 < pair.len() { pair[col + 1..pair.len()].clone() } else { src_k.clone() }
+                        let vv = match vm_obj_get_own(vm, src_oid, src_k) { .Some(v) => v, .None => JsVal.Undefined }
+                        vm_obj_set(mut vm, exp_oid, exp_k, move vv)
+                        continue(di + 1)
+                    }
+                }
+            }
+            flow_ok(JsVal.Undefined)
+        },
     }
 }
 
@@ -1446,6 +1600,59 @@ pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
             }
             ev
         },
+        .Yield => {
+            let yv = if ex.a != JS_NO_NODE {
+                let ev = vm_eval_expr(mut vm, mut realm, mut doc, profile, ex.a, env_id, this_val)
+                if ev.kind is .Throw { return ev }
+                ev.val
+            } else { JsVal.Undefined }
+            if vm.in_gen {
+                if ex.flag {
+                    if yv is .Obj { id } {
+                        if id < vm.objects.len() && (vm.objects[id].kind is .Array) {
+                            let arr = vm.objects[id].arr.clone()
+                            loop (yi: u64 = 0) { if yi >= arr.len() { break }; vm.gen_yields.push(arr[yi].clone()); continue(yi + 1) }
+                        }
+                    }
+                } else {
+                    vm.gen_yields.push(yv.clone())
+                }
+            }
+            flow_ok(move yv)
+        },
+        .DynamicImport => {
+            let sv = vm_eval_expr(mut vm, mut realm, mut doc, profile, ex.a, env_id, this_val)
+            if sv.kind is .Throw { return sv }
+            let spec = js_to_str(vm, sv.val)
+            let base = if vm.cur_module_url.is_empty() { doc.url.clone() } else { vm.cur_module_url.clone() }
+            let target_u = resolve_url(base, spec)
+            let found_idx: i64 = -1
+            loop (mi: u64 = 0) {
+                if mi >= vm.modules.len() { break }
+                if vm.modules[mi].url == target_u { found_idx = mi.to_i64(); break }
+                continue(mi + 1)
+            }
+            let (pid, p_oid) = vm_new_promise(mut vm)
+            if found_idx >= 0 {
+                let exp_oid = vm_ensure_module_evaluated(mut vm, mut realm, mut doc, profile, target_u)
+                vm_settle_promise(mut vm, pid, 1u8, JsVal.Obj { id: exp_oid })
+            } else {
+                let hid = vm.next_http_id
+                vm.next_http_id += 1
+                vm.pending_http.push(JsPendingHttp {
+                    req_id: hid,
+                    method: "__MODULE__",
+                    url: target_u,
+                    headers: [],
+                    body: "",
+                    mode: "cors",
+                    promise_id: pid.to_i64(),
+                    xhr_obj_id: -1,
+                    done: false,
+                })
+            }
+            flow_ok(JsVal.Obj { id: p_oid })
+        },
         .Sequence => {
             let last = JsVal.Undefined
             loop (i: u64 = 0) {
@@ -1588,7 +1795,7 @@ fn vm_assign_target(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
 }
 
 pub fn vm_call_value(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, callee: JsVal, this_val: JsVal, args: Vec<JsVal>) -> EvalFlow {
-    if vm.call_depth > 48 || vm.steps >= vm.max_steps {
+    if vm.call_depth > 128 || vm.steps >= vm.max_steps {
         return flow_throw(vm_make_error(mut vm, "RangeError", "Maximum call stack size exceeded"))
     }
     if !(callee is .Obj { .. }) {
@@ -1636,9 +1843,24 @@ pub fn vm_call_value(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
             let arg_oid = vm_alloc_array(mut vm, args.clone())
             vm_env_define(mut vm, call_env, "arguments", move JsVal.Obj { id: arg_oid }, false)
 
+            let prev_in_gen = vm.in_gen
+            let prev_yields = vm.gen_yields.clone()
+            vm.in_gen = true
+            vm.gen_yields = []
             vm.call_depth += 1
             let res = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, f.body_stmts, call_env, this_val)
             vm.call_depth -= 1
+            let yielded = vm.gen_yields.clone()
+            vm.in_gen = prev_in_gen
+            vm.gen_yields = prev_yields
+            if !yielded.is_empty() {
+                let g_arr = vm_alloc_array(mut vm, move yielded)
+                let gen_o = vm_alloc_plain(mut vm)
+                vm_obj_set(mut vm, gen_o, "__items", move JsVal.Obj { id: g_arr })
+                vm_obj_set(mut vm, gen_o, "__idx", move JsVal.Num { v: 0.0 })
+                vm_obj_set(mut vm, gen_o, "next", vm_alloc_native(mut vm, "gen.next"))
+                return flow_ok(move JsVal.Obj { id: gen_o })
+            }
 
             let ret_val = match res.kind {
                 .Return => res.val,
@@ -1715,11 +1937,68 @@ pub fn vm_new() -> JsVm {
         now_ms: 1766880000000,
         prng: 88172645463325252,
         steps: 0,
-        max_steps: 250000,
+        max_steps: 2000000,
         call_depth: 0,
         pending_nav_url: "",
         history_state: JsVal.Null,
         history_len: 1,
         initialized: false,
+        active_label: "",
+        timer_nesting: 0,
+        modules: [],
+        cur_module_url: "",
+        cur_module_exports: -1,
+        blob_urls: [],
+        written_cookies: [],
+        in_gen: false,
+        gen_yields: [],
     }
+}
+
+pub fn vm_register_module(mut vm: JsVm, url: str, code: str) {
+    loop (i: u64 = 0) {
+        if i >= vm.modules.len() { break }
+        if vm.modules[i].url == url {
+            if vm.modules[i].code.is_empty() { vm.modules[i].code = code.clone() }
+            return
+        }
+        continue(i + 1)
+    }
+    let exp_oid = vm_alloc_plain(mut vm)
+    vm.modules.push(JsModuleEntry { url: url.clone(), code: code.clone(), exports_oid: exp_oid, evaluated: false })
+}
+
+pub fn vm_ensure_module_evaluated(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, url: str) -> u64 {
+    let idx: i64 = -1
+    loop (i: u64 = 0) {
+        if i >= vm.modules.len() { break }
+        if vm.modules[i].url == url { idx = i.to_i64(); break }
+        continue(i + 1)
+    }
+    if idx < 0 {
+        return vm_alloc_plain(mut vm)
+    }
+    let ui = idx.to_u64()
+    if vm.modules[ui].evaluated {
+        return vm.modules[ui].exports_oid
+    }
+    vm.modules[ui].evaluated = true
+    let code = vm.modules[ui].code.clone()
+    let exp_oid = vm.modules[ui].exports_oid
+    let prev_url = vm.cur_module_url.clone()
+    let prev_exp = vm.cur_module_exports
+    vm.cur_module_url = url.clone()
+    vm.cur_module_exports = exp_oid.to_i64()
+    let mod_env = vm_new_env(mut vm, vm.global_env.to_i64())
+    let stmts = js_parse_program(mut vm.ast, code)
+    let _ = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, stmts, mod_env, JsVal.Undefined)
+    vm_drain_microtasks(mut vm, mut realm, mut doc, profile)
+    vm.cur_module_url = prev_url
+    vm.cur_module_exports = prev_exp
+    exp_oid
+}
+
+pub fn vm_run_module(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, url: str, code: str) -> u64 {
+    vm_register_module(mut vm, url.clone(), code)
+    vm_ensure_module_evaluated(mut vm, mut realm, mut doc, profile, url)
 }

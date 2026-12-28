@@ -1,13 +1,898 @@
 namespace controller
 
-// BloodX Chrome-Cohort TLS 1.3 Wire Probe (pure Blood, std.sys.Net + engine/tls_fp).
-// Sends a real Chrome-cohort TLS 1.3 ClientHello (GREASE, 15 Chrome ciphers, 16 Chrome extensions,
-// X25519 key share, ALPN h2 + http/1.1, ALPS, BoringSSL padding) over TCP and parses ServerHello.
+// BloodX Live Chrome-Cohort TLS 1.3 Client + Wire Probe (pure Blood, std.sys.Net + std.crypto + tls + engine/tls_fp).
+// Wires the Chrome-cohort ClientHello (GREASE, 15 Chrome ciphers, Chrome extensions, real X25519 key share,
+// honest http/1.1 ALPN, BoringSSL 517-byte padding) directly into live HTTPS fetching with full RFC 8446
+// TLS 1.3 handshake, X.509 certificate chain validation (tls.verify_server_chain), CertificateVerify,
+// Finished MAC verification, AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305 record layer, and HTTP/1.1 framing.
+
+pub struct ChromeTlsHttpResult {
+    pub ok: bool
+    pub fallback_to_legacy: bool
+    pub status: u64
+    pub headers_raw: str
+    pub body: std.bytes.Bytes
+    pub content_type: str
+    pub content_encoding: str
+    pub location: str
+    pub set_cookies: Vec<str>
+    pub cipher_hex: str
+    pub ja3_hash: str
+    pub ja4: str
+    pub err_code: str
+    pub err_detail: str
+}
+
+fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
+    ChromeTlsHttpResult {
+        ok: false,
+        fallback_to_legacy: fb,
+        status: 0,
+        headers_raw: "",
+        body: std.bytes.Bytes.with_capacity(0),
+        content_type: "",
+        content_encoding: "",
+        location: "",
+        set_cookies: [],
+        cipher_hex: "",
+        ja3_hash: "",
+        ja4: "",
+        err_code: code.clone(),
+        err_detail: detail.clone(),
+    }
+}
+
+// =========================================================================
+// RFC 8446 Key Schedule Helpers (SHA-256 for 0x1301/0x1303, SHA-384 for 0x1302)
+// =========================================================================
+
+fn tls_hash(is_sha384: bool, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if is_sha384 {
+        let h = std.crypto.sha384(data)
+        loop (i: u64 = 0) { if i >= 48 { break }; out.push(h[i]); continue(i + 1) }
+    } else {
+        let h = std.crypto.sha256(data)
+        loop (i: u64 = 0) { if i >= 32 { break }; out.push(h[i]); continue(i + 1) }
+    }
+    out
+}
+
+fn tls_hmac(is_sha384: bool, key: [u8], data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if is_sha384 {
+        let m = std.crypto.HmacSha384.new(key)
+        m.update(data)
+        let h = m.finish()
+        loop (i: u64 = 0) { if i >= 48 { break }; out.push(h[i]); continue(i + 1) }
+    } else {
+        let m = std.crypto.HmacSha256.new(key)
+        m.update(data)
+        let h = m.finish()
+        loop (i: u64 = 0) { if i >= 32 { break }; out.push(h[i]); continue(i + 1) }
+    }
+    out
+}
+
+fn tls_hkdf_extract(is_sha384: bool, salt: [u8], ikm: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if is_sha384 {
+        let h = std.crypto.hkdf_sha384_extract(salt, ikm)
+        loop (i: u64 = 0) { if i >= 48 { break }; out.push(h[i]); continue(i + 1) }
+    } else {
+        let h = std.crypto.hkdf_sha256_extract(salt, ikm)
+        loop (i: u64 = 0) { if i >= 32 { break }; out.push(h[i]); continue(i + 1) }
+    }
+    out
+}
+
+fn tls_hkdf_expand_label(is_sha384: bool, secret: [u8], label: str, context: [u8], out_len: u64) -> Vec<u8> {
+    let full_lbl = "tls13 ${label}"
+    let lbl_b = std.bytes.of_str(full_lbl)
+    let lbl_v = lbl_b.view_of()
+    let info: Vec<u8> = []
+    info.push(((out_len >> 8) & 0xFF).to_u8())
+    info.push((out_len & 0xFF).to_u8())
+    info.push((lbl_v.len() & 0xFF).to_u8())
+    loop (i: u64 = 0) { if i >= lbl_v.len() { break }; info.push(lbl_v[i]); continue(i + 1) }
+    info.push((context.len() & 0xFF).to_u8())
+    loop (i: u64 = 0) { if i >= context.len() { break }; info.push(context[i]); continue(i + 1) }
+    if is_sha384 {
+        try { std.crypto.hkdf_sha384_expand(secret, info.view_of(), out_len)? } catch { _ => [] }
+    } else {
+        try { std.crypto.hkdf_sha256_expand(secret, info.view_of(), out_len)? } catch { _ => [] }
+    }
+}
+
+fn tls_derive_secret(is_sha384: bool, secret: [u8], label: str, transcript: [u8]) -> Vec<u8> {
+    let hlen: u64 = if is_sha384 { 48 } else { 32 }
+    let th = tls_hash(is_sha384, transcript)
+    tls_hkdf_expand_label(is_sha384, secret, label, th.view_of(), hlen)
+}
+
+fn tls_zeros(n: u64) -> Vec<u8> {
+    let z: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= n { break }; z.push(0); continue(i + 1) }
+    z
+}
+
+fn tls_make_nonce(iv: [u8], seq: u64) -> [u8; 12] {
+    let n: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i >= 12 { break }
+        n[i] = if i < iv.len() { iv[i] } else { 0 }
+        continue(i + 1)
+    }
+    n[4] = n[4] ^ ((seq >> 56) & 0xFF).to_u8()
+    n[5] = n[5] ^ ((seq >> 48) & 0xFF).to_u8()
+    n[6] = n[6] ^ ((seq >> 40) & 0xFF).to_u8()
+    n[7] = n[7] ^ ((seq >> 32) & 0xFF).to_u8()
+    n[8] = n[8] ^ ((seq >> 24) & 0xFF).to_u8()
+    n[9] = n[9] ^ ((seq >> 16) & 0xFF).to_u8()
+    n[10] = n[10] ^ ((seq >> 8) & 0xFF).to_u8()
+    n[11] = n[11] ^ (seq & 0xFF).to_u8()
+    n
+}
+
+fn tls_const_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    loop (i: u64 = 0) {
+        if i >= a.len() { break }
+        diff = diff | (a[i] ^ b[i])
+        continue(i + 1)
+    }
+    diff == 0
+}
+
+// =========================================================================
+// Socket Record I/O Helpers
+// =========================================================================
+
+fn send_all(fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    try { std.sys.Net.send(fd, data)?; true } catch { _ => false }
+}
+
+fn recv_exact(fd: std.os.Fd, mut buf: std.bytes.Bytes, mut pos: u64, need: u64) -> bool needs { std.sys.Net } {
+    let tmp = std.bytes.Bytes.with_capacity(8192)
+    loop (iters: u64 = 0) {
+        if buf.len() >= pos + need { return true }
+        if iters > 4096 { return false }
+        tmp.clear()
+        let n = try { std.sys.Net.recv_upto(fd, mut tmp, 8192)? } catch { _ => 0 }
+        if n == 0 { return false }
+        buf.push_bytes(tmp.view_of())
+        continue(iters + 1)
+    }
+    false
+}
+
+struct TlsRecord {
+    ok: bool
+    ctype: u8
+    payload: Vec<u8>
+}
+
+fn read_tls_record(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut rx_pos: u64) -> TlsRecord needs { std.sys.Net } {
+    if !recv_exact(fd, mut rx, mut rx_pos, 5) {
+        return TlsRecord { ok: false, ctype: 0, payload: [] }
+    }
+    let v = rx.view_of()
+    let ctype = v[rx_pos]
+    let rlen = (v[rx_pos + 3].to_u64() << 8) | v[rx_pos + 4].to_u64()
+    rx_pos += 5
+    if rlen > 20480 || !recv_exact(fd, mut rx, mut rx_pos, rlen) {
+        return TlsRecord { ok: false, ctype: 0, payload: [] }
+    }
+    let v2 = rx.view_of()
+    let payload: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= rlen { break }
+        payload.push(v2[rx_pos + i])
+        continue(i + 1)
+    }
+    rx_pos += rlen
+    // Compact rx periodically to keep memory bounded
+    if rx_pos >= 65536 && rx_pos == rx.len() {
+        rx.clear()
+        rx_pos = 0
+    }
+    TlsRecord { ok: true, ctype: ctype, payload: payload }
+}
+
+struct DecryptedRecord {
+    ok: bool
+    inner_type: u8
+    data: Vec<u8>
+}
+
+fn open_tls13_record(alg: tls.AeadAlg, key_b: [u8], iv: [u8], mut seq: u64, payload: [u8]) -> DecryptedRecord {
+    if payload.len() < 17 || key_b.len() != alg.key_len() { return DecryptedRecord { ok: false, inner_type: 0, data: [] } }
+    let key = tls.AeadKey.new(alg, key_b)
+    let nonce = tls_make_nonce(iv, seq)
+    seq += 1
+    let aad: [u8; 5] = [0x17, 0x03, 0x03, ((payload.len() >> 8) & 0xFF).to_u8(), (payload.len() & 0xFF).to_u8()]
+    let plain = std.bytes.Bytes.with_capacity(payload.len())
+    let ok = try {
+        tls.AeadKey.open(key, nonce, aad, payload, mut plain)?
+        true
+    } catch { _ => false }
+    tls.AeadKey.wipe(move key)
+    if !ok { return DecryptedRecord { ok: false, inner_type: 0, data: [] } }
+    let pv = plain.view_of()
+    let end = pv.len()
+    loop () {
+        if end == 0 { return DecryptedRecord { ok: false, inner_type: 0, data: [] } }
+        if pv[end - 1] != 0 { break }
+        end -= 1
+    }
+    let itype = pv[end - 1]
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i + 1 >= end { break }
+        out.push(pv[i])
+        continue(i + 1)
+    }
+    DecryptedRecord { ok: true, inner_type: itype, data: out }
+}
+
+fn send_tls13_record(fd: std.os.Fd, alg: tls.AeadAlg, key_b: [u8], iv: [u8], mut seq: u64, inner_type: u8, plain: [u8]) -> bool needs { std.sys.Net } {
+    if key_b.len() != alg.key_len() { return false }
+    let inner: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= plain.len() { break }; inner.push(plain[i]); continue(i + 1) }
+    inner.push(inner_type)
+    let sealed_len = inner.len() + 16
+    let aad: [u8; 5] = [0x17, 0x03, 0x03, ((sealed_len >> 8) & 0xFF).to_u8(), (sealed_len & 0xFF).to_u8()]
+    let nonce = tls_make_nonce(iv, seq)
+    seq += 1
+    let sealed = std.bytes.Bytes.with_capacity(sealed_len + 5)
+    sealed.push_byte(aad[0]); sealed.push_byte(aad[1]); sealed.push_byte(aad[2]); sealed.push_byte(aad[3]); sealed.push_byte(aad[4])
+    let key = tls.AeadKey.new(alg, key_b)
+    tls.AeadKey.seal(key, nonce, aad, inner.view_of(), mut sealed)
+    tls.AeadKey.wipe(move key)
+    send_all(fd, sealed.view_of())
+}
+
+// =========================================================================
+// CertificateVerify Signature Verification (RFC 8446 §4.4.3)
+// =========================================================================
+
+fn verify_cert_verify_sig(key: tls.PublicKey, leaf_der: [u8], scheme: u64, sig: [u8], transcript_hash: [u8]) -> bool {
+    let msg: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= 64 { break }; msg.push(0x20); continue(i + 1) }
+    let ctx = std.bytes.of_str("TLS 1.3, server CertificateVerify")
+    let cv = ctx.view_of()
+    loop (i: u64 = 0) { if i >= cv.len() { break }; msg.push(cv[i]); continue(i + 1) }
+    msg.push(0x00)
+    loop (i: u64 = 0) { if i >= transcript_hash.len() { break }; msg.push(transcript_hash[i]); continue(i + 1) }
+
+    match key {
+        .P256 { point } => {
+            if scheme != 0x0403 { return false }
+            let d = std.crypto.sha256(msg.view_of())
+            let p_start = point.off.to_u64()
+            let p_end = p_start + point.len.to_u64()
+            if p_end > leaf_der.len() { return false }
+            try { tls.ecdsa_verify(tls.Curve.P256, leaf_der[p_start..p_end], d, sig)?; true } catch { _ => false }
+        }
+        .P384 { point } => {
+            if scheme != 0x0503 { return false }
+            let d = std.crypto.sha384(msg.view_of())
+            let p_start = point.off.to_u64()
+            let p_end = p_start + point.len.to_u64()
+            if p_end > leaf_der.len() { return false }
+            try { tls.ecdsa_verify(tls.Curve.P384, leaf_der[p_start..p_end], d, sig)?; true } catch { _ => false }
+        }
+        .Rsa { n, e, form: _ } => {
+            let n0 = n.off.to_u64(); let n1 = n0 + n.len.to_u64()
+            let e0 = e.off.to_u64(); let e1 = e0 + e.len.to_u64()
+            if n1 > leaf_der.len() || e1 > leaf_der.len() { return false }
+            if scheme == 0x0804 {
+                let d = std.crypto.sha256(msg.view_of())
+                try { tls.rsa_pss_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha256, d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0805 {
+                let d = std.crypto.sha384(msg.view_of())
+                try { tls.rsa_pss_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha384, d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0806 {
+                let d = std.crypto.sha512(msg.view_of())
+                try { tls.rsa_pss_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha512, d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0401 {
+                let d = std.crypto.sha256(msg.view_of())
+                try { tls.rsa_pkcs1_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha256, d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0501 {
+                let d = std.crypto.sha384(msg.view_of())
+                try { tls.rsa_pkcs1_verify(leaf_der[n0..n1], leaf_der[e0..e1], tls.HashAlg.Sha384, d, sig)?; true } catch { _ => false }
+            } else {
+                false
+            }
+        }
+        .Ed25519 { key: kspan } => {
+            if scheme != 0x0807 { return false }
+            let k0 = kspan.off.to_u64(); let k1 = k0 + kspan.len.to_u64()
+            if k1 > leaf_der.len() || kspan.len != 32 { return false }
+            let karr: [u8; 32] = [0; 32]
+            loop (i: u64 = 0) { if i >= 32 { break }; karr[i] = leaf_der[k0 + i]; continue(i + 1) }
+            let chk = std.crypto.ed25519_verify_bytes(karr, msg.view_of(), sig)
+            chk == std.crypto.SignatureCheck.Valid
+        }
+    }
+}
+
+// =========================================================================
+// Live Chrome-Cohort TLS 1.3 HTTPS Request
+// =========================================================================
+
+pub fn chrome_https_request(
+    host: str,
+    port: u64,
+    host_header: str,
+    method_up: str,
+    path: str,
+    headers: Vec<engine.JsProp>,
+    body: str,
+    verify_certs: bool,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    // 1. Resolve hostname to IPv4 (or parse literal IPv4)
+    let ip_u32 = engine.ipv4_to_u32(host)
+    if ip_u32 == 0 {
+        let addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
+        loop (ai: u64 = 0) {
+            if ai >= addrs.len() { break }
+            let parsed = engine.ipv4_to_u32(addrs[ai])
+            if parsed != 0 { ip_u32 = parsed; break }
+            continue(ai + 1)
+        }
+        if ip_u32 == 0 {
+            return tls_fail("CHROME_TLS_DNS", "no IPv4 address resolved for ${host}", true)
+        }
+    }
+
+    // 2. Generate fresh CSPRNG ephemeral X25519 keypair, client_random, and legacy_session_id
+    let ent = try { std.sys.Random.bytes(97)? } catch { _ => [] }
+    if ent.len() < 97 {
+        return tls_fail("CHROME_TLS_RNG", "random entropy unavailable", true)
+    }
+    let priv_arr: [u8; 32] = [0; 32]
+    let rand32: Vec<u8> = []
+    let sid32: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= 32 { break }
+        priv_arr[i] = ent[i]
+        rand32.push(ent[32 + i])
+        sid32.push(ent[64 + i])
+        continue(i + 1)
+    }
+    let grease_seed = ent[96].to_u64() & 15
+    let pub_arr = std.crypto.x25519_public(priv_arr)
+    let pub_vec: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= 32 { break }; pub_vec.push(pub_arr[i]); continue(i + 1) }
+
+    // 3. Build Chrome-cohort ClientHello with HONEST http/1.1 ALPN (no fake h2)
+    let sni = if engine.ipv4_to_u32(host) == 0 { host.clone() } else { "" }
+    let ch_rec = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_vec.view_of(), grease_seed, false)
+    let fp = engine.parse_client_hello_fingerprint(ch_rec.view_of())
+
+    // 4. TCP connect
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: port.to_u16() }
+    let ts = std.os.Timespec { sec: 10, nsec: 0 }
+    let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
+        _ => return tls_fail("CHROME_TLS_CONNECT", "tcp connect failed to ${host}:${std.text.show(port)}", false)
+    }
+
+    // 5. Send ClientHello record & start transcript with ClientHello handshake message (skip 5-byte record header)
+    if !send_all(fd, ch_rec.view_of()) {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_SEND_CH", "failed to send ClientHello", false)
+    }
+    let transcript: Vec<u8> = []
+    loop (i: u64 = 5) { if i >= ch_rec.len() { break }; transcript.push(ch_rec[i]); continue(i + 1) }
+
+    // 6. Read ServerHello record
+    let rx = std.bytes.Bytes.with_capacity(16384)
+    let rx_pos: u64 = 0
+    let sh_rec = read_tls_record(fd, mut rx, mut rx_pos)
+    if !sh_rec.ok || sh_rec.ctype != 0x16 || sh_rec.payload.len() < 44 || sh_rec.payload[0] != 0x02 {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_BAD_SH", "unexpected ServerHello record", true)
+    }
+    let sh = sh_rec.payload
+    let sh_msg_len = (sh[1].to_u64() << 16) | (sh[2].to_u64() << 8) | sh[3].to_u64()
+    if 4 + sh_msg_len > sh.len() {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_SH_TRUNC", "truncated ServerHello", true)
+    }
+    // Check for HelloRetryRequest magic random (cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c)
+    if sh[6] == 0xcf && sh[7] == 0x21 && sh[8] == 0xad && sh[9] == 0x74 && sh[10] == 0xe5 && sh[11] == 0x9a {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_HRR", "server requested HelloRetryRequest", true)
+    }
+    // Parse ServerHello fields
+    let sh_sid_len = sh[38].to_u64()
+    let cpos = 39 + sh_sid_len
+    if cpos + 5 > 4 + sh_msg_len {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_SH_FMT", "malformed ServerHello", true)
+    }
+    let cipher = (sh[cpos].to_u64() << 8) | sh[cpos + 1].to_u64()
+    let cipher_hex = "0x${engine.bytes_to_hex([sh[cpos], sh[cpos + 1]])}"
+    let ext_len = (sh[cpos + 3].to_u64() << 8) | sh[cpos + 4].to_u64()
+    let epos = cpos + 5
+    let eend = epos + ext_len
+    if eend > 4 + sh_msg_len {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_SH_EXT", "malformed ServerHello extensions", true)
+    }
+    let is_tls13 = false
+    let srv_x25519: [u8; 32] = [0; 32]
+    let got_x25519 = false
+    loop () {
+        if epos + 4 > eend { break }
+        let etype = (sh[epos].to_u64() << 8) | sh[epos + 1].to_u64()
+        let elen = (sh[epos + 2].to_u64() << 8) | sh[epos + 3].to_u64()
+        epos += 4
+        if epos + elen > eend { break }
+        if etype == 0x002b && elen == 2 {
+            let ver = (sh[epos].to_u64() << 8) | sh[epos + 1].to_u64()
+            if ver == 0x0304 { is_tls13 = true }
+        } else if etype == 0x0033 && elen >= 36 {
+            let grp = (sh[epos].to_u64() << 8) | sh[epos + 1].to_u64()
+            let klen = (sh[epos + 2].to_u64() << 8) | sh[epos + 3].to_u64()
+            if grp == 0x001d && klen == 32 && 4 + 32 <= elen {
+                loop (ki: u64 = 0) { if ki >= 32 { break }; srv_x25519[ki] = sh[epos + 4 + ki]; continue(ki + 1) }
+                got_x25519 = true
+            }
+        }
+        epos += elen
+    }
+    if !is_tls13 || !got_x25519 || (cipher != 0x1301 && cipher != 0x1302 && cipher != 0x1303) {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_NOT_13", "server did not select TLS 1.3 + X25519 (cipher=${cipher_hex})", true)
+    }
+    // Append ServerHello handshake message to transcript
+    loop (i: u64 = 0) { if i >= 4 + sh_msg_len { break }; transcript.push(sh[i]); continue(i + 1) }
+
+    // 7. Compute X25519 shared secret & Handshake Traffic Keys
+    let shared_arr = try { std.crypto.x25519_shared(priv_arr, srv_x25519)? } catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_X25519", "low-order X25519 peer key", false)
+        }
+    }
+    let is_sha384 = cipher == 0x1302
+    let hlen: u64 = if is_sha384 { 48 } else { 32 }
+    let key_len: u64 = if cipher == 0x1301 { 16 } else { 32 }
+    let alg = if cipher == 0x1301 { tls.AeadAlg.Aes128Gcm } else if cipher == 0x1302 { tls.AeadAlg.Aes256Gcm } else { tls.AeadAlg.ChaCha20Poly1305 }
+
+    let z_h = tls_zeros(hlen)
+    let early = tls_hkdf_extract(is_sha384, z_h.view_of(), z_h.view_of())
+    let derived1 = tls_derive_secret(is_sha384, early.view_of(), "derived", [])
+    let hs_secret = tls_hkdf_extract(is_sha384, derived1.view_of(), shared_arr)
+    let c_hs_sec = tls_derive_secret(is_sha384, hs_secret.view_of(), "c hs traffic", transcript.view_of())
+    let s_hs_sec = tls_derive_secret(is_sha384, hs_secret.view_of(), "s hs traffic", transcript.view_of())
+
+    let s_hs_key_b = tls_hkdf_expand_label(is_sha384, s_hs_sec.view_of(), "key", [], key_len)
+    let s_hs_iv = tls_hkdf_expand_label(is_sha384, s_hs_sec.view_of(), "iv", [], 12)
+    let c_hs_key_b = tls_hkdf_expand_label(is_sha384, c_hs_sec.view_of(), "key", [], key_len)
+    let c_hs_iv = tls_hkdf_expand_label(is_sha384, c_hs_sec.view_of(), "iv", [], 12)
+    if s_hs_key_b.len() != key_len || c_hs_key_b.len() != key_len {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_HKDF", "key derivation failed", false)
+    }
+    let s_hs_seq: u64 = 0
+    let c_hs_seq: u64 = 0
+
+    // 8. Decrypt and process server handshake flight (EE, Certificate/CompressedCertificate, CertificateVerify, Finished)
+    let hs_buf: Vec<u8> = []
+    let hs_off: u64 = 0
+    let got_ee = false
+    let got_cert = false
+    let got_cv = false
+    let got_sfin = false
+    let leaf_der_buf: Vec<u8> = []
+    let leaf_key: Option<tls.PublicKey> = .None
+    let cert_verify_err = ""
+
+    loop (rec_iters: u64 = 0) {
+        if got_sfin { break }
+        if rec_iters > 64 {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_HS_LOOP", "server handshake exceeded record limit", false)
+        }
+        // Drain complete handshake messages from hs_buf first
+        let drained_any = false
+        loop () {
+            if hs_buf.len() < hs_off + 4 { break }
+            let htype = hs_buf[hs_off]
+            let mlen = (hs_buf[hs_off + 1].to_u64() << 16) | (hs_buf[hs_off + 2].to_u64() << 8) | hs_buf[hs_off + 3].to_u64()
+            if hs_buf.len() < hs_off + 4 + mlen { break }
+            drained_any = true
+            let msg_start = hs_off
+            let body_start = hs_off + 4
+            let msg_end = body_start + mlen
+            hs_off = msg_end
+
+            if htype == 0x08 {
+                // EncryptedExtensions
+                got_ee = true
+                loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
+            } else if htype == 0x0b || htype == 0x19 {
+                // Certificate (0x0b) or CompressedCertificate (0x19, RFC 8879)
+                let cert_body: Vec<u8> = []
+                if htype == 0x0b {
+                    loop (i: u64 = body_start) { if i >= msg_end { break }; cert_body.push(hs_buf[i]); continue(i + 1) }
+                } else {
+                    // CompressedCertificate: alg(2) + uncomp_len(3) + comp_len(3) + data
+                    if mlen < 8 { cert_verify_err = "truncated CompressedCertificate"; break }
+                    let calg = (hs_buf[body_start].to_u64() << 8) | hs_buf[body_start + 1].to_u64()
+                    let ulen = (hs_buf[body_start + 2].to_u64() << 16) | (hs_buf[body_start + 3].to_u64() << 8) | hs_buf[body_start + 4].to_u64()
+                    let clen = (hs_buf[body_start + 5].to_u64() << 16) | (hs_buf[body_start + 6].to_u64() << 8) | hs_buf[body_start + 7].to_u64()
+                    if calg != 0x0002 || 8 + clen > mlen || ulen > 1048576 {
+                        cert_verify_err = "unsupported certificate compression alg"; break
+                    }
+                    let comp_slice: Vec<u8> = []
+                    loop (i: u64 = 0) { if i >= clen { break }; comp_slice.push(hs_buf[body_start + 8 + i]); continue(i + 1) }
+                    let dec: Vec<u8> = try { brotli.decompress(comp_slice.view_of(), 1048576)? } catch { _ => [] }
+                    if dec.len() != ulen { cert_verify_err = "brotli cert decompress failed"; break }
+                    loop (i: u64 = 0) { if i >= dec.len() { break }; cert_body.push(dec[i]); continue(i + 1) }
+                }
+                // Parse CertificateEntry list
+                if cert_body.len() < 4 { cert_verify_err = "empty Certificate message"; break }
+                let ctx_l = cert_body[0].to_u64()
+                let p = 1 + ctx_l
+                if p + 3 > cert_body.len() { cert_verify_err = "malformed Certificate list"; break }
+                let list_l = (cert_body[p].to_u64() << 16) | (cert_body[p + 1].to_u64() << 8) | cert_body[p + 2].to_u64()
+                p += 3
+                let lend = p + list_l
+                if lend > cert_body.len() { cert_verify_err = "truncated Certificate list"; break }
+                let spans: Vec<std.bytes.Span> = []
+                loop () {
+                    if p + 3 > lend { break }
+                    let cl = (cert_body[p].to_u64() << 16) | (cert_body[p + 1].to_u64() << 8) | cert_body[p + 2].to_u64()
+                    p += 3
+                    if p + cl + 2 > lend { break }
+                    spans.push(std.bytes.Span { off: p.to_u32(), len: cl.to_u32() })
+                    if spans.len() == 1 {
+                        loop (ci: u64 = 0) { if ci >= cl { break }; leaf_der_buf.push(cert_body[p + ci]); continue(ci + 1) }
+                    }
+                    p += cl
+                    let ex_l = (cert_body[p].to_u64() << 8) | cert_body[p + 1].to_u64()
+                    p += 2 + ex_l
+                }
+                if spans.is_empty() { cert_verify_err = "server sent no certificates"; break }
+                if verify_certs {
+                    let roots = try { tls.TrustStore.system()? } catch { _ => tls.TrustStore.new() }
+                    let sname_ok = try {
+                        let sn = tls.ServerName.parse(host)?
+                        let ver = tls.verify_server_chain(roots, cert_body.view_of(), spans, sn, std.sys.Clock.wall())?
+                        leaf_key = .Some(ver.leaf.key)
+                        // Re-slice leaf_der_buf so spans inside leaf.key match leaf_der_buf? Note: leaf.key spans are relative to leaf DER!
+                        true
+                    } catch { _ => false }
+                    if !sname_ok {
+                        cert_verify_err = "X.509 certificate verification failed for ${host}"
+                        break
+                    }
+                }
+                got_cert = true
+                // Transcript covers the exact wire handshake message (including CompressedCertificate if 0x19)
+                loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
+            } else if htype == 0x0f {
+                // CertificateVerify (0x0f)
+                if !got_cert || mlen < 4 { cert_verify_err = "unexpected CertificateVerify"; break }
+                let scheme = (hs_buf[body_start].to_u64() << 8) | hs_buf[body_start + 1].to_u64()
+                let sig_len = (hs_buf[body_start + 2].to_u64() << 8) | hs_buf[body_start + 3].to_u64()
+                if 4 + sig_len > mlen { cert_verify_err = "truncated CertificateVerify"; break }
+                if verify_certs {
+                    let sig_b: Vec<u8> = []
+                    loop (i: u64 = 0) { if i >= sig_len { break }; sig_b.push(hs_buf[body_start + 4 + i]); continue(i + 1) }
+                    let th_cert = tls_hash(is_sha384, transcript.view_of())
+                    let sig_ok = match leaf_key {
+                        .Some(lk) => verify_cert_verify_sig(lk, leaf_der_buf.view_of(), scheme, sig_b.view_of(), th_cert.view_of()),
+                        .None => false,
+                    }
+                    if !sig_ok { cert_verify_err = "CertificateVerify signature invalid"; break }
+                }
+                got_cv = true
+                loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
+            } else if htype == 0x14 {
+                // Server Finished (0x14)
+                if mlen != hlen { cert_verify_err = "server Finished length mismatch"; break }
+                let fin_key = tls_hkdf_expand_label(is_sha384, s_hs_sec.view_of(), "finished", [], hlen)
+                let th_cv = tls_hash(is_sha384, transcript.view_of())
+                let expected = tls_hmac(is_sha384, fin_key.view_of(), th_cv.view_of())
+                let got_mac: Vec<u8> = []
+                loop (i: u64 = 0) { if i >= mlen { break }; got_mac.push(hs_buf[body_start + i]); continue(i + 1) }
+                if !tls_const_eq(expected.view_of(), got_mac.view_of()) {
+                    cert_verify_err = "server Finished MAC mismatch"; break
+                }
+                loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
+                got_sfin = true
+                break
+            } else {
+                // Other handshake message (e.g. CertificateRequest): include in transcript
+                loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
+            }
+        }
+        if !cert_verify_err.is_empty() {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_VERIFY", cert_verify_err, false)
+        }
+        if got_sfin { break }
+
+        let rec = read_tls_record(fd, mut rx, mut rx_pos)
+        if !rec.ok {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_HS_EOF", "EOF during TLS 1.3 handshake", false)
+        }
+        if rec.ctype == 0x14 {
+            // ChangeCipherSpec (middlebox compat) — skip
+            continue(rec_iters + 1)
+        }
+        if rec.ctype == 0x15 {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_ALERT", "server sent TLS alert during handshake", false)
+        }
+        if rec.ctype != 0x17 {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_REC", "unexpected record type during handshake", false)
+        }
+        let dec = open_tls13_record(alg, s_hs_key_b.view_of(), s_hs_iv.view_of(), mut s_hs_seq, rec.payload.view_of())
+        if !dec.ok {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_AEAD", "handshake record decryption failed", false)
+        }
+        if dec.inner_type == 0x16 {
+            loop (i: u64 = 0) { if i >= dec.data.len() { break }; hs_buf.push(dec.data[i]); continue(i + 1) }
+        } else if dec.inner_type == 0x15 {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_ENC_ALERT", "encrypted TLS alert during handshake", false)
+        }
+        continue(rec_iters + 1)
+    }
+
+    if !got_ee || !got_cert || !got_cv || !got_sfin {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_INCOMPLETE", "incomplete server handshake flight", false)
+    }
+
+    // 9. Derive Application Traffic Keys (RFC 8446 §7.1, transcript = CH..SFin)
+    let derived2 = tls_derive_secret(is_sha384, hs_secret.view_of(), "derived", [])
+    let master = tls_hkdf_extract(is_sha384, derived2.view_of(), z_h.view_of())
+    let c_ap_sec = tls_derive_secret(is_sha384, master.view_of(), "c ap traffic", transcript.view_of())
+    let s_ap_sec = tls_derive_secret(is_sha384, master.view_of(), "s ap traffic", transcript.view_of())
+
+    let c_ap_key_b = tls_hkdf_expand_label(is_sha384, c_ap_sec.view_of(), "key", [], key_len)
+    let c_ap_iv = tls_hkdf_expand_label(is_sha384, c_ap_sec.view_of(), "iv", [], 12)
+    let s_ap_key_b = tls_hkdf_expand_label(is_sha384, s_ap_sec.view_of(), "key", [], key_len)
+    let s_ap_iv = tls_hkdf_expand_label(is_sha384, s_ap_sec.view_of(), "iv", [], 12)
+    let c_ap_seq: u64 = 0
+    let s_ap_seq: u64 = 0
+
+    // 10. Send Client ChangeCipherSpec + Encrypted Client Finished
+    let ccs: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01]
+    let _ = send_all(fd, ccs)
+    let c_fin_key = tls_hkdf_expand_label(is_sha384, c_hs_sec.view_of(), "finished", [], hlen)
+    let th_sfin = tls_hash(is_sha384, transcript.view_of())
+    let c_fin_mac = tls_hmac(is_sha384, c_fin_key.view_of(), th_sfin.view_of())
+    let c_fin_msg: Vec<u8> = [0x14, 0x00, 0x00, hlen.to_u8()]
+    loop (i: u64 = 0) { if i >= c_fin_mac.len() { break }; c_fin_msg.push(c_fin_mac[i]); continue(i + 1) }
+    if !send_tls13_record(fd, alg, c_hs_key_b.view_of(), c_hs_iv.view_of(), mut c_hs_seq, 0x16, c_fin_msg.view_of()) {
+        std.sys.Net.close_quiet(move fd)
+        return tls_fail("CHROME_TLS_SEND_FIN", "failed to send client Finished", false)
+    }
+
+    // 11. Send HTTP/1.1 request over TLS 1.3 application record layer
+    let req_s = "${method_up} ${path} HTTP/1.1\r\nHost: ${host_header}\r\n"
+    let has_conn = false
+    let has_cl = false
+    loop (hi: u64 = 0) {
+        if hi >= headers.len() { break }
+        let hk = headers[hi].key.trim()
+        let hlow = engine.ascii_lower(hk)
+        let hv = match headers[hi].val {
+            .Str { v } => v,
+            .Num { v } => std.text.show(v),
+            .Bool { v } => if v { "true" } else { "false" },
+            _ => "",
+        }
+        if !hk.is_empty() && hlow != "host" {
+            if hlow == "connection" { has_conn = true }
+            if hlow == "content-length" { has_cl = true }
+            req_s = "${req_s}${hk}: ${hv}\r\n"
+        }
+        continue(hi + 1)
+    }
+    if !has_conn { req_s = "${req_s}Connection: close\r\n" }
+    if !body.is_empty() && !has_cl {
+        req_s = "${req_s}Content-Length: ${std.text.show(body.len())}\r\n"
+    }
+    req_s = "${req_s}\r\n${body}"
+    let req_bytes = std.bytes.of_str(req_s)
+    let rv = req_bytes.view_of()
+    let roff: u64 = 0
+    loop () {
+        if roff >= rv.len() { break }
+        let chunk = if rv.len() - roff > 16000 { 16000 } else { rv.len() - roff }
+        if !send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, rv[roff..roff + chunk]) {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_SEND_HTTP", "failed sending HTTP request over TLS", false)
+        }
+        roff += chunk
+    }
+
+    // 12. Read decrypted HTTP/1.1 response records
+    let resp_raw = std.bytes.Bytes.with_capacity(16384)
+    let hdr_parsed = false
+    let hdr_end: u64 = 0
+    let content_len: i64 = -1
+    let is_chunked = false
+    let status_code: u64 = 0
+    let hs = ""
+    let ct_val = ""
+    let ce_val = ""
+    let loc_val = ""
+    let set_cookies: Vec<str> = []
+
+    loop (app_iters: u64 = 0) {
+        if app_iters > 2048 || resp_raw.len() > 8388608 { break }
+        let rec = read_tls_record(fd, mut rx, mut rx_pos)
+        if !rec.ok { break }
+        if rec.ctype == 0x15 { break }
+        if rec.ctype != 0x17 { continue(app_iters + 1) }
+        let dec = open_tls13_record(alg, s_ap_key_b.view_of(), s_ap_iv.view_of(), mut s_ap_seq, rec.payload.view_of())
+        if !dec.ok { break }
+        if dec.inner_type == 0x15 { break }
+        if dec.inner_type == 0x16 {
+            // Post-handshake NewSessionTicket — ignore
+            continue(app_iters + 1)
+        }
+        if dec.inner_type == 0x17 {
+            resp_raw.push_bytes(dec.data.view_of())
+            if !hdr_parsed {
+                let pv = resp_raw.view_of()
+                loop (i: u64 = 0) {
+                    if i + 3 >= pv.len() { break }
+                    if pv[i] == 13 && pv[i + 1] == 10 && pv[i + 2] == 13 && pv[i + 3] == 10 {
+                        hdr_end = i + 4
+                        let hb = std.bytes.Bytes.with_capacity(i)
+                        loop (j: u64 = 0) { if j >= i { break }; hb.push_byte(pv[j]); continue(j + 1) }
+                        hs = try { hb.to_str()? } catch { _ => "" }
+                        let rh = engine.parse_http_response("${hs}\r\n\r\n")
+                        status_code = rh.status
+                        ce_val = rh.content_encoding
+                        loc_val = rh.location
+                        let hlines = hs.lines()
+                        loop (li: u64 = 0) {
+                            if li >= hlines.len() { break }
+                            let hl = hlines[li].trim()
+                            let hlow = engine.ascii_lower(hl)
+                            if hlow.starts_with("content-type:") && hl.len() > 13 {
+                                ct_val = hl[13..hl.len()].trim()
+                            } else if hlow.starts_with("set-cookie:") && hl.len() > 11 {
+                                set_cookies.push(hl[11..hl.len()].trim())
+                            } else if hlow.starts_with("content-length:") && hl.len() > 15 {
+                                let cl_s = hl[15..hl.len()].trim()
+                                content_len = parse_dec_u64(cl_s).to_i64()
+                            } else if hlow.starts_with("transfer-encoding:") && hlow.contains("chunked") {
+                                is_chunked = true
+                            }
+                            continue(li + 1)
+                        }
+                        hdr_parsed = true
+                        break
+                    }
+                    continue(i + 1)
+                }
+            }
+            if hdr_parsed {
+                if method_up == "HEAD" || status_code == 204 || status_code == 304 { break }
+                if content_len >= 0 && resp_raw.len() >= hdr_end + content_len.to_u64() { break }
+                if is_chunked && resp_raw.len() >= hdr_end + 5 {
+                    let pv = resp_raw.view_of()
+                    let n = pv.len()
+                    if pv[n - 5] == 48 && pv[n - 4] == 13 && pv[n - 3] == 10 && pv[n - 2] == 13 && pv[n - 1] == 10 {
+                        break
+                    }
+                }
+            }
+        }
+        continue(app_iters + 1)
+    }
+
+    std.sys.Net.close_quiet(move fd)
+
+    if !hdr_parsed || status_code == 0 {
+        return tls_fail("CHROME_TLS_EMPTY_RESP", "no HTTP response headers received", false)
+    }
+
+    // Extract raw body bytes
+    let pv = resp_raw.view_of()
+    let raw_body = std.bytes.Bytes.with_capacity(if pv.len() > hdr_end { pv.len() - hdr_end } else { 0 })
+    loop (i: u64 = hdr_end) {
+        if i >= pv.len() { break }
+        raw_body.push_byte(pv[i])
+        continue(i + 1)
+    }
+    // Unchunk binary body if Transfer-Encoding: chunked (preserves gzip/br binary payloads!)
+    let final_body = if is_chunked { dechunk_bytes(raw_body.view_of()) } else { raw_body }
+
+    ChromeTlsHttpResult {
+        ok: true,
+        fallback_to_legacy: false,
+        status: status_code,
+        headers_raw: hs,
+        body: final_body,
+        content_type: ct_val,
+        content_encoding: ce_val,
+        location: loc_val,
+        set_cookies: set_cookies,
+        cipher_hex: cipher_hex,
+        ja3_hash: fp.ja3_hash,
+        ja4: fp.ja4,
+        err_code: "",
+        err_detail: "",
+    }
+}
+
+fn parse_dec_u64(s: str) -> u64 {
+    let b = std.bytes.of_str(s)
+    let v = b.view_of()
+    let acc: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= v.len() { break }
+        if v[i] < 48 || v[i] > 57 { break }
+        acc = acc * 10 + (v[i] - 48).to_u64()
+        continue(i + 1)
+    }
+    acc
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_i64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_i64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_i64() }
+    -1
+}
+
+fn dechunk_bytes(data: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let p: u64 = 0
+    loop () {
+        if p >= data.len() { break }
+        // Parse hex chunk size until \r\n (ignoring chunk extensions after ';')
+        let sz: u64 = 0
+        let in_ext = false
+        let found_nl = false
+        loop () {
+            if p >= data.len() { break }
+            if data[p] == 13 && p + 1 < data.len() && data[p + 1] == 10 {
+                p += 2
+                found_nl = true
+                break
+            }
+            if data[p] == 59 { in_ext = true }
+            if !in_ext {
+                let hv = hex_val(data[p])
+                if hv >= 0 { sz = (sz << 4) | hv.to_u64() }
+            }
+            p += 1
+        }
+        if !found_nl || sz == 0 { break }
+        let take = if p + sz <= data.len() { sz } else { data.len() - p }
+        loop (i: u64 = 0) { if i >= take { break }; out.push_byte(data[p + i]); continue(i + 1) }
+        p += take
+        if p + 1 < data.len() && data[p] == 13 && data[p + 1] == 10 { p += 2 }
+    }
+    out
+}
+
+// =========================================================================
+// Wire Probe CLI Helper (`bloodx tls-probe <host> <port> [sni]`)
+// =========================================================================
 
 pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std.sys.Net } {
     let sni = if sni_override.is_empty() { host.clone() } else { sni_override.clone() }
     let ip_u32 = engine.ipv4_to_u32(host)
-    // Deterministic ephemeral key seed derived from perf clock
     let ns = std.perf.now_ns()
     let priv_k: Vec<u8> = []
     let rand32: Vec<u8> = []
@@ -20,7 +905,8 @@ pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std
         continue(i + 1)
     }
     let pub_k = engine.x25519_public(priv_k.view_of())
-    let ch = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_k.view_of(), (ns & 15), true)
+    // Probe uses honest http/1.1 ALPN matching live Chrome TLS 1.3 transport (no fake h2 ALPN)
+    let ch = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_k.view_of(), (ns & 15), false)
     let fp = engine.parse_client_hello_fingerprint(ch.view_of())
     let h2_pref = engine.build_chrome_h2_preface()
 
@@ -62,5 +948,5 @@ pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std
         connect_err = "pass IPv4 address for direct raw TCP wire probe (e.g. 127.0.0.1)"
     }
 
-    "{\"ok\":true,\"host\":${cdp.json_quote(host)},\"port\":${std.text.show(port)},\"sni\":${cdp.json_quote(sni)},\"connected\":${if connected { "true" } else { "false" }},\"connect_err\":${cdp.json_quote(connect_err)},\"server_hello_bytes\":${std.text.show(server_hello_bytes)},\"server_tls_ver\":${cdp.json_quote(server_tls_ver)},\"server_cipher\":${cdp.json_quote(server_cipher_hex)},\"h2_preface_bytes\":${std.text.show(h2_pref.len())},\"h2_akamai_fp\":\"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p\",\"http_client_h2_supported\":false,\"client_hello\":${std.json.encode(fp)}}"
+    "{\"ok\":true,\"wired_live_https\":true,\"host\":${cdp.json_quote(host)},\"port\":${std.text.show(port)},\"sni\":${cdp.json_quote(sni)},\"connected\":${if connected { "true" } else { "false" }},\"connect_err\":${cdp.json_quote(connect_err)},\"server_hello_bytes\":${std.text.show(server_hello_bytes)},\"server_tls_ver\":${cdp.json_quote(server_tls_ver)},\"server_cipher\":${cdp.json_quote(server_cipher_hex)},\"h2_preface_bytes\":${std.text.show(h2_pref.len())},\"h2_akamai_fp\":\"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p\",\"http_client_h2_supported\":false,\"client_hello\":${std.json.encode(fp)}}"
 }

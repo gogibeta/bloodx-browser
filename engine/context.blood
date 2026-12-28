@@ -555,3 +555,34 @@ pub fn context_webgl_draws(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
     eng.contexts[eng.active_idx].realm.webgl.draw_calls
 }
+
+pub fn context_register_module(mut eng: BrowserEngine, url: str, code: str) {
+    if eng.contexts.is_empty() { return }
+    let idx = eng.active_idx
+    let vm = eng.contexts[idx].vm.clone()
+    vm_register_module(mut vm, url, code)
+    eng.contexts[idx].vm = vm
+}
+
+pub fn context_run_module(mut eng: BrowserEngine, url: str, code: str) -> u64 {
+    if eng.contexts.is_empty() {
+        let _ = create_isolated_context(mut eng, url)
+    }
+    let idx = eng.active_idx
+    let doc = eng.contexts[idx].doc.clone()
+    let realm = eng.contexts[idx].realm.clone()
+    let vm = eng.contexts[idx].vm.clone()
+    let exp_oid = vm_run_module(mut vm, mut realm, mut doc, eng.profile, url, code)
+    eng.contexts[idx].doc = doc
+    eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
+    exp_oid
+}
+
+pub fn context_take_written_cookies(mut eng: BrowserEngine) -> Vec<str> {
+    if eng.contexts.is_empty() { return [] }
+    let idx = eng.active_idx
+    let out = eng.contexts[idx].vm.written_cookies.clone()
+    eng.contexts[idx].vm.written_cookies = []
+    out
+}

@@ -282,3 +282,105 @@ test "js46: Tagged template literals parse and invoke tag function" {
     let r = run_test_js("<html><body></body></html>", "function tag(parts){ return 'T:' + parts[0]; } tag`hello`;")
     assert r == "T:hello"
 }
+
+test "js47: Labeled break and continue across nested loops and labeled blocks" {
+    let r = run_test_js(
+        "<html><body></body></html>",
+        "let out = 0; outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 1) continue outer; out += 10; } } let b = 0; blk: { b = 5; break blk; b = 99; } out + ':' + b;"
+    )
+    assert r == "40:5"
+}
+
+test "js48: async/await functions and async arrow functions" {
+    let eng = engine_new(linux_desktop_profile("America/Los_Angeles", 480))
+    let _ = create_isolated_context(mut eng, "https://async.test/")
+    let _ = context_run_script(mut eng, "window.__res = ''; async function compute(x) { const a = await Promise.resolve(x * 2); const b = await (async (v) => v + 5)(a); return b; } compute(10).then(v => { window.__res = 'R:' + v; });")
+    let _ = context_drain_event_loop(mut eng, false, 50)
+    assert context_evaluate(mut eng, "window.__res") == "R:25"
+}
+
+test "js49: Generator function* and yield iteration" {
+    let r = run_test_js(
+        "<html><body></body></html>",
+        "function* gen() { yield 10; yield 20; yield 30; } const g = gen(); const a = g.next().value; const b = g.next().value; const c = g.next().value; const d = g.next().done; a + ',' + b + ',' + c + ',' + d;"
+    )
+    assert r == "10,20,30,true"
+}
+
+test "js50: ES Modules import/export (default, named, namespace, re-export)" {
+    let eng = engine_new(linux_desktop_profile("America/Los_Angeles", 480))
+    let _ = context_parse_html(mut eng, "https://mod.test/index.html", "<html><body></body></html>")
+    context_register_module(mut eng, "https://mod.test/math.js", "export const PI = 3; export function add(a, b) { return a + b; } export default 42;")
+    context_register_module(mut eng, "https://mod.test/re.js", "export { add } from './math.js';")
+    let _ = context_run_module(mut eng, "https://mod.test/main.js", "import def, { PI } from './math.js'; import { add } from './re.js'; import * as ns from './math.js'; window.__mres = def + ':' + PI + ':' + add(2, 3) + ':' + ns.PI;")
+    let r = context_evaluate(mut eng, "window.__mres")
+    assert r == "42:3:5:3"
+}
+
+test "js51: Real layout pass getBoundingClientRect and offset/client geometry" {
+    let r = run_test_js(
+        "<html><body><div id='box' style='width:240px;height:80px;left:12px;top:24px'>Hello</div><div id='hid' style='display:none'>Hidden</div></body></html>",
+        "const b = document.getElementById('box'); const br = b.getBoundingClientRect(); const h = document.getElementById('hid').getBoundingClientRect(); br.width + 'x' + br.height + '@' + br.left + ',' + br.top + '|' + b.offsetWidth + 'x' + b.clientHeight + '|' + h.width;"
+    )
+    assert r == "240x80@12,24|240x80|0"
+}
+
+test "js52: SubtleCrypto SHA-256/384/512 digest and HMAC-SHA256 sign/verify" {
+    let r = run_test_js(
+        "<html><body></body></html>",
+        "let out = ''; (async () => { const d384 = await crypto.subtle.digest('SHA-384', 'abc'); const k = await crypto.subtle.importKey('raw', 'secret', { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']); const sig = await crypto.subtle.sign('HMAC', k, 'hello'); const ok = await crypto.subtle.verify('HMAC', k, sig, 'hello'); out = d384.length + ':' + sig.length + ':' + ok; })(); out;"
+    )
+    assert r == "48:32:true"
+}
+
+test "js53: Blob, URL.createObjectURL, Worker postMessage/onmessage and SharedWorker" {
+    let eng = engine_new(linux_desktop_profile("America/Los_Angeles", 480))
+    let _ = context_parse_html(mut eng, "https://worker.test/", "<html><body></body></html>")
+    let _ = context_run_script(mut eng, "window.__got = ''; const blob = new Blob(['self.onmessage = function(e){ postMessage(\"echo:\" + e.data); };'], { type: 'application/javascript' }); const u = URL.createObjectURL(blob); const w = new Worker(u); w.onmessage = function(e){ window.__got = e.data; }; w.postMessage('ping'); w.terminate(); window.__sw = typeof (new SharedWorker(u)).port.postMessage;")
+    let _ = context_drain_event_loop(mut eng, false, 50)
+    assert context_evaluate(mut eng, "window.__got + ':' + window.__sw") == "echo:ping:function"
+}
+
+test "js54: Same-origin iframe contentWindow/contentDocument, attachShadow, and document.write" {
+    let r = run_test_js(
+        "<html><body><iframe id='f'></iframe><div id='host'></div></body></html>",
+        "const f = document.getElementById('f'); const hasCw = typeof f.contentWindow === 'object' && typeof f.contentDocument === 'object'; const sr = document.getElementById('host').attachShadow({ mode: 'open' }); document.write('<span id=\"w\">written</span>'); hasCw + ':' + (sr !== null) + ':' + (document.getElementById('w') !== null);"
+    )
+    assert r == "true:true:true"
+}
+
+test "js55: document.cookie setter records written_cookies for controller cookie_jar sync" {
+    let eng = engine_new(linux_desktop_profile("America/Los_Angeles", 480))
+    let _ = create_isolated_context(mut eng, "https://example.com/")
+    let _ = context_evaluate(mut eng, "document.cookie = 'SG_SS=token123; Path=/; Secure'")
+    let wc = context_take_written_cookies(mut eng)
+    assert wc.len() == 1
+    assert wc[0].contains("SG_SS=token123")
+}
+
+test "js56: Function.prototype.toString native formatting and Error.stack" {
+    let r = run_test_js(
+        "<html><body></body></html>",
+        "const ts = getComputedStyle.toString(); const e = new TypeError('boom'); (ts === 'function getComputedStyle() { [native code] }') + ':' + (e.stack.indexOf('TypeError: boom') >= 0);"
+    )
+    assert r == "true:true"
+}
+
+test "js57: Honest non-hanging RTCPeerConnection, OffscreenCanvas, WeakRef, Symbol, BigInt" {
+    let eng = engine_new(linux_desktop_profile("America/Los_Angeles", 480))
+    let _ = create_isolated_context(mut eng, "https://rtc.test/")
+    let _ = context_run_script(mut eng, "window.__ice = false; const pc = new RTCPeerConnection(); pc.onicecandidate = (e) => { if (e.candidate === null) window.__ice = true; }; pc.createOffer().then(o => pc.setLocalDescription(o)); const oc = new OffscreenCanvas(64, 32); const wr = new WeakRef({ k: 7 }); const bi = 123n; window.__misc = oc.width + ':' + wr.deref().k + ':' + (bi + 1) + ':' + (typeof Symbol.iterator);")
+    let _ = context_drain_event_loop(mut eng, false, 50)
+    assert context_evaluate(mut eng, "window.__ice + ':' + window.__misc") == "true:64:7:124:string"
+}
+
+test "js58: Honest http/1.1 ALPN in Chrome ClientHello when enable_h2 is false" {
+    let k: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= 32 { break }; k.push((i + 5).to_u8()); continue(i + 1) }
+    let pub_k = x25519_public(k.view_of())
+    let ch = build_chrome_client_hello("example.com", k.view_of(), k.view_of(), pub_k.view_of(), 3, false)
+    let fp = parse_client_hello_fingerprint(ch.view_of())
+    assert fp.has_grease
+    assert fp.alpn.len() == 1 && fp.alpn[0] == "http/1.1"
+    assert fp.ja4.contains("h1_")
+}

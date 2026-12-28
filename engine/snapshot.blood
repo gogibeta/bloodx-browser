@@ -142,6 +142,7 @@ pub fn resolve_url(base: str, href: str) -> str {
     if h.starts_with("/") {
         return "$origin$h"
     }
+    loop () { if h.starts_with("./") { h = h[2..h.len()].clone() } else { break } }
     // Find the LAST '/' in the path (not the first!)
     let last_slash = path_start
     let scan = path_start

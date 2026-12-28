@@ -146,14 +146,86 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, 
 // Native pure-Blood HTTPS/TLS + DNS fetch using Blood's first-party http.Client
 // (pure-Blood TLS + DNS, zero Chromium, zero curl). Sends sealed identity headers
 // and Cookie jar header; ingests Set-Cookie responses into s.cookie_jar.
-fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client } {
+fn tls_use_legacy() -> bool needs { std.sys.Env } {
+    let v = match std.sys.Env.var("BLOODX_TLS_BACKEND") { .Some(s) => s, .None => "" }
+    engine.ascii_lower(v.trim()) == "legacy"
+}
+
+fn tls_allow_insecure_localhost(host: str) -> bool needs { std.sys.Env } {
+    if host != "127.0.0.1" && host != "localhost" { return false }
+    let v = match std.sys.Env.var("BLOODX_TLS_INSECURE_LOCALHOST") { .Some(s) => s, .None => "" }
+    v.trim() == "1" || engine.ascii_lower(v.trim()) == "true"
+}
+
+fn decode_http_body(body: std.bytes.Bytes, ce_raw: str) -> str {
+    let ce = engine.ascii_lower(ce_raw)
+    if ce.contains("br") {
+        let bv = body.view_of()
+        try {
+            let dec = brotli.decompress(bv, 16_777_216)?
+            try { std.text.from_utf8_slice(dec.view_of())? } catch { _ => "" }
+        } catch { _ => try { body.to_str()? } catch { _ => "" } }
+    } else if ce.contains("gzip") || engine.is_gzip_bytes(body.view_of()) {
+        match engine.gunzip_bytes(body.view_of()) {
+            .Some(dec) => try { dec.to_str()? } catch { _ => "" },
+            .None => try { body.to_str()? } catch { _ => "" },
+        }
+    } else {
+        try { body.to_str()? } catch { _ => "" }
+    }
+}
+
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
-    // Full Chrome navigation header set from the sealed profile, in wire
-    // order. A rejected header keeps the headers already applied (never
-    // reset to a bare request, which silently dropped identity).
-    let req = http.ClientRequest.get(url)
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
+    // Default live HTTPS transport: BloodX Chrome-cohort TLS 1.3 (GREASE, Chrome ciphers/extensions,
+    // real X25519 key share, honest http/1.1 ALPN, full X.509 + CertificateVerify + Finished MAC).
+    // Opt-out via BLOODX_TLS_BACKEND=legacy; automatic fallback only on TLS 1.2-only/IPv6-only servers.
+    let chrome_status: u64 = 0
+    let chrome_html = ""
+    let chrome_loc = ""
+    if is_https && !tls_use_legacy() {
+        let req_props: Vec<engine.JsProp> = []
+        loop (hi: u64 = 0) {
+            if hi >= hdrs.len() { break }
+            req_props.push(engine.JsProp { key: hdrs[hi].name.clone(), val: engine.JsVal.Str { v: hdrs[hi].value.clone() } })
+            continue(hi + 1)
+        }
+        let verify = !tls_allow_insecure_localhost(parts.host)
+        let cr = chrome_https_request(parts.host, parts.port, parts.host_header, "GET", parts.path, req_props, "", verify)
+        if cr.ok {
+            loop (ci: u64 = 0) {
+                if ci >= cr.set_cookies.len() { break }
+                engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], parts.host)
+                continue(ci + 1)
+            }
+            let body_str = decode_http_body(cr.body, cr.content_encoding)
+            if cr.status == 403 || cr.status == 429 {
+                // Some CDNs challenge the Chrome-cohort TLS fingerprint when the
+                // HTTP layer is HTTP/1.1 (verified: npm/ProductHunt 403, GitHub 429
+                // on moli-1 while legacy pkg/tls passes). Retry once on legacy TLS
+                // and keep whichever response is not challenged.
+                chrome_status = cr.status
+                chrome_html = body_str
+                chrome_loc = cr.location
+            } else {
+                return FetchOutcome {
+                    ok: true,
+                    status: cr.status,
+                    final_url: url.clone(),
+                    html: body_str,
+                    error_code: "",
+                    error_detail: cr.location,
+                    needs_fallback: false,
+                }
+            }
+        }
+        if !cr.ok && !cr.fallback_to_legacy {
+            return fetch_fail(url, cr.err_code, cr.err_detail, true)
+        }
+    }
+    let req = http.ClientRequest.get(url)
     loop (hi: u64 = 0) {
         if hi >= hdrs.len() { break }
         req = try { req.clone().with_header(hdrs[hi].name, hdrs[hi].value)? } catch { _ => req }
@@ -193,6 +265,17 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
     } else {
         try { resp.text()? } catch { _ => "" }
     }
+    if (resp.status.to_u64() == 403 || resp.status.to_u64() == 429) && chrome_status != 0 {
+        return FetchOutcome {
+            ok: true,
+            status: chrome_status,
+            final_url: url.clone(),
+            html: chrome_html,
+            error_code: "",
+            error_detail: chrome_loc,
+            needs_fallback: false,
+        }
+    }
     FetchOutcome {
         ok: true,
         status: resp.status.to_u64(),
@@ -208,7 +291,7 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
 // - https:// and hostname http:// via pure-Blood http.Client (TLS + DNS)
 // - http:// IP-literal/localhost via fast direct socket native_http_once
 // - data: (percent-encoded and base64) and about: natively
-pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net } {
+pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
     let current = normalize_nav_url(url)
     let referer = ""
     let sec_fetch_site = "none"
@@ -294,7 +377,7 @@ pub fn native_http_request(
     custom_headers: Vec<engine.JsProp>,
     body: str,
     referer: str,
-) -> FetchOutcome needs { http.Client, std.sys.Net } {
+) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
     let m = engine.ascii_lower(method.trim())
     if m.is_empty() { m = "get" }
     let current = normalize_nav_url(url)
@@ -304,6 +387,43 @@ pub fn native_http_request(
     }
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
+    if is_https && !tls_use_legacy() {
+        let m_up = if m == "post" { "POST" } else if m == "put" { "PUT" } else if m == "patch" { "PATCH" } else if m == "delete" { "DELETE" } else if m == "head" { "HEAD" } else { "GET" }
+        let req_props: Vec<engine.JsProp> = [
+            engine.JsProp { key: "User-Agent", val: engine.JsVal.Str { v: s.profile.user_agent.clone() } },
+            engine.JsProp { key: "Accept", val: engine.JsVal.Str { v: "*/*" } },
+            engine.JsProp { key: "Accept-Encoding", val: engine.JsVal.Str { v: "gzip, br" } },
+        ]
+        if !referer.is_empty() { req_props.push(engine.JsProp { key: "Referer", val: engine.JsVal.Str { v: referer.clone() } }) }
+        if !ck.is_empty() { req_props.push(engine.JsProp { key: "Cookie", val: engine.JsVal.Str { v: ck.clone() } }) }
+        loop (hi: u64 = 0) {
+            if hi >= custom_headers.len() { break }
+            req_props.push(custom_headers[hi].clone())
+            continue(hi + 1)
+        }
+        let verify = !tls_allow_insecure_localhost(parts.host)
+        let cr = chrome_https_request(parts.host, parts.port, parts.host_header, m_up, parts.path, req_props, body, verify)
+        if cr.ok {
+            loop (ci: u64 = 0) {
+                if ci >= cr.set_cookies.len() { break }
+                engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], parts.host)
+                continue(ci + 1)
+            }
+            let body_str = decode_http_body(cr.body, cr.content_encoding)
+            return FetchOutcome {
+                ok: true,
+                status: cr.status,
+                final_url: current.clone(),
+                html: body_str,
+                error_code: cr.content_type,
+                error_detail: cr.location,
+                needs_fallback: false,
+            }
+        }
+        if !cr.fallback_to_legacy {
+            return fetch_fail(current, cr.err_code, cr.err_detail, false)
+        }
+    }
     let ip_u32 = if !is_https { engine.ipv4_to_u32(parts.host) } else { 0 }
     if !is_https && ip_u32 != 0 {
         let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
@@ -498,7 +618,69 @@ fn should_fetch_external_scripts(url: str, initial_text_len: u64, raw_html_low: 
     false
 }
 
-fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net } {
+
+fn extract_module_specifiers(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw = std.bytes.of_str(code)
+    let bv = raw.view_of()
+    let n = bv.len()
+    let i: u64 = 0
+    loop {
+        if i + 6 >= n { break }
+        // Match ASCII `from` followed by whitespace and quote (byte-safe, never traps on UTF-8)
+        if bv[i] == 102u8 && bv[i + 1] == 114u8 && bv[i + 2] == 111u8 && bv[i + 3] == 109u8 {
+            let prev_ok = i == 0 || bv[i - 1] == 32u8 || bv[i - 1] == 125u8 || bv[i - 1] == 10u8 || bv[i - 1] == 9u8
+            if prev_ok {
+                let j = i + 4
+                loop {
+                    if j >= n || (bv[j] != 32u8 && bv[j] != 9u8 && bv[j] != 10u8 && bv[j] != 13u8) { break }
+                    j += 1
+                }
+                if j < n && (bv[j] == 34u8 || bv[j] == 39u8) {
+                    let q = bv[j]
+                    let s0 = j + 1
+                    let k = s0
+                    loop {
+                        if k >= n || bv[k] == q || bv[k] == 10u8 || bv[k] == 13u8 { break }
+                        k += 1
+                    }
+                    if k > s0 && k < n && bv[k] == q {
+                        let spec = code[s0..k].clone()
+                        if !spec.is_empty() { out.push(spec) }
+                        i = k + 1
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn native_fetch_module_deps(mut s: BrowserSession, base_url: str, code: str, depth: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+    if depth >= 4 { return }
+    let specs = extract_module_specifiers(code)
+    loop (si: u64 = 0) {
+        if si >= specs.len() || si >= 12 { break }
+        let spec = specs[si]
+        let dep_url = engine.resolve_url(base_url, spec)
+        if !dep_url.is_empty() {
+            let res = native_http_request(mut s, "GET", dep_url, [], "", base_url)
+            if res.ok && res.status >= 200 && res.status < 300 && res.html.len() <= 2097152 {
+                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, "application/javascript", res.html.len())
+                engine.context_register_module(mut s.native_ctx, dep_url, res.html)
+                if res.final_url != dep_url {
+                    engine.context_register_module(mut s.native_ctx, res.final_url, res.html)
+                }
+                native_fetch_module_deps(mut s, res.final_url, res.html, depth + 1)
+            }
+        }
+        continue(si + 1)
+    }
+}
+
+fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
         if round >= 3 || total_reqs >= 8 { break }
@@ -510,7 +692,11 @@ fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Cl
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
             let target_u = if resolved.is_empty() { req.url.clone() } else { resolved }
-            let res = native_http_request(mut s, req.method, target_u, req.headers, req.body, page_url)
+            let http_method = if req.method == "__MODULE__" || req.method == "__WORKER__" { "GET" } else { req.method.clone() }
+            let res = native_http_request(mut s, http_method, target_u, req.headers, req.body, page_url)
+            if req.method == "__MODULE__" && res.ok && res.status >= 200 && res.status < 300 {
+                native_fetch_module_deps(mut s, res.final_url, res.html, 0)
+            }
             let hdrs: Vec<engine.JsProp> = []
             if !res.error_code.is_empty() {
                 hdrs.push(engine.JsProp { key: "content-type", val: engine.JsVal.Str { v: res.error_code.clone() } })
@@ -524,7 +710,7 @@ fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Cl
     }
 }
 
-pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net } {
+pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
     let target = normalize_nav_url(url)
     if smart {
         let (tier, reason) = engine.desired_tier(s.router, target, false)
@@ -571,24 +757,34 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         // Execute scripts in document order: blocking inline/external first, then defer, then async
         loop (ti: u64 = 0) {
             if ti >= script_tags.len() { break }
+            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
             let tag = script_tags[ti]
             if !is_js_script_type(tag.script_type) {
                 continue(ti + 1)
             }
+            let is_mod = engine.ascii_lower(tag.script_type.trim()) == "module"
             if tag.src.is_empty() {
                 let code_len = tag.code.len()
-                let allow_inline = !tag.code.trim().is_empty() && (fetch_ext || code_len <= 16384)
+                let allow_inline = !tag.code.trim().is_empty() && (fetch_ext || code_len <= 131072)
                 if allow_inline {
-                    let _ = engine.context_run_script(mut s.native_ctx, tag.code)
+                    if is_mod {
+                        native_fetch_module_deps(mut s, out.final_url, tag.code, 0)
+                        let _ = engine.context_run_module(mut s.native_ctx, out.final_url, tag.code)
+                    } else {
+                        let _ = engine.context_run_script(mut s.native_ctx, tag.code)
+                    }
                 }
-            } else if fetch_ext && ext_fetched < 10 && !is_skippable_script_url(tag.src) {
+            } else if fetch_ext && ext_fetched < 12 && !is_skippable_script_url(tag.src) {
                 let s_url = engine.resolve_url(out.final_url, tag.src)
                 if !s_url.is_empty() {
                     ext_fetched += 1
                     let s_res = native_http_request(mut s, "GET", s_url, [], "", out.final_url)
                     if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 2097152 {
                         engine.context_record_network(mut s.native_ctx, s_res.final_url, s_res.status, "application/javascript", s_res.html.len())
-                        if tag.is_defer {
+                        if is_mod {
+                            native_fetch_module_deps(mut s, s_res.final_url, s_res.html, 0)
+                            let _ = engine.context_run_module(mut s.native_ctx, s_res.final_url, s_res.html)
+                        } else if tag.is_defer {
                             deferred_codes.push(s_res.html)
                         } else if tag.is_async {
                             async_codes.push(s_res.html)
@@ -603,12 +799,14 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         // Run defer scripts in document order before DOMContentLoaded
         loop (di: u64 = 0) {
             if di >= deferred_codes.len() { break }
+            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
             let _ = engine.context_run_script(mut s.native_ctx, deferred_codes[di])
             continue(di + 1)
         }
         // Run async scripts
         loop (ai: u64 = 0) {
             if ai >= async_codes.len() { break }
+            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
             let _ = engine.context_run_script(mut s.native_ctx, async_codes[ai])
             continue(ai + 1)
         }
@@ -618,6 +816,13 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         native_drain_js_network(mut s, out.final_url)
         let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 250)
 
+        // Sync any JS-written document.cookie values into s.cookie_jar before redirects
+        let js_cookies = engine.context_take_written_cookies(mut s.native_ctx)
+        loop (jci: u64 = 0) {
+            if jci >= js_cookies.len() { break }
+            engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], nav_parts.host)
+            continue(jci + 1)
+        }
         // Check if JS triggered a location.href / location.replace navigation
         let js_nav = engine.context_take_nav_url(mut s.native_ctx)
         if !js_nav.is_empty() && js_hop < 2 {
@@ -674,7 +879,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
-pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
@@ -1077,7 +1282,7 @@ pub fn decide_heuristic(s: BrowserSession, args_json: str) -> str needs { std.sy
 }
 
 // Executes a JSON script of steps: {"steps":[{"tool":"goto","url":"..."}, {"tool":"text"}]}
-pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let cur = std.json.Cursor.new(std.bytes.of_str(args_json))
     let steps_cur = try { cur.field("steps")? } catch {
         _ => return err_json("MISSING_ARG", "steps array is required")
@@ -1116,7 +1321,7 @@ pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str nee
 }
 
 // Bounded autonomous native agent_task loop (goto -> decide -> follow/extract).
-pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env } {
+pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
     let task = cur_str(args, "task")
     if task.is_empty() { task = cur_str(args, "goal") }
