@@ -1,0 +1,553 @@
+namespace engine
+
+// Pure-Blood RFC 9113 HTTP/2 framing + RFC 7541 HPACK (static + dynamic + Huffman).
+// Zero capabilities (caps: []); plugs directly into controller/tls_chrome.blood TLS 1.3 AEAD layer.
+
+pub const H2_AKAMAI_FP: str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
+
+pub const H2_FRAME_DATA: u8 = 0x00
+pub const H2_FRAME_HEADERS: u8 = 0x01
+pub const H2_FRAME_PRIORITY: u8 = 0x02
+pub const H2_FRAME_RST_STREAM: u8 = 0x03
+pub const H2_FRAME_SETTINGS: u8 = 0x04
+pub const H2_FRAME_PUSH_PROMISE: u8 = 0x05
+pub const H2_FRAME_PING: u8 = 0x06
+pub const H2_FRAME_GOAWAY: u8 = 0x07
+pub const H2_FRAME_WINDOW_UPDATE: u8 = 0x08
+pub const H2_FRAME_CONTINUATION: u8 = 0x09
+
+pub const H2_FLAG_END_STREAM: u8 = 0x01
+pub const H2_FLAG_ACK: u8 = 0x01
+pub const H2_FLAG_END_HEADERS: u8 = 0x04
+pub const H2_FLAG_PADDED: u8 = 0x08
+pub const H2_FLAG_PRIORITY: u8 = 0x20
+
+pub struct H2Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct H2FrameHeader {
+    pub ok: bool,
+    pub length: u64,
+    pub ftype: u8,
+    pub flags: u8,
+    pub stream_id: u64,
+}
+
+pub struct HpackDecoder {
+    pub dynamic: Vec<H2Header>,
+    pub dynamic_size: u64,
+    pub max_size: u64,
+}
+
+pub fn hpack_decoder_new(max_size: u64) -> HpackDecoder {
+    HpackDecoder { dynamic: [], dynamic_size: 0, max_size: max_size }
+}
+
+fn hpack_evict(mut dec: HpackDecoder) {
+    while dec.dynamic_size > dec.max_size && !dec.dynamic.is_empty() {
+        let last = dec.dynamic[dec.dynamic.len() - 1]
+        let esz = last.name.len() + last.value.len() + 32
+        let _ = try { dec.dynamic.pop()? } catch { _ => H2Header { name: "", value: "" } }
+        if dec.dynamic_size >= esz { dec.dynamic_size -= esz } else { dec.dynamic_size = 0 }
+    }
+}
+
+fn hpack_insert(mut dec: HpackDecoder, name: str, value: str) {
+    let esz = name.len() + value.len() + 32
+    if esz > dec.max_size {
+        dec.dynamic = []
+        dec.dynamic_size = 0
+        return
+    }
+    let next: Vec<H2Header> = [H2Header { name: name.clone(), value: value.clone() }]
+    loop (i: u64 = 0) {
+        if i >= dec.dynamic.len() { break }
+        next.push(dec.dynamic[i].clone())
+        continue(i + 1)
+    }
+    dec.dynamic = next
+    dec.dynamic_size += esz
+    hpack_evict(mut dec)
+}
+
+pub fn hpack_static_get(idx: u64) -> H2Header {
+    if idx == 1 { return H2Header { name: ":authority", value: "" } }
+    if idx == 2 { return H2Header { name: ":method", value: "GET" } }
+    if idx == 3 { return H2Header { name: ":method", value: "POST" } }
+    if idx == 4 { return H2Header { name: ":path", value: "/" } }
+    if idx == 5 { return H2Header { name: ":path", value: "/index.html" } }
+    if idx == 6 { return H2Header { name: ":scheme", value: "http" } }
+    if idx == 7 { return H2Header { name: ":scheme", value: "https" } }
+    if idx == 8 { return H2Header { name: ":status", value: "200" } }
+    if idx == 9 { return H2Header { name: ":status", value: "204" } }
+    if idx == 10 { return H2Header { name: ":status", value: "206" } }
+    if idx == 11 { return H2Header { name: ":status", value: "304" } }
+    if idx == 12 { return H2Header { name: ":status", value: "400" } }
+    if idx == 13 { return H2Header { name: ":status", value: "404" } }
+    if idx == 14 { return H2Header { name: ":status", value: "500" } }
+    if idx == 15 { return H2Header { name: "accept-charset", value: "" } }
+    if idx == 16 { return H2Header { name: "accept-encoding", value: "gzip, deflate" } }
+    if idx == 17 { return H2Header { name: "accept-language", value: "" } }
+    if idx == 18 { return H2Header { name: "accept-ranges", value: "" } }
+    if idx == 19 { return H2Header { name: "accept", value: "" } }
+    if idx == 20 { return H2Header { name: "access-control-allow-origin", value: "" } }
+    if idx == 21 { return H2Header { name: "age", value: "" } }
+    if idx == 22 { return H2Header { name: "allow", value: "" } }
+    if idx == 23 { return H2Header { name: "authorization", value: "" } }
+    if idx == 24 { return H2Header { name: "cache-control", value: "" } }
+    if idx == 25 { return H2Header { name: "content-disposition", value: "" } }
+    if idx == 26 { return H2Header { name: "content-encoding", value: "" } }
+    if idx == 27 { return H2Header { name: "content-language", value: "" } }
+    if idx == 28 { return H2Header { name: "content-length", value: "" } }
+    if idx == 29 { return H2Header { name: "content-location", value: "" } }
+    if idx == 30 { return H2Header { name: "content-range", value: "" } }
+    if idx == 31 { return H2Header { name: "content-type", value: "" } }
+    if idx == 32 { return H2Header { name: "cookie", value: "" } }
+    if idx == 33 { return H2Header { name: "date", value: "" } }
+    if idx == 34 { return H2Header { name: "etag", value: "" } }
+    if idx == 35 { return H2Header { name: "expect", value: "" } }
+    if idx == 36 { return H2Header { name: "expires", value: "" } }
+    if idx == 37 { return H2Header { name: "from", value: "" } }
+    if idx == 38 { return H2Header { name: "host", value: "" } }
+    if idx == 39 { return H2Header { name: "if-match", value: "" } }
+    if idx == 40 { return H2Header { name: "if-modified-since", value: "" } }
+    if idx == 41 { return H2Header { name: "if-none-match", value: "" } }
+    if idx == 42 { return H2Header { name: "if-range", value: "" } }
+    if idx == 43 { return H2Header { name: "if-unmodified-since", value: "" } }
+    if idx == 44 { return H2Header { name: "last-modified", value: "" } }
+    if idx == 45 { return H2Header { name: "link", value: "" } }
+    if idx == 46 { return H2Header { name: "location", value: "" } }
+    if idx == 47 { return H2Header { name: "max-forwards", value: "" } }
+    if idx == 48 { return H2Header { name: "proxy-authenticate", value: "" } }
+    if idx == 49 { return H2Header { name: "proxy-authorization", value: "" } }
+    if idx == 50 { return H2Header { name: "range", value: "" } }
+    if idx == 51 { return H2Header { name: "referer", value: "" } }
+    if idx == 52 { return H2Header { name: "refresh", value: "" } }
+    if idx == 53 { return H2Header { name: "retry-after", value: "" } }
+    if idx == 54 { return H2Header { name: "server", value: "" } }
+    if idx == 55 { return H2Header { name: "set-cookie", value: "" } }
+    if idx == 56 { return H2Header { name: "strict-transport-security", value: "" } }
+    if idx == 57 { return H2Header { name: "transfer-encoding", value: "" } }
+    if idx == 58 { return H2Header { name: "user-agent", value: "" } }
+    if idx == 59 { return H2Header { name: "vary", value: "" } }
+    if idx == 60 { return H2Header { name: "via", value: "" } }
+    if idx == 61 { return H2Header { name: "www-authenticate", value: "" } }
+    H2Header { name: "", value: "" }
+}
+
+fn hpack_table_get(dec: HpackDecoder, idx: u64) -> H2Header {
+    if idx >= 1 && idx <= 61 { return hpack_static_get(idx) }
+    if idx >= 62 {
+        let di = idx - 62
+        if di < dec.dynamic.len() { return dec.dynamic[di].clone() }
+    }
+    H2Header { name: "", value: "" }
+}
+
+// Canonical RFC 7541 Appendix B Huffman lookup (bit lengths 5..30)
+fn hpack_huffman_lookup(blen: u64, code: u64) -> i64 {
+    if blen == 5 && code >= 0 && code <= 9 {
+        let syms: Vec<u64> = [48, 49, 50, 97, 99, 101, 105, 111, 115, 116]
+        return syms[code - 0].to_i64()
+    }
+    if blen == 6 && code >= 20 && code <= 45 {
+        let syms: Vec<u64> = [32, 37, 45, 46, 47, 51, 52, 53, 54, 55, 56, 57, 61, 65, 95, 98, 100, 102, 103, 104, 108, 109, 110, 112, 114, 117]
+        return syms[code - 20].to_i64()
+    }
+    if blen == 7 && code >= 92 && code <= 123 {
+        let syms: Vec<u64> = [58, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 106, 107, 113, 118, 119, 120, 121, 122]
+        return syms[code - 92].to_i64()
+    }
+    if blen == 8 && code >= 248 && code <= 253 {
+        let syms: Vec<u64> = [38, 42, 44, 59, 88, 90]
+        return syms[code - 248].to_i64()
+    }
+    if blen == 10 && code >= 1016 && code <= 1020 {
+        let syms: Vec<u64> = [33, 34, 40, 41, 63]
+        return syms[code - 1016].to_i64()
+    }
+    if blen == 11 && code >= 2042 && code <= 2044 {
+        let syms: Vec<u64> = [39, 43, 124]
+        return syms[code - 2042].to_i64()
+    }
+    if blen == 12 && code >= 4090 && code <= 4091 {
+        let syms: Vec<u64> = [35, 62]
+        return syms[code - 4090].to_i64()
+    }
+    if blen == 13 && code >= 8184 && code <= 8189 {
+        let syms: Vec<u64> = [0, 36, 64, 91, 93, 126]
+        return syms[code - 8184].to_i64()
+    }
+    if blen == 14 && code >= 16380 && code <= 16381 {
+        let syms: Vec<u64> = [94, 125]
+        return syms[code - 16380].to_i64()
+    }
+    if blen == 15 && code >= 32764 && code <= 32766 {
+        let syms: Vec<u64> = [60, 96, 123]
+        return syms[code - 32764].to_i64()
+    }
+    if blen == 19 && code >= 524272 && code <= 524274 {
+        let syms: Vec<u64> = [92, 195, 208]
+        return syms[code - 524272].to_i64()
+    }
+    if blen == 20 && code >= 1048550 && code <= 1048557 {
+        let syms: Vec<u64> = [128, 130, 131, 162, 184, 194, 224, 226]
+        return syms[code - 1048550].to_i64()
+    }
+    if blen == 21 && code >= 2097116 && code <= 2097128 {
+        let syms: Vec<u64> = [153, 161, 167, 172, 176, 177, 179, 209, 216, 217, 227, 229, 230]
+        return syms[code - 2097116].to_i64()
+    }
+    if blen == 22 && code >= 4194258 && code <= 4194283 {
+        let syms: Vec<u64> = [129, 132, 133, 134, 136, 146, 154, 156, 160, 163, 164, 169, 170, 173, 178, 181, 185, 186, 187, 189, 190, 196, 198, 228, 232, 233]
+        return syms[code - 4194258].to_i64()
+    }
+    if blen == 23 && code >= 8388568 && code <= 8388596 {
+        let syms: Vec<u64> = [1, 135, 137, 138, 139, 140, 141, 143, 147, 149, 150, 151, 152, 155, 157, 158, 165, 166, 168, 174, 175, 180, 182, 183, 188, 191, 197, 231, 239]
+        return syms[code - 8388568].to_i64()
+    }
+    if blen == 24 && code >= 16777194 && code <= 16777205 {
+        let syms: Vec<u64> = [9, 142, 144, 145, 148, 159, 171, 206, 215, 225, 236, 237]
+        return syms[code - 16777194].to_i64()
+    }
+    if blen == 25 && code >= 33554412 && code <= 33554415 {
+        let syms: Vec<u64> = [199, 207, 234, 235]
+        return syms[code - 33554412].to_i64()
+    }
+    if blen == 26 && code >= 67108832 && code <= 67108846 {
+        let syms: Vec<u64> = [192, 193, 200, 201, 202, 205, 210, 213, 218, 219, 238, 240, 242, 243, 255]
+        return syms[code - 67108832].to_i64()
+    }
+    if blen == 27 && code >= 134217694 && code <= 134217712 {
+        let syms: Vec<u64> = [203, 204, 211, 212, 214, 221, 222, 223, 241, 244, 245, 246, 247, 248, 250, 251, 252, 253, 254]
+        return syms[code - 134217694].to_i64()
+    }
+    if blen == 28 && code >= 268435426 && code <= 268435454 {
+        let syms: Vec<u64> = [2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127, 220, 249]
+        return syms[code - 268435426].to_i64()
+    }
+    if blen == 30 && code >= 1073741820 && code <= 1073741822 {
+        let syms: Vec<u64> = [10, 13, 22]
+        return syms[code - 1073741820].to_i64()
+    }
+    -1
+}
+
+pub fn hpack_huffman_decode(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    let acc: u64 = 0
+    let bits: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= data.len() { break }
+        let b = data[i]
+        loop (bi: i64 = 7) {
+            if bi < 0 { break }
+            let bit = ((b >> bi.to_u8()) & 1u8).to_u64()
+            acc = (acc << 1) | bit
+            bits += 1
+            if bits >= 5 {
+                let sym = hpack_huffman_lookup(bits, acc)
+                if sym >= 0 {
+                    out.push_byte(sym.to_u8())
+                    acc = 0
+                    bits = 0
+                } else if bits > 30 {
+                    acc = 0
+                    bits = 0
+                }
+            }
+            continue(bi - 1)
+        }
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+fn hpack_decode_int(data: [u8], mut pos: u64, prefix_bits: u64) -> u64 {
+    if pos >= data.len() { return 0 }
+    let mask = (1u64 << prefix_bits) - 1
+    let v = data[pos].to_u64() & mask
+    pos += 1
+    if v < mask { return v }
+    let m: u64 = 0
+    loop () {
+        if pos >= data.len() || m >= 56 { break }
+        let b = data[pos].to_u64()
+        pos += 1
+        v += (b & 127) << m
+        if (b & 128) == 0 { break }
+        m += 7
+    }
+    v
+}
+
+fn hpack_decode_string(data: [u8], mut pos: u64) -> str {
+    if pos >= data.len() { return "" }
+    let huff = (data[pos] & 0x80u8) != 0u8
+    let slen = hpack_decode_int(data, mut pos, 7)
+    if pos + slen > data.len() {
+        pos = data.len()
+        return ""
+    }
+    let slice = data[pos..pos + slen]
+    pos += slen
+    if huff {
+        hpack_huffman_decode(slice)
+    } else {
+        let b = std.bytes.Bytes.with_capacity(slen)
+        loop (i: u64 = 0) { if i >= slice.len() { break }; b.push_byte(slice[i]); continue(i + 1) }
+        try { b.to_str()? } catch { _ => "" }
+    }
+}
+
+pub fn hpack_decode_block(mut dec: HpackDecoder, block: [u8]) -> Vec<H2Header> {
+    let out: Vec<H2Header> = []
+    let pos: u64 = 0
+    loop () {
+        if pos >= block.len() { break }
+        let b = block[pos]
+        if (b & 0x80u8) != 0u8 {
+            // Indexed Header Field
+            let idx = hpack_decode_int(block, mut pos, 7)
+            let h = hpack_table_get(dec, idx)
+            if !h.name.is_empty() { out.push(h) }
+        } else if (b & 0x40u8) != 0u8 {
+            // Literal Header Field with Incremental Indexing
+            let idx = hpack_decode_int(block, mut pos, 6)
+            let name = if idx > 0 { hpack_table_get(dec, idx).name } else { hpack_decode_string(block, mut pos) }
+            let val = hpack_decode_string(block, mut pos)
+            hpack_insert(mut dec, name.clone(), val.clone())
+            if !name.is_empty() { out.push(H2Header { name: name, value: val }) }
+        } else if (b & 0x20u8) != 0u8 {
+            // Dynamic Table Size Update
+            let new_max = hpack_decode_int(block, mut pos, 5)
+            dec.max_size = new_max
+            hpack_evict(mut dec)
+        } else {
+            // Literal Header Field without Indexing (0x00) or Never Indexed (0x10)
+            let idx = hpack_decode_int(block, mut pos, 4)
+            let name = if idx > 0 { hpack_table_get(dec, idx).name } else { hpack_decode_string(block, mut pos) }
+            let val = hpack_decode_string(block, mut pos)
+            if !name.is_empty() { out.push(H2Header { name: name, value: val }) }
+        }
+    }
+    out
+}
+
+fn hpack_encode_int(mut out: Vec<u8>, prefix_mask: u8, prefix_bits: u64, val: u64) {
+    let max_p = (1u64 << prefix_bits) - 1
+    if val < max_p {
+        out.push(prefix_mask | val.to_u8())
+        return
+    }
+    out.push(prefix_mask | max_p.to_u8())
+    let rem = val - max_p
+    loop () {
+        if rem < 128 {
+            out.push(rem.to_u8())
+            break
+        }
+        out.push(((rem & 127) | 128).to_u8())
+        rem = rem >> 7
+    }
+}
+
+fn hpack_encode_str_raw(mut out: Vec<u8>, s: str) {
+    let sb = std.bytes.of_str(s)
+    hpack_encode_int(mut out, 0x00u8, 7, sb.len())
+    loop (i: u64 = 0) { if i >= sb.len() { break }; out.push(sb[i]); continue(i + 1) }
+}
+
+fn hpack_static_name_idx(name: str) -> u64 {
+    if name == "accept" { return 19 }
+    if name == "accept-encoding" { return 16 }
+    if name == "accept-language" { return 17 }
+    if name == "authorization" { return 23 }
+    if name == "cache-control" { return 24 }
+    if name == "content-length" { return 28 }
+    if name == "content-type" { return 31 }
+    if name == "cookie" { return 32 }
+    if name == "if-modified-since" { return 40 }
+    if name == "if-none-match" { return 41 }
+    if name == "referer" { return 51 }
+    if name == "user-agent" { return 58 }
+    0
+}
+
+// Encodes HTTP/2 request headers in Chrome pseudo-header order: :method, :authority, :scheme, :path (m,a,s,p)
+pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, path: str, headers: Vec<H2Header>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // 1. :method
+    if method == "GET" {
+        out.push(0x82u8) // static index 2
+    } else if method == "POST" {
+        out.push(0x83u8) // static index 3
+    } else {
+        hpack_encode_int(mut out, 0x00u8, 4, 2)
+        hpack_encode_str_raw(mut out, method)
+    }
+    // 2. :authority
+    hpack_encode_int(mut out, 0x00u8, 4, 1)
+    hpack_encode_str_raw(mut out, authority)
+    // 3. :scheme
+    if scheme == "https" {
+        out.push(0x87u8) // static index 7
+    } else if scheme == "http" {
+        out.push(0x86u8) // static index 6
+    } else {
+        hpack_encode_int(mut out, 0x00u8, 4, 6)
+        hpack_encode_str_raw(mut out, scheme)
+    }
+    // 4. :path
+    if path == "/" {
+        out.push(0x84u8) // static index 4
+    } else {
+        hpack_encode_int(mut out, 0x00u8, 4, 4)
+        hpack_encode_str_raw(mut out, path)
+    }
+    // Regular headers (lowercased; strip HTTP/1.1 hop-by-hop & host headers)
+    loop (i: u64 = 0) {
+        if i >= headers.len() { break }
+        let lk = ascii_lower(headers[i].name.trim())
+        let v = headers[i].value
+        if lk.is_empty() || lk == "host" || lk == "connection" || lk == "keep-alive" || lk == "proxy-connection" || lk == "transfer-encoding" || lk == "upgrade" {
+            continue(i + 1)
+        }
+        let sidx = hpack_static_name_idx(lk)
+        if sidx > 0 {
+            hpack_encode_int(mut out, 0x00u8, 4, sidx)
+        } else {
+            out.push(0x00u8)
+            hpack_encode_str_raw(mut out, lk)
+        }
+        hpack_encode_str_raw(mut out, v)
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn h2_frame_encode(ftype: u8, flags: u8, stream_id: u64, payload: [u8]) -> Vec<u8> {
+    let plen = payload.len()
+    let out: Vec<u8> = []
+    out.push(((plen >> 16) & 0xFF).to_u8())
+    out.push(((plen >> 8) & 0xFF).to_u8())
+    out.push((plen & 0xFF).to_u8())
+    out.push(ftype)
+    out.push(flags)
+    let sid = stream_id & 0x7FFFFFFF
+    out.push(((sid >> 24) & 0xFF).to_u8())
+    out.push(((sid >> 16) & 0xFF).to_u8())
+    out.push(((sid >> 8) & 0xFF).to_u8())
+    out.push((sid & 0xFF).to_u8())
+    loop (i: u64 = 0) { if i >= plen { break }; out.push(payload[i]); continue(i + 1) }
+    out
+}
+
+pub fn h2_parse_frame_header(buf: [u8], off: u64) -> H2FrameHeader {
+    if off + 9 > buf.len() {
+        return H2FrameHeader { ok: false, length: 0, ftype: 0u8, flags: 0u8, stream_id: 0 }
+    }
+    let length = (buf[off].to_u64() << 16) | (buf[off + 1].to_u64() << 8) | buf[off + 2].to_u64()
+    let ftype = buf[off + 3]
+    let flags = buf[off + 4]
+    let sid = ((buf[off + 5].to_u64() & 0x7F) << 24) | (buf[off + 6].to_u64() << 16) | (buf[off + 7].to_u64() << 8) | buf[off + 8].to_u64()
+    H2FrameHeader { ok: true, length: length, ftype: ftype, flags: flags, stream_id: sid }
+}
+
+fn h2_push_u16_be(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push((v & 0xFF).to_u8())
+}
+
+fn h2_push_u32_be(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 24) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push((v & 0xFF).to_u8())
+}
+
+// Chrome HTTP/2 client connection preface + SETTINGS (1:65536;2:0;4:6291456;6:262144) + WINDOW_UPDATE (15663105)
+// Matches Akamai H2 fingerprint: 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
+pub fn h2_build_chrome_preface_and_settings() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let preface = std.bytes.of_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    loop (i: u64 = 0) { if i >= preface.len() { break }; out.push(preface[i]); continue(i + 1) }
+    // Chrome SETTINGS frame
+    let sp: Vec<u8> = []
+    h2_push_u16_be(mut sp, 1); h2_push_u32_be(mut sp, 65536)    // HEADER_TABLE_SIZE
+    h2_push_u16_be(mut sp, 2); h2_push_u32_be(mut sp, 0)        // ENABLE_PUSH = 0
+    h2_push_u16_be(mut sp, 4); h2_push_u32_be(mut sp, 6291456)  // INITIAL_WINDOW_SIZE
+    h2_push_u16_be(mut sp, 6); h2_push_u32_be(mut sp, 262144)   // MAX_HEADER_LIST_SIZE
+    let sf = h2_frame_encode(H2_FRAME_SETTINGS, 0x00u8, 0, sp.view_of())
+    loop (i: u64 = 0) { if i >= sf.len() { break }; out.push(sf[i]); continue(i + 1) }
+    // Chrome connection-level WINDOW_UPDATE (15663105)
+    let wu = h2_build_window_update(0, 15663105)
+    loop (i: u64 = 0) { if i >= wu.len() { break }; out.push(wu[i]); continue(i + 1) }
+    out
+}
+
+pub fn h2_build_settings_ack() -> Vec<u8> {
+    let empty: Vec<u8> = []
+    h2_frame_encode(H2_FRAME_SETTINGS, H2_FLAG_ACK, 0, empty.view_of())
+}
+
+pub fn h2_build_ping_ack(opaque8: [u8]) -> Vec<u8> {
+    h2_frame_encode(H2_FRAME_PING, H2_FLAG_ACK, 0, opaque8)
+}
+
+pub fn h2_build_window_update(stream_id: u64, inc: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    h2_push_u32_be(mut p, inc & 0x7FFFFFFF)
+    h2_frame_encode(H2_FRAME_WINDOW_UPDATE, 0x00u8, stream_id, p.view_of())
+}
+
+pub fn h2_build_rst_stream(stream_id: u64, err_code: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    h2_push_u32_be(mut p, err_code)
+    h2_frame_encode(H2_FRAME_RST_STREAM, 0x00u8, stream_id, p.view_of())
+}
+
+pub fn h2_build_goaway(last_stream: u64, err_code: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    h2_push_u32_be(mut p, last_stream & 0x7FFFFFFF)
+    h2_push_u32_be(mut p, err_code)
+    h2_frame_encode(H2_FRAME_GOAWAY, 0x00u8, 0, p.view_of())
+}
+
+pub fn h2_build_request_frames(stream_id: u64, method: str, authority: str, scheme: str, path: str, headers: Vec<H2Header>, body: [u8]) -> Vec<u8> {
+    let hblock = hpack_encode_request_headers(method, authority, scheme, path, headers)
+    let out: Vec<u8> = []
+    let has_body = !body.is_empty()
+    let max_chunk: u64 = 16000
+    let hoff: u64 = 0
+    let first = true
+    loop () {
+        let rem = hblock.len() - hoff
+        let take = if rem > max_chunk { max_chunk } else { rem }
+        let is_last_hdr = (hoff + take) >= hblock.len()
+        let flags: u8 = if is_last_hdr { H2_FLAG_END_HEADERS } else { 0x00u8 }
+        if first && !has_body { flags = flags | H2_FLAG_END_STREAM }
+        let ftype = if first { H2_FRAME_HEADERS } else { H2_FRAME_CONTINUATION }
+        let f = h2_frame_encode(ftype, flags, stream_id, hblock.view_of()[hoff..hoff + take])
+        loop (i: u64 = 0) { if i >= f.len() { break }; out.push(f[i]); continue(i + 1) }
+        hoff += take
+        first = false
+        if is_last_hdr { break }
+    }
+    if has_body {
+        let boff: u64 = 0
+        loop () {
+            if boff >= body.len() { break }
+            let rem = body.len() - boff
+            let take = if rem > 16384 { 16384 } else { rem }
+            let is_last = (boff + take) >= body.len()
+            let flags: u8 = if is_last { H2_FLAG_END_STREAM } else { 0x00u8 }
+            let f = h2_frame_encode(H2_FRAME_DATA, flags, stream_id, body[boff..boff + take])
+            loop (i: u64 = 0) { if i >= f.len() { break }; out.push(f[i]); continue(i + 1) }
+            boff += take
+        }
+    }
+    out
+}

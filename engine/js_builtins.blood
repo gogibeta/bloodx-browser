@@ -556,10 +556,73 @@ fn vm_build_location(mut vm: JsVm, url: str) -> JsVal {
 // Property Get / Set (DOM, Arrays, Strings, Promises, TypedArrays, etc.)
 // =========================================================================
 
+
+fn js_str_is_ascii(s: str) -> bool {
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        if s.byte(i) >= 128u8 { return false }
+        continue(i + 1)
+    }
+    true
+}
+
+fn js_str_codepoint_len(s: str) -> u64 {
+    let n = s.len()
+    let count: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = s.byte(i)
+        if (b & 0xC0u8) != 0x80u8 { count += 1 }
+        continue(i + 1)
+    }
+    count
+}
+
+fn js_str_char_code_at(s: str, target: u64) -> f64 {
+    let n = s.len()
+    if target >= n { return 0.0 / 0.0 }
+    if js_str_is_ascii(s) { return s.byte(target).to_f64() }
+    let i: u64 = 0
+    let ci: u64 = 0
+    loop () {
+        if i >= n { break }
+        let b0 = s.byte(i)
+        let cp: u64 = 0
+        let step: u64 = 1
+        if b0 < 128u8 {
+            cp = b0.to_u64()
+            step = 1
+        } else if (b0 & 0xE0u8) == 0xC0u8 && i + 1 < n {
+            let b1 = s.byte(i + 1)
+            cp = ((b0 & 0x1Fu8).to_u64() << 6) | (b1 & 0x3Fu8).to_u64()
+            step = 2
+        } else if (b0 & 0xF0u8) == 0xE0u8 && i + 2 < n {
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            cp = ((b0 & 0x0Fu8).to_u64() << 12) | ((b1 & 0x3Fu8).to_u64() << 6) | (b2 & 0x3Fu8).to_u64()
+            step = 3
+        } else if (b0 & 0xF8u8) == 0xF0u8 && i + 3 < n {
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            let b3 = s.byte(i + 3)
+            cp = ((b0 & 0x07u8).to_u64() << 18) | ((b1 & 0x3Fu8).to_u64() << 12) | ((b2 & 0x3Fu8).to_u64() << 6) | (b3 & 0x3Fu8).to_u64()
+            step = 4
+        } else {
+            cp = b0.to_u64()
+            step = 1
+        }
+        if ci == target { return cp.to_f64() }
+        ci += 1
+        i += step
+    }
+    0.0 / 0.0
+}
+
 pub fn vm_get_property(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, obj: JsVal, key: str) -> JsVal {
     match obj {
         .Str { v: s } => {
-            if key == "length" { return JsVal.Num { v: s.len().to_f64() } }
+            if key == "length" { return JsVal.Num { v: js_str_codepoint_len(s).to_f64() } }
             let idx = try { std.num.parse_u64(key)? } catch { _ => std.u64.MAX }
             if idx < s.len() { let st = s.floor_char_boundary(idx); let dec = std.text.decode_char(s, st); return JsVal.Str { v: s[st..st + dec.len].clone() } }
             return vm_alloc_native(mut vm, "str.$key")
@@ -1167,7 +1230,42 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
             }
             return flow_ok(move JsVal.Obj { id: out_oid })
         }
-        // Promise.all / Promise.allSettled
+        // Promise.all / Promise.allSettled — pump pending timers + microtasks so async items settle
+        loop (pump: u64 = 0) {
+            if pump >= 64 || vm.steps >= vm.max_steps { break }
+            vm_drain_microtasks(mut vm, mut realm, mut doc, profile)
+            let any_pending = false
+            loop (ci: u64 = 0) {
+                if ci >= items.len() { break }
+                if items[ci] is .Obj { id } {
+                    if id < vm.objects.len() && (vm.objects[id].kind is .Promise) {
+                        let ipid = vm.objects[id].sub_id
+                        if ipid < vm.promises.len() && vm.promises[ipid].state == 0u8 {
+                            any_pending = true
+                            break
+                        }
+                    }
+                }
+                continue(ci + 1)
+            }
+            if !any_pending { break }
+            let fired = false
+            loop (ti: u64 = 0) {
+                if ti >= vm.timers.len() { break }
+                if !vm.timers[ti].cancelled {
+                    vm.timers[ti].cancelled = true
+                    let cb = vm.timers[ti].callback.clone()
+                    let targs = vm.timers[ti].args.clone()
+                    let _ = vm_call_value(mut vm, mut realm, mut doc, profile, cb, JsVal.Undefined, targs)
+                    vm_drain_microtasks(mut vm, mut realm, mut doc, profile)
+                    fired = true
+                    break
+                }
+                continue(ti + 1)
+            }
+            if !fired { break }
+            continue(pump + 1)
+        }
         let results: Vec<JsVal> = []
         let all_done = true
         loop (i: u64 = 0) {
@@ -2605,22 +2703,109 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
     if name == "Number" { return flow_ok(move JsVal.Num { v: js_to_num(arg0) }) }
     if name == "Boolean" { return flow_ok(move JsVal.Bool { v: js_is_truthy(arg0) }) }
     if name == "parseInt" {
-        let s = js_to_str(vm, arg0).trim()
-        let v = try { std.num.parse_i64(s)?.to_f64() } catch { _ => 0.0 / 0.0 }
-        return flow_ok(move JsVal.Num { v: v })
+        let raw = js_to_str(vm, arg0).trim()
+        let neg = false
+        let s = raw
+        if s.starts_with("-") { neg = true; s = s[1..s.len()].clone() }
+        else if s.starts_with("+") { s = s[1..s.len()].clone() }
+        let radix: i64 = if args.len() > 1 && !(arg1 is .Undefined) { js_to_num(arg1).to_i64() } else { 0 }
+        if radix == 0 {
+            if s.starts_with("0x") || s.starts_with("0X") { radix = 16; s = s[2..s.len()].clone() }
+            else { radix = 10 }
+        } else if radix == 16 && (s.starts_with("0x") || s.starts_with("0X")) {
+            s = s[2..s.len()].clone()
+        }
+        if radix < 2 || radix > 36 { return flow_ok(move JsVal.Num { v: 0.0 / 0.0 }) }
+        let sb = std.bytes.of_str(s)
+        let acc: i64 = 0
+        let any_digit = false
+        loop (i: u64 = 0) {
+            if i >= sb.len() { break }
+            let c = sb[i]
+            let d: i64 = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_i64() }
+                else if c >= 65u8 && c <= 90u8 { (c - 65u8 + 10u8).to_i64() }
+                else if c >= 97u8 && c <= 122u8 { (c - 97u8 + 10u8).to_i64() }
+                else { -1 }
+            if d < 0 || d >= radix { break }
+            acc = acc * radix + d
+            any_digit = true
+            continue(i + 1)
+        }
+        if !any_digit { return flow_ok(move JsVal.Num { v: 0.0 / 0.0 }) }
+        let out_v = if neg { -acc.to_f64() } else { acc.to_f64() }
+        return flow_ok(move JsVal.Num { v: out_v })
     }
     if name == "parseFloat" { return flow_ok(move JsVal.Num { v: js_to_num(arg0) }) }
     if name == "isNaN" { let n = js_to_num(arg0); return flow_ok(move JsVal.Bool { v: n != n }) }
     if name == "isFinite" { let n = js_to_num(arg0); return flow_ok(move JsVal.Bool { v: n == n && n != 1.0 / 0.0 && n != -1.0 / 0.0 }) }
-    if name == "atob" { return flow_ok(move JsVal.Str { v: base64_decode(js_to_str(vm, arg0)) }) }
-    if name == "btoa" { return flow_ok(move JsVal.Str { v: base64_encode(std.bytes.of_str(js_to_str(vm, arg0)).view_of()) }) }
+    if name == "atob" { return flow_ok(move JsVal.Str { v: base64_decode_latin1(js_to_str(vm, arg0)) }) }
+    if name == "btoa" { return flow_ok(move JsVal.Str { v: base64_encode_latin1(js_to_str(vm, arg0)) }) }
     if name == "decodeURIComponent" { return flow_ok(move JsVal.Str { v: percent_decode(js_to_str(vm, arg0)) }) }
     if name == "encodeURIComponent" { return flow_ok(move JsVal.Str { v: js_to_str(vm, arg0).replace(" ", "%20").replace("&", "%26").replace("=", "%3D").replace("?", "%3F") }) }
     if name == "num.toFixed" {
-        return flow_ok(move JsVal.Str { v: js_num_to_str(js_to_num(this_val)) })
+        let digits: i64 = if args.len() > 0 && !(arg0 is .Undefined) { js_to_num(arg0).to_i64() } else { 0 }
+        if digits < 0 || digits > 100 {
+            let err_o = vm_alloc_plain(mut vm)
+            vm_obj_set(mut vm, err_o, "name", move JsVal.Str { v: "RangeError" })
+            vm_obj_set(mut vm, err_o, "message", move JsVal.Str { v: "toFixed() digits argument must be between 0 and 100" })
+            return flow_throw(move JsVal.Obj { id: err_o })
+        }
+        let n = js_to_num(this_val)
+        if n != n { return flow_ok(move JsVal.Str { v: "NaN" }) }
+        if digits == 0 {
+            let r = if n >= 0.0 { (n + 0.5).to_i64() } else { (n - 0.5).to_i64() }
+            return flow_ok(move JsVal.Str { v: "$r" })
+        }
+        let neg = n < 0.0
+        let abs_n = if neg { -n } else { n }
+        let d_cap: i64 = if digits > 9 { 9 } else { digits }
+        let scale: i64 = 1
+        loop (si: i64 = 0) { if si >= d_cap { break }; scale = scale * 10; continue(si + 1) }
+        let scaled = (abs_n * scale.to_f64() + 0.5).to_i64()
+        let int_part = scaled / scale
+        let frac_part = scaled % scale
+        let frac_s = "$frac_part"
+        while frac_s.len().to_i64() < d_cap { frac_s = "0$frac_s" }
+        while frac_s.len().to_i64() < digits { frac_s = "${frac_s}0" }
+        let pfx = if neg { "-" } else { "" }
+        return flow_ok(move JsVal.Str { v: "$pfx$int_part.$frac_s" })
     }
     if name == "num.toString" {
-        return flow_ok(move JsVal.Str { v: js_num_to_str(js_to_num(this_val)) })
+        let n = js_to_num(this_val)
+        if args.len() > 0 && !(arg0 is .Undefined) {
+            let radix = js_to_num(arg0).to_i64()
+            if radix < 2 || radix > 36 {
+                let err_o = vm_alloc_plain(mut vm)
+                vm_obj_set(mut vm, err_o, "name", move JsVal.Str { v: "RangeError" })
+                vm_obj_set(mut vm, err_o, "message", move JsVal.Str { v: "toString() radix argument must be between 2 and 36" })
+                return flow_throw(move JsVal.Obj { id: err_o })
+            }
+            if radix != 10 {
+                if n != n { return flow_ok(move JsVal.Str { v: "NaN" }) }
+                let iv = n.to_i64()
+                if iv == 0 { return flow_ok(move JsVal.Str { v: "0" }) }
+                let neg = iv < 0
+                let u: u64 = if neg { (-iv).to_u64() } else { iv.to_u64() }
+                let r_u: u64 = radix.to_u64()
+                let alpha = "0123456789abcdefghijklmnopqrstuvwxyz"
+                let digits_rev: Vec<str> = []
+                loop () {
+                    if u == 0 { break }
+                    let rem = u % r_u
+                    digits_rev.push(alpha[rem..rem + 1].clone())
+                    u = u / r_u
+                }
+                let out_s = if neg { "-" } else { "" }
+                let di = digits_rev.len()
+                loop () {
+                    if di == 0 { break }
+                    di -= 1
+                    out_s = "$out_s${digits_rev[di]}"
+                }
+                return flow_ok(move JsVal.Str { v: out_s })
+            }
+        }
+        return flow_ok(move JsVal.Str { v: js_num_to_str(n) })
     }
 
     flow_ok(move JsVal.Undefined)
@@ -2937,6 +3122,137 @@ fn vm_call_array_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, 
         loop (i: i64 = s) { if i >= e { break }; out.push(vm.objects[oid].arr[i.to_u64()].clone()); continue(i + 1) }
         return flow_ok(move JsVal.Obj { id: vm_alloc_array(mut vm, move out) })
     }
+    if name == "arr.splice" {
+        let n = vm.objects[oid].arr.len().to_i64()
+        let s0 = if args.len() > 0 { js_to_num(arg0).to_i64() } else { 0 }
+        let start = if s0 < 0 { if n + s0 < 0 { 0 } else { n + s0 } } else if s0 > n { n } else { s0 }
+        let del_c = if args.len() > 1 {
+            let dc = js_to_num(arg1).to_i64()
+            if dc < 0 { 0 } else if start + dc > n { n - start } else { dc }
+        } else { n - start }
+        let removed: Vec<JsVal> = []
+        let next: Vec<JsVal> = []
+        loop (i: i64 = 0) {
+            if i >= start { break }
+            next.push(vm.objects[oid].arr[i.to_u64()].clone())
+            continue(i + 1)
+        }
+        loop (i: i64 = start) {
+            if i >= start + del_c { break }
+            removed.push(vm.objects[oid].arr[i.to_u64()].clone())
+            continue(i + 1)
+        }
+        loop (ai: u64 = 2) {
+            if ai >= args.len() { break }
+            next.push(args[ai].clone())
+            continue(ai + 1)
+        }
+        loop (i: i64 = start + del_c) {
+            if i >= n { break }
+            next.push(vm.objects[oid].arr[i.to_u64()].clone())
+            continue(i + 1)
+        }
+        vm.objects[oid].arr = next
+        return flow_ok(move JsVal.Obj { id: vm_alloc_array(mut vm, move removed) })
+    }
+    if name == "arr.lastIndexOf" {
+        let n = vm.objects[oid].arr.len().to_i64()
+        let from = if args.len() > 1 && !(arg1 is .Undefined) {
+            let f = js_to_num(arg1).to_i64()
+            if f < 0 { n + f } else if f >= n { n - 1 } else { f }
+        } else { n - 1 }
+        loop (i: i64 = from) {
+            if i < 0 { break }
+            if js_strict_eq(vm.objects[oid].arr[i.to_u64()], arg0) {
+                return flow_ok(move JsVal.Num { v: i.to_f64() })
+            }
+            continue(i - 1)
+        }
+        return flow_ok(move JsVal.Num { v: -1.0 })
+    }
+    if name == "arr.findIndex" {
+        let snap = vm.objects[oid].arr.clone()
+        loop (i: u64 = 0) {
+            if i >= snap.len() || vm.steps >= vm.max_steps { break }
+            let r = vm_call_value(mut vm, mut realm, mut doc, profile, arg0.clone(), JsVal.Undefined, [snap[i].clone(), JsVal.Num { v: i.to_f64() }, this_val.clone()])
+            if r.kind is .Throw { return r }
+            if js_is_truthy(r.val) { return flow_ok(move JsVal.Num { v: i.to_f64() }) }
+            continue(i + 1)
+        }
+        return flow_ok(move JsVal.Num { v: -1.0 })
+    }
+    if name == "arr.fill" {
+        let n = vm.objects[oid].arr.len().to_i64()
+        let s0 = if args.len() > 1 && !(arg1 is .Undefined) { js_to_num(arg1).to_i64() } else { 0 }
+        let e0 = if args.len() > 2 && !(args[2] is .Undefined) { js_to_num(args[2]).to_i64() } else { n }
+        let s = if s0 < 0 { if n + s0 < 0 { 0 } else { n + s0 } } else if s0 > n { n } else { s0 }
+        let e = if e0 < 0 { if n + e0 < 0 { 0 } else { n + e0 } } else if e0 > n { n } else { e0 }
+        loop (i: i64 = s) {
+            if i >= e { break }
+            vm.objects[oid].arr[i.to_u64()] = arg0.clone()
+            continue(i + 1)
+        }
+        return flow_ok(this_val.clone())
+    }
+    if name == "arr.flat" {
+        let out: Vec<JsVal> = []
+        let snap = vm.objects[oid].arr.clone()
+        loop (i: u64 = 0) {
+            if i >= snap.len() { break }
+            if snap[i] is .Obj { id: sub_id } {
+                if sub_id < vm.objects.len() && (vm.objects[sub_id].kind is .Array) {
+                    loop (j: u64 = 0) {
+                        if j >= vm.objects[sub_id].arr.len() { break }
+                        out.push(vm.objects[sub_id].arr[j].clone())
+                        continue(j + 1)
+                    }
+                    continue(i + 1)
+                }
+            }
+            out.push(snap[i].clone())
+            continue(i + 1)
+        }
+        return flow_ok(move JsVal.Obj { id: vm_alloc_array(mut vm, move out) })
+    }
+    if name == "arr.flatMap" {
+        let out: Vec<JsVal> = []
+        let snap = vm.objects[oid].arr.clone()
+        loop (i: u64 = 0) {
+            if i >= snap.len() || vm.steps >= vm.max_steps { break }
+            let r = vm_call_value(mut vm, mut realm, mut doc, profile, arg0.clone(), JsVal.Undefined, [snap[i].clone(), JsVal.Num { v: i.to_f64() }, this_val.clone()])
+            if r.kind is .Throw { return r }
+            if r.val is .Obj { id: sub_id } {
+                if sub_id < vm.objects.len() && (vm.objects[sub_id].kind is .Array) {
+                    loop (j: u64 = 0) {
+                        if j >= vm.objects[sub_id].arr.len() { break }
+                        out.push(vm.objects[sub_id].arr[j].clone())
+                        continue(j + 1)
+                    }
+                    continue(i + 1)
+                }
+            }
+            out.push(r.val)
+            continue(i + 1)
+        }
+        return flow_ok(move JsVal.Obj { id: vm_alloc_array(mut vm, move out) })
+    }
+    if name == "arr.at" {
+        let n = vm.objects[oid].arr.len().to_i64()
+        let idx0 = js_to_num(arg0).to_i64()
+        let idx = if idx0 < 0 { n + idx0 } else { idx0 }
+        if idx < 0 || idx >= n { return flow_ok(move JsVal.Undefined) }
+        return flow_ok(vm.objects[oid].arr[idx.to_u64()].clone())
+    }
+    if name == "arr.toString" {
+        let parts: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= vm.objects[oid].arr.len() { break }
+            let el = vm.objects[oid].arr[i]
+            parts.push(if (el is .Null) || (el is .Undefined) { "" } else { js_to_str(vm, el) })
+            continue(i + 1)
+        }
+        return flow_ok(move JsVal.Str { v: std.text.join(parts, ",") })
+    }
     if name == "arr.concat" {
         let out = vm.objects[oid].arr.clone()
         loop (ai: u64 = 0) {
@@ -3089,9 +3405,9 @@ fn vm_call_string_native(mut vm: JsVm, this_val: JsVal, name: str, args: Vec<JsV
         return flow_ok(move JsVal.Str { v: "" })
     }
     if name == "str.charCodeAt" {
-        let idx = js_to_num(arg0).to_u64()
-        if idx < s.len() { return flow_ok(move JsVal.Num { v: s.byte(idx).to_f64() }) }
-        return flow_ok(move JsVal.Num { v: 0.0 / 0.0 })
+        let idx_i = js_to_num(arg0).to_i64()
+        if idx_i < 0 { return flow_ok(move JsVal.Num { v: 0.0 / 0.0 }) }
+        return flow_ok(move JsVal.Num { v: js_str_char_code_at(s, idx_i.to_u64()) })
     }
     if name == "str.match" {
         let pat = match arg0 {

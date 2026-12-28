@@ -384,3 +384,76 @@ test "js58: Honest http/1.1 ALPN in Chrome ClientHello when enable_h2 is false" 
     assert fp.alpn.len() == 1 && fp.alpn[0] == "http/1.1"
     assert fp.ja4.contains("h1_")
 }
+
+test "js59: Array.prototype.splice, flat, at, lastIndexOf" {
+    let out = run_test_js("<html><body></body></html>", "var a = [1, 2, 3]; var rem = a.splice(0, 0, 99); String(a.length === 4 && a[0] === 99 && rem.length === 0 && a.at(-1) === 3 && a.lastIndexOf(2) === 2 && [1,[2,3]].flat().length === 3)")
+    assert out == "true"
+}
+
+test "js60: Number.toString(radix), parseInt(s, radix), and (-1).toFixed(-1) RangeError" {
+    let out = run_test_js("<html><body></body></html>", "var h = (255).toString(16); var pi = parseInt('ff', 16); var f = (3.14159).toFixed(2); var threw = ''; try { (-1).toFixed(-1); } catch (e) { threw = e.name; } String(h === 'ff' && pi === 255 && f === '3.14' && threw === 'RangeError')")
+    assert out == "true"
+}
+
+test "js61: ECMAScript Abstract Equality (false != null) and Latin-1 binary atob/btoa" {
+    let out = run_test_js("<html><body></body></html>", "var eq1 = (false != null); var eq2 = (false == null); var eq3 = (null == undefined); var bin = atob('/+8='); String(eq1 === true && eq2 === false && eq3 === true && bin.length === 2 && bin.charCodeAt(0) === 255 && bin.charCodeAt(1) === 239 && btoa(bin) === '/+8=')")
+    assert out == "true"
+}
+
+test "js62: Nested template literals with braces inside interpolation" {
+    let out = run_test_js("<html><body></body></html>", "var arr = [1, 2]; var s = `outer $${arr.map(x => { return `inner:$${x}`; }).join(',')}`; String(s === 'outer inner:1,inner:2')")
+    assert out == "true"
+}
+
+test "js63: Compound shift/exp assignment (<<=, >>=, >>>=, **=) and deeply chained ternaries" {
+    let out = run_test_js("<html><body></body></html>", "var x = 1; x <<= 4; x >>= 1; var y = -8; y >>>= 1; var z = 2; z **= 3; var u = 56, c = 8, S = 0, R = 255, K = 0, L = [], C = 65, r = 0; u==44?(K++,u=96):u==56?u=45:u==27?u=C>R?97:69:u==77?(r=K=S,L=[],u=87):u==31?u=(c-3^28)>=c&&(c-6^10)<c?67:93:u==69?(L[r++]=C,u=44):u==87?u=96:u==45?u=(c&110)==c?77:91:u==97?(L[r++]=C&R,C>>=8,u=69):u==93&&(u=c-2&12?34:25); String(x === 8 && y === 2147483644 && z === 8 && u === 45)")
+    assert out == "true"
+}
+
+test "js64: Nested ternary right-associativity and state-machine byte unpacker" {
+    let out = run_test_js("<html><body></body></html>", "var a = false ? 1 : true ? 2 : 3; var b = true ? (false ? 10 : 20) : 30; var s = atob('SGVsbG8='); var out = [], k = 0, r = 0, u = 56, C = 0; while (u !== 34) { u==44?(k++,u=96):u==56?u=77:u==77?(r=k=0,u=96):u==96?u=k<s.length?95:34:u==95?(C=s.charCodeAt(k),u=27):u==27?u=C>255?97:69:u==97?(out[r++]=C&255,C>>=8,u=69):u==69&&(out[r++]=C,u=44); } String(a === 2 && b === 20 && out.join(',') === '72,101,108,108,111')")
+    assert out == "true"
+}
+
+test "js65: Object and array destructuring with default values containing {} and []" {
+    let out = run_test_js("<html><body></body></html>", "const adapter = {}; const { limits = { max: 42 }, features = [1, 2] } = adapter || {}; const [a = 10, b = 20] = [5]; String(limits.max === 42 && features.length === 2 && a === 5 && b === 20)")
+    assert out == "true"
+}
+
+test "js66: RFC 7541 HPACK static/dynamic table + Huffman decode (www.example.com)" {
+    // RFC 7541 C.4.1 Huffman bytes for "www.example.com": f1 e3 c2 e5 f2 3a 6b a0 ab 90 f4 ff
+    let huff: Vec<u8> = [0xf1u8, 0xe3u8, 0xc2u8, 0xe5u8, 0xf2u8, 0x3au8, 0x6bu8, 0xa0u8, 0xabu8, 0x90u8, 0xf4u8, 0xffu8]
+    assert hpack_huffman_decode(huff.view_of()) == "www.example.com"
+    // Decode indexed :status 200 (0x88) + literal incremental indexing custom-key: custom-value
+    let dec = hpack_decoder_new(4096)
+    let blk: Vec<u8> = [0x88u8, 0x40u8, 0x0au8, 99u8, 117u8, 115u8, 116u8, 111u8, 109u8, 45u8, 107u8, 101u8, 121u8, 0x03u8, 118u8, 97u8, 108u8, 0xbeu8]
+    let hdrs = hpack_decode_block(mut dec, blk.view_of())
+    assert hdrs.len() == 3
+    assert hdrs[0].name == ":status" && hdrs[0].value == "200"
+    assert hdrs[1].name == "custom-key" && hdrs[1].value == "val"
+    assert hdrs[2].name == "custom-key" && hdrs[2].value == "val"
+}
+
+test "js67: RFC 9113 Chrome HTTP/2 preface, SETTINGS, WINDOW_UPDATE, and m,a,s,p HEADERS" {
+    let pref = h2_build_chrome_preface_and_settings()
+    // 24B preface + (9+24)B SETTINGS + (9+4)B WINDOW_UPDATE = 70 bytes
+    assert pref.len() == 70
+    let sf = h2_parse_frame_header(pref.view_of(), 24)
+    assert sf.ok && sf.ftype == H2_FRAME_SETTINGS && sf.length == 24 && sf.stream_id == 0
+    let wf = h2_parse_frame_header(pref.view_of(), 57)
+    assert wf.ok && wf.ftype == H2_FRAME_WINDOW_UPDATE && wf.length == 4 && wf.stream_id == 0
+    // Encode request headers and round-trip decode verifying m,a,s,p order
+    let req_h: Vec<H2Header> = [H2Header { name: "user-agent", value: "BloodX" }, H2Header { name: "Connection", value: "close" }]
+    let body_empty: Vec<u8> = []
+    let rf = h2_build_request_frames(1, "GET", "www.cloudflare.com", "https", "/", req_h, body_empty.view_of())
+    let fh = h2_parse_frame_header(rf.view_of(), 0)
+    assert fh.ok && fh.ftype == H2_FRAME_HEADERS && fh.stream_id == 1 && (fh.flags & H2_FLAG_END_HEADERS) != 0 && (fh.flags & H2_FLAG_END_STREAM) != 0
+    let dec = hpack_decoder_new(65536)
+    let decoded = hpack_decode_block(mut dec, rf.view_of()[9..9 + fh.length])
+    assert decoded.len() == 5
+    assert decoded[0].name == ":method" && decoded[0].value == "GET"
+    assert decoded[1].name == ":authority" && decoded[1].value == "www.cloudflare.com"
+    assert decoded[2].name == ":scheme" && decoded[2].value == "https"
+    assert decoded[3].name == ":path" && decoded[3].value == "/"
+    assert decoded[4].name == "user-agent" && decoded[4].value == "BloodX"
+}

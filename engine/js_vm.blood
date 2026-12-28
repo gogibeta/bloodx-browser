@@ -207,6 +207,8 @@ pub struct JsVm {
     pub prng: u64,
     pub steps: u64,
     pub max_steps: u64,
+    pub deadline_ns: u64,
+    pub last_err: str,
     pub call_depth: u64,
     pub pending_nav_url: str,
     pub history_state: JsVal,
@@ -545,19 +547,32 @@ pub fn js_strict_eq(a: JsVal, b: JsVal) -> bool {
 }
 
 pub fn js_loose_eq(vm: JsVm, a: JsVal, b: JsVal) -> bool {
-    if (a is .Null) && (b is .Undefined) { return true }
-    if (a is .Undefined) && (b is .Null) { return true }
+    if (a is .Null) || (a is .Undefined) {
+        return (b is .Null) || (b is .Undefined)
+    }
+    if (b is .Null) || (b is .Undefined) { return false }
     if js_strict_eq(a, b) { return true }
     match a {
         .Num { v: an } => {
             if (b is .Str) || (b is .Bool) { return an == js_to_num(b) }
+            if b is .Obj { .. } { return an == js_to_num(JsVal.Str { v: js_to_str(vm, b) }) }
             false
         },
-        .Str { .. } => {
+        .Str { v: as_ } => {
             if (b is .Num) || (b is .Bool) { return js_to_num(a) == js_to_num(b) }
+            if b is .Obj { .. } { return as_ == js_to_str(vm, b) }
             false
         },
-        .Bool { .. } => js_to_num(a) == js_to_num(b),
+        .Bool { .. } => {
+            if (b is .Num) || (b is .Str) { return js_to_num(a) == js_to_num(b) }
+            if b is .Obj { .. } { return js_to_num(a) == js_to_num(JsVal.Str { v: js_to_str(vm, b) }) }
+            false
+        },
+        .Obj { .. } => {
+            if (b is .Num) || (b is .Bool) { return js_to_num(JsVal.Str { v: js_to_str(vm, a) }) == js_to_num(b) }
+            if b is .Str { v: bs_ } { return js_to_str(vm, a) == bs_ }
+            false
+        },
         _ => false,
     }
 }
@@ -787,6 +802,11 @@ pub fn vm_run_script(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
     }
     let stmts = js_parse_program(mut vm.ast, src)
     let res = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, stmts, vm.global_env, JsVal.Obj { id: vm.global_obj })
+    if res.kind is .Throw {
+        vm.last_err = js_to_str(vm, res.val)
+    } else if vm.steps >= vm.max_steps {
+        vm.last_err = "MAX_STEPS_EXCEEDED(${std.text.show(vm.steps)}/${std.text.show(vm.max_steps)})"
+    }
     vm_drain_microtasks(mut vm, mut realm, mut doc, profile)
     res
 }
@@ -824,6 +844,7 @@ fn vm_exec_stmt_list(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
 fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, sid: u64, env_id: u64, this_val: JsVal) -> EvalFlow {
     if sid >= vm.ast.stmts.len() || vm.steps >= vm.max_steps { return flow_ok(move JsVal.Undefined) }
     vm.steps += 1
+    if vm.steps % 4096 == 0 && std.perf.now_ns() > vm.deadline_ns { vm.steps = vm.max_steps; vm.last_err = "WALL_CLOCK_BUDGET_EXCEEDED"; return flow_ok(move JsVal.Undefined) }
     let st = vm.ast.stmts[sid].clone()
     match st.kind {
         .Empty => flow_ok(move JsVal.Undefined),
@@ -843,7 +864,7 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                     ev.val
                 } else { JsVal.Undefined }
                 if d.pattern != JS_NO_NODE {
-                    vm_bind_pattern(mut vm, d.pattern, env_id, move val, is_const)
+                    vm_bind_pattern(mut vm, mut realm, mut doc, profile, d.pattern, env_id, this_val.clone(), move val, is_const)
                 } else if !d.name.is_empty() {
                     vm_env_define(mut vm, env_id, d.name.clone(), move val, is_const)
                 }
@@ -1229,20 +1250,30 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
     }
 }
 
-fn vm_bind_pattern(mut vm: JsVm, pat_id: u64, env_id: u64, move val: JsVal, is_const: bool) {
+fn vm_bind_pattern(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, pat_id: u64, env_id: u64, this_val: JsVal, move val: JsVal, is_const: bool) {
     if pat_id >= vm.ast.exprs.len() { return }
     let pe = vm.ast.exprs[pat_id].clone()
     match pe.kind {
         .Array => {
             loop (i: u64 = 0) {
                 if i >= pe.args.len() { break }
-                let item_e = vm.ast.exprs[pe.args[i]]
+                let item_id = pe.args[i]
+                let item_e = vm.ast.exprs[item_id].clone()
                 let v = match val {
                     .Obj { id } => if id < vm.objects.len() && i < vm.objects[id].arr.len() { vm.objects[id].arr[i].clone() } else { JsVal.Undefined },
                     _ => JsVal.Undefined,
                 }
                 if item_e.kind is .Ident {
                     vm_env_define(mut vm, env_id, item_e.text.clone(), move v, is_const)
+                } else if item_e.kind is .Assign {
+                    let eff = if v is .Undefined { vm_eval_expr(mut vm, mut realm, mut doc, profile, item_e.b, env_id, this_val.clone()).val } else { v }
+                    if item_e.a < vm.ast.exprs.len() && (vm.ast.exprs[item_e.a].kind is .Ident) {
+                        vm_env_define(mut vm, env_id, vm.ast.exprs[item_e.a].text.clone(), move eff, is_const)
+                    } else {
+                        vm_bind_pattern(mut vm, mut realm, mut doc, profile, item_e.a, env_id, this_val.clone(), move eff, is_const)
+                    }
+                } else if (item_e.kind is .Object) || (item_e.kind is .Array) {
+                    vm_bind_pattern(mut vm, mut realm, mut doc, profile, item_id, env_id, this_val.clone(), move v, is_const)
                 }
                 continue(i + 1)
             }
@@ -1250,15 +1281,30 @@ fn vm_bind_pattern(mut vm: JsVm, pat_id: u64, env_id: u64, move val: JsVal, is_c
         .Object => {
             loop (i: u64 = 0) {
                 if i >= pe.props.len() { break }
-                let pr = pe.props[i]
+                let pr = pe.props[i].clone()
                 let v = match val {
                     .Obj { id } => match vm_obj_get_proto(vm, id, pr.key) { .Some(fv) => fv, .None => JsVal.Undefined },
                     _ => JsVal.Undefined,
                 }
-                let target_name = if pr.val_expr < vm.ast.exprs.len() && (vm.ast.exprs[pr.val_expr].kind is .Ident) {
-                    vm.ast.exprs[pr.val_expr].text.clone()
-                } else { pr.key.clone() }
-                vm_env_define(mut vm, env_id, target_name, move v, is_const)
+                if pr.val_expr < vm.ast.exprs.len() {
+                    let ve = vm.ast.exprs[pr.val_expr].clone()
+                    if ve.kind is .Assign {
+                        let eff = if v is .Undefined { vm_eval_expr(mut vm, mut realm, mut doc, profile, ve.b, env_id, this_val.clone()).val } else { v }
+                        if ve.a < vm.ast.exprs.len() && (vm.ast.exprs[ve.a].kind is .Ident) {
+                            vm_env_define(mut vm, env_id, vm.ast.exprs[ve.a].text.clone(), move eff, is_const)
+                        } else {
+                            vm_bind_pattern(mut vm, mut realm, mut doc, profile, ve.a, env_id, this_val.clone(), move eff, is_const)
+                        }
+                    } else if ve.kind is .Ident {
+                        vm_env_define(mut vm, env_id, ve.text.clone(), move v, is_const)
+                    } else if (ve.kind is .Object) || (ve.kind is .Array) {
+                        vm_bind_pattern(mut vm, mut realm, mut doc, profile, pr.val_expr, env_id, this_val.clone(), move v, is_const)
+                    } else {
+                        vm_env_define(mut vm, env_id, pr.key.clone(), move v, is_const)
+                    }
+                } else {
+                    vm_env_define(mut vm, env_id, pr.key.clone(), move v, is_const)
+                }
                 continue(i + 1)
             }
         },
@@ -1269,6 +1315,7 @@ fn vm_bind_pattern(mut vm: JsVm, pat_id: u64, env_id: u64, move val: JsVal, is_c
 pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, eid: u64, env_id: u64, this_val: JsVal) -> EvalFlow {
     if eid >= vm.ast.exprs.len() || vm.steps >= vm.max_steps { return flow_ok(move JsVal.Undefined) }
     vm.steps += 1
+    if vm.steps % 4096 == 0 && std.perf.now_ns() > vm.deadline_ns { vm.steps = vm.max_steps; vm.last_err = "WALL_CLOCK_BUDGET_EXCEEDED"; return flow_ok(move JsVal.Undefined) }
     let ex = vm.ast.exprs[eid].clone()
     match ex.kind {
         .Num => flow_ok(move JsVal.Num { v: ex.num }),
@@ -1589,6 +1636,22 @@ pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
                 if id < vm.objects.len() && (vm.objects[id].kind is .Promise) {
                     let pid = vm.objects[id].sub_id
                     if pid < vm.promises.len() {
+                        // Pump pending timers + microtasks while awaiting a pending Promise (bounded)
+                        loop (aw_i: u64 = 0) {
+                            if aw_i >= 64 || vm.promises[pid].state != 0u8 || vm.steps >= vm.max_steps { break }
+                            vm_tick_timers(mut vm, mut realm, mut doc, profile, 1)
+                            vm_drain_microtasks(mut vm, mut realm, mut doc, profile)
+                            if vm.promises[pid].state != 0u8 { break }
+                            // Check if any non-cancelled timer remains
+                            let any_t = false
+                            loop (ti: u64 = 0) {
+                                if ti >= vm.timers.len() { break }
+                                if !vm.timers[ti].cancelled { any_t = true; break }
+                                continue(ti + 1)
+                            }
+                            if !any_t { break }
+                            continue(aw_i + 1)
+                        }
                         if vm.promises[pid].state == 1u8 {
                             return flow_ok(vm.promises[pid].value.clone())
                         }
@@ -1937,7 +2000,9 @@ pub fn vm_new() -> JsVm {
         now_ms: 1766880000000,
         prng: 88172645463325252,
         steps: 0,
-        max_steps: 2000000,
+        max_steps: 6000000,
+        deadline_ns: std.perf.now_ns() + 10000000000,
+        last_err: "",
         call_depth: 0,
         pending_nav_url: "",
         history_state: JsVal.Null,

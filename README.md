@@ -6,7 +6,7 @@
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
 [![Binary](https://img.shields.io/badge/binary-4.0%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.6%20MB-brightgreen)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.8%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,7 +26,7 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 4.0 MB Linux x86-64 binary, ~2.6 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 4.2 MB Linux x86-64 binary, ~2.8 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction in
   ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
@@ -249,13 +249,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 4.0 MB |
-| Idle RAM (PSS) | ~2.6 MB |
+| Binary | 4.2 MB |
+| Idle RAM (PSS) | ~2.8 MB |
 | MCP tools | 78 |
-| Native 40-site suite | 30 PASS / 1 PARTIAL / 9 FAIL, median 162 ms |
-| Google Search | 0/3 (enablejs gate) |
-| CreepJS | does not finish computing |
-| Tests | 112 Blood unit + 976 integration |
+| Native 40-site suite | 30 PASS / 1 PARTIAL / 9 FAIL, median 166 ms (p95 10,338 ms) |
+| Google Search | 0/3 (enablejs gate: `b8` unpacks 12,393B; encrypted bytecode VM hits 6M AST step cap) |
+| CreepJS | does not finish computing (1,032 funcs parsed; `getOfflineAudioContext`/`getCanvasWebgl` hit 6M AST step cap) |
+| Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
+| Tests | 121 Blood unit + 976 integration (1,097 executed, 0 failed) |
 
 ## Current limits
 
@@ -263,11 +264,13 @@ Measured on Linux x86-64, native engine only, zero Chromium:
   modules, generators, Workers, timers, fetch/XHR and external scripts are
   implemented in Blood, but this is not a full V8/SpiderMonkey engine.
   Heavy bundled apps may need the optional CDP fallback.
-- **TLS:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
-  transport (GREASE, 15 cipher suites, X.509 validation, honest
-  `http/1.1` ALPN; JA4 `t13d1515h1_8daaf6152771_de4a06bb82e3`).
-  HTTP/2 framing is not implemented. A legacy backend remains available
-  with `BLOODX_TLS_BACKEND=legacy`.
+- **TLS & HTTP/2:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
+  transport with native RFC 9113 HTTP/2 framing + RFC 7541 HPACK (`engine/http2.blood`,
+  GREASE, 15 cipher suites, X.509 validation, honest `h2,http/1.1` ALPN;
+  JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2
+  `1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p`) with clean automatic
+  `http/1.1` fallback when a server selects `http/1.1`. A legacy backend
+  remains available with `BLOODX_TLS_BACKEND=legacy`.
 - **Screenshots:** native PNG screenshots are a structural
   software-rasterized viewport, not full CSS/Flexbox pixel layout.
 - **Platforms:** Linux x86-64 and aarch64. macOS/Windows require native
@@ -301,6 +304,7 @@ bloodx-browser/
 ├── engine/             # BloodX Engine — pure Blood, zero I/O (caps: [])
 │   ├── native.blood    # HTTP parsing, page model, base64, embedded-state extraction
 │   ├── dom.blood       # HTML5 parser, selectors, snapshot, table extraction
+│   ├── http2.blood     # Pure-Blood RFC 9113 HTTP/2 framing + RFC 7541 HPACK
 │   ├── js*.blood       # JS parser/VM/builtins (closures, Promise, timers, DOM)
 │   ├── render.blood    # Pure-Blood RGB software rasterizer & PNG encoder
 │   ├── cookies.blood   # Pure-Blood RFC 6265 cookie jar & JSON persistence
@@ -333,7 +337,7 @@ bloodx-browser/
 
 ```bash
 BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood test          # 112 pure-Blood tests
+BLOOD_CC=clang-19 blood test          # 121 pure-Blood tests
 ./scripts/run_all_tests.sh            # + 976 native integration tests
 ```
 

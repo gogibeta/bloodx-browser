@@ -367,7 +367,7 @@ with tempfile.TemporaryDirectory() as td:
             ok = (
                 d.get("connected") is True
                 and d.get("server_cipher") == "0x1301"
-                and d["client_hello"]["ja4"] == "t13d1515h1_8daaf6152771_de4a06bb82e3" and d["client_hello"]["alpn"] == ["http/1.1"]
+                and d["client_hello"]["ja4"] == "t13d1516h2_8daaf6152771_a66db7f775f8" and d["client_hello"]["alpn"] == ["h2", "http/1.1"] and d.get("http_client_h2_supported") is True
                 and d["client_hello"]["has_grease"] is True
                 and d["client_hello"]["sni"] == sni
             )
@@ -497,8 +497,8 @@ with tempfile.TemporaryDirectory() as td2:
                     and len(p_ok.stdout) > 50
                     and fp["has_grease"] is True
                     and fp["ciphers"] == 15
-                    and fp["alpn"] == ["http/1.1"]
-                    and fp["ja4"].startswith("t13i1514h1_8daaf6152771_")
+                    and fp["alpn"] == ["h2", "http/1.1"]
+                    and fp["ja4"].startswith("t13i1515h2_8daaf6152771_")
                 )
                 record("live_chrome_tls_fetch", f"live_fetch_chrome_wire_ja4_{fi}", ok, json.dumps(fp))
             else:

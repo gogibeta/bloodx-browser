@@ -131,6 +131,65 @@ pub fn build_http_request_cookie(parts: UrlParts, p: IdentityProfile, cookie: st
     try { out.to_str()? } catch { _ => "" }
 }
 
+// JS atob() binary string: each decoded byte 0..255 is encoded as Unicode U+0000..U+00FF in UTF-8.
+pub fn base64_decode_latin1(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len() * 2)
+    let buf: u64 = 0
+    let bits: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= input.len() { break }
+        let b = input.byte(i)
+        if b == 61 { break }
+        let v = b64_val(b)
+        if v >= 0 {
+            buf = (buf << 6) | v.to_u64()
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                let byte_v = ((buf >> bits) & 255).to_u8()
+                if byte_v < 128u8 {
+                    out.push_byte(byte_v)
+                } else {
+                    out.push_byte((0xC0u8 | (byte_v >> 6)))
+                    out.push_byte((0x80u8 | (byte_v & 0x3Fu8)))
+                }
+            }
+        }
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// JS btoa() binary string: decodes each UTF-8 code point U+0000..U+00FF back to 1 raw byte.
+pub fn base64_encode_latin1(input: str) -> str {
+    let raw = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0
+    let n = input.len()
+    loop () {
+        if i >= n { break }
+        let b0 = input.byte(i)
+        if b0 < 128u8 {
+            raw.push_byte(b0)
+            i += 1
+        } else if (b0 & 0xE0u8) == 0xC0u8 && i + 1 < n {
+            let b1 = input.byte(i + 1)
+            let cp = (((b0 & 0x1Fu8).to_u64() << 6) | (b1 & 0x3Fu8).to_u64()) & 0xFF
+            raw.push_byte(cp.to_u8())
+            i += 2
+        } else if (b0 & 0xF0u8) == 0xE0u8 && i + 2 < n {
+            raw.push_byte(63u8)
+            i += 3
+        } else if (b0 & 0xF8u8) == 0xF0u8 && i + 3 < n {
+            raw.push_byte(63u8)
+            i += 4
+        } else {
+            raw.push_byte(b0)
+            i += 1
+        }
+    }
+    base64_encode(raw.view_of())
+}
+
 pub fn decode_chunked(body: str) -> str {
     let out = std.bytes.Bytes.with_capacity(body.len())
     let n = body.len()

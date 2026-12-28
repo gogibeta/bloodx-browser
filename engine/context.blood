@@ -586,3 +586,10 @@ pub fn context_take_written_cookies(mut eng: BrowserEngine) -> Vec<str> {
     eng.contexts[idx].vm.written_cookies = []
     out
 }
+
+pub fn context_trace_summary(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "no_ctx" }
+    let idx = eng.active_idx
+    let vm = eng.contexts[idx].vm
+    "steps=${std.text.show(vm.steps)}/${std.text.show(vm.max_steps)} objs=${std.text.show(vm.objects.len())} funcs=${std.text.show(vm.funcs.len())} timers=${std.text.show(vm.timers.len())} micro=${std.text.show(vm.microtasks.len())} http=${std.text.show(vm.pending_http.len())} cookies=${std.text.show(vm.written_cookies.len())} nav=\"${vm.pending_nav_url}\" err=\"${vm.last_err}\""
+}

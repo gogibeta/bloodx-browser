@@ -175,7 +175,7 @@ fn decode_http_body(body: std.bytes.Bytes, ce_raw: str) -> str {
     }
 }
 
-fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
@@ -291,7 +291,7 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
 // - https:// and hostname http:// via pure-Blood http.Client (TLS + DNS)
 // - http:// IP-literal/localhost via fast direct socket native_http_once
 // - data: (percent-encoded and base64) and about: natively
-pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let current = normalize_nav_url(url)
     let referer = ""
     let sec_fetch_site = "none"
@@ -377,7 +377,7 @@ pub fn native_http_request(
     custom_headers: Vec<engine.JsProp>,
     body: str,
     referer: str,
-) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let m = engine.ascii_lower(method.trim())
     if m.is_empty() { m = "get" }
     let current = normalize_nav_url(url)
@@ -658,7 +658,7 @@ fn extract_module_specifiers(code: str) -> Vec<str> {
     out
 }
 
-fn native_fetch_module_deps(mut s: BrowserSession, base_url: str, code: str, depth: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+fn native_fetch_module_deps(mut s: BrowserSession, base_url: str, code: str, depth: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     if depth >= 4 { return }
     let specs = extract_module_specifiers(code)
     loop (si: u64 = 0) {
@@ -680,7 +680,7 @@ fn native_fetch_module_deps(mut s: BrowserSession, base_url: str, code: str, dep
     }
 }
 
-fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
         if round >= 3 || total_reqs >= 8 { break }
@@ -710,7 +710,7 @@ fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Cl
     }
 }
 
-pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env } {
+pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let target = normalize_nav_url(url)
     if smart {
         let (tier, reason) = engine.desired_tier(s.router, target, false)
@@ -753,6 +753,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let deferred_codes: Vec<str> = []
         let async_codes: Vec<str> = []
         let ext_fetched: u64 = 0
+        let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
 
         // Execute scripts in document order: blocking inline/external first, then defer, then async
         loop (ti: u64 = 0) {
@@ -772,6 +773,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
                         let _ = engine.context_run_module(mut s.native_ctx, out.final_url, tag.code)
                     } else {
                         let _ = engine.context_run_script(mut s.native_ctx, tag.code)
+                        if js_trace { std.sys.Stdio.eprintln("[js-trace] inline[${std.text.show(ti)}] len=${std.text.show(tag.code.len())} ${engine.context_trace_summary(s.native_ctx)}") }
                     }
                 }
             } else if fetch_ext && ext_fetched < 12 && !is_skippable_script_url(tag.src) {
@@ -801,6 +803,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             if di >= deferred_codes.len() { break }
             if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
             let _ = engine.context_run_script(mut s.native_ctx, deferred_codes[di])
+            if js_trace { std.sys.Stdio.eprintln("[js-trace] defer[${std.text.show(di)}] len=${std.text.show(deferred_codes[di].len())} ${engine.context_trace_summary(s.native_ctx)}") }
             continue(di + 1)
         }
         // Run async scripts
@@ -815,6 +818,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let _ = engine.context_drain_event_loop(mut s.native_ctx, true, 250)
         native_drain_js_network(mut s, out.final_url)
         let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 250)
+        if js_trace { std.sys.Stdio.eprintln("[js-trace] post-drain ${engine.context_trace_summary(s.native_ctx)}") }
 
         // Sync any JS-written document.cookie values into s.cookie_jar before redirects
         let js_cookies = engine.context_take_written_cookies(mut s.native_ctx)
@@ -879,7 +883,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
-pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio } {
     let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
@@ -1282,7 +1286,7 @@ pub fn decide_heuristic(s: BrowserSession, args_json: str) -> str needs { std.sy
 }
 
 // Executes a JSON script of steps: {"steps":[{"tool":"goto","url":"..."}, {"tool":"text"}]}
-pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio } {
     let cur = std.json.Cursor.new(std.bytes.of_str(args_json))
     let steps_cur = try { cur.field("steps")? } catch {
         _ => return err_json("MISSING_ARG", "steps array is required")
@@ -1321,7 +1325,7 @@ pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str nee
 }
 
 // Bounded autonomous native agent_task loop (goto -> decide -> follow/extract).
-pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio } {
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
     let task = cur_str(args, "task")
     if task.is_empty() { task = cur_str(args, "goal") }

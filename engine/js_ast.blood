@@ -30,7 +30,7 @@ pub enum TokKind {
     Amp, AmpAmp, Pipe, PipePipe, Caret, Tilde,
     LtLt, GtGt, GtGtGt,
     PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
-    AmpEq, PipeEq, CaretEq, AmpAmpEq, PipePipeEq, QuestionQuestionEq,
+    AmpEq, PipeEq, CaretEq, AmpAmpEq, PipePipeEq, QuestionQuestionEq, LtLtEq, GtGtEq, GtGtGtEq, StarStarEq,
     // Keywords
     KwLet, KwConst, KwVar, KwFunction, KwReturn, KwIf, KwElse,
     KwWhile, KwDo, KwFor, KwBreak, KwContinue, KwSwitch, KwCase, KwDefault,
@@ -219,28 +219,58 @@ pub fn js_lex(src: str) -> Vec<JsToken> {
             out.push(JsToken { kind: TokKind.Str, text: s, extra: "", line: line })
             continue
         }
-        // Template literal `...`
+        // Template literal `...` (handles nested `${ ... { ... `...` ... } ... }`)
         if b == 96 {
             i += 1
             let start = i
             let depth: u64 = 0
+            let tpl_stack: Vec<u64> = []
             while i < n {
                 let c = src.byte(i)
                 if c == 92 && i + 1 < n {
                     i += 2
                     continue
                 }
-                if c == 36 && i + 1 < n && src.byte(i + 1) == 123 {
-                    depth += 1
+                if depth > 0 && (c == 39 || c == 34) {
+                    let q = c
+                    i += 1
+                    while i < n {
+                        let qc = src.byte(i)
+                        if qc == 92 && i + 1 < n { i += 2; continue }
+                        if qc == q { i += 1; break }
+                        if qc == 10 { line += 1 }
+                        i += 1
+                    }
+                    continue
+                }
+                if c == 36 && i + 1 < n && src.byte(i + 1) == 123 && depth == 0 {
+                    depth = 1
                     i += 2
                     continue
                 }
-                if c == 125 && depth > 0 {
+                if depth > 0 && c == 123 {
+                    depth += 1
+                    i += 1
+                    continue
+                }
+                if depth > 0 && c == 125 {
                     depth -= 1
                     i += 1
                     continue
                 }
+                if depth > 0 && c == 96 {
+                    tpl_stack.push(depth)
+                    depth = 0
+                    i += 1
+                    continue
+                }
                 if c == 96 && depth == 0 {
+                    if !tpl_stack.is_empty() {
+                        depth = tpl_stack[tpl_stack.len() - 1]
+                        let _ = try { tpl_stack.pop()? } catch { _ => 0u64 }
+                        i += 1
+                        continue
+                    }
                     break
                 }
                 if c == 10 { line += 1 }
@@ -321,8 +351,21 @@ pub fn js_lex(src: str) -> Vec<JsToken> {
         if b == 33 && b1 == 61 && b2 == 61 {
             out.push(JsToken { kind: TokKind.BangEqEq, text: "!==", extra: "", line: line }); i += 3; continue
         }
+        let b3: u8 = if i + 3 < n { src.byte(i + 3) } else { 0u8 }
+        if b == 62 && b1 == 62 && b2 == 62 && b3 == 61 {
+            out.push(JsToken { kind: TokKind.GtGtGtEq, text: ">>>=", extra: "", line: line }); i += 4; continue
+        }
         if b == 62 && b1 == 62 && b2 == 62 {
             out.push(JsToken { kind: TokKind.GtGtGt, text: ">>>", extra: "", line: line }); i += 3; continue
+        }
+        if b == 60 && b1 == 60 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.LtLtEq, text: "<<=", extra: "", line: line }); i += 3; continue
+        }
+        if b == 62 && b1 == 62 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.GtGtEq, text: ">>=", extra: "", line: line }); i += 3; continue
+        }
+        if b == 42 && b1 == 42 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.StarStarEq, text: "**=", extra: "", line: line }); i += 3; continue
         }
         if b == 38 && b1 == 38 && b2 == 61 {
             out.push(JsToken { kind: TokKind.AmpAmpEq, text: "&&=", extra: "", line: line }); i += 3; continue
@@ -693,6 +736,10 @@ fn tok_eq(a: TokKind, b: TokKind) -> bool {
         .AmpAmpEq => b is .AmpAmpEq,
         .PipePipeEq => b is .PipePipeEq,
         .QuestionQuestionEq => b is .QuestionQuestionEq,
+        .LtLtEq => b is .LtLtEq,
+        .GtGtEq => b is .GtGtEq,
+        .GtGtGtEq => b is .GtGtGtEq,
+        .StarStarEq => b is .StarStarEq,
         .KwLet => b is .KwLet,
         .KwConst => b is .KwConst,
         .KwVar => b is .KwVar,
@@ -1224,7 +1271,7 @@ pub fn parse_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
 
 fn is_assign_op(k: TokKind) -> bool {
     match k {
-        .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .AmpAmpEq | .PipePipeEq | .QuestionQuestionEq => true,
+        .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .AmpAmpEq | .PipePipeEq | .QuestionQuestionEq | .LtLtEq | .GtGtEq | .GtGtGtEq | .StarStarEq => true,
         _ => false,
     }
 }
@@ -1783,11 +1830,21 @@ fn parse_primary(mut p: JsParser, mut arena: AstArena) -> u64 {
                     let fe_id = ast_add_expr(mut arena, move fe)
                     props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: fe_id, is_spread: false })
                 } else {
-                    // Shorthand property { x }
+                    // Shorthand property { x } or destructuring default { x = defaultVal }
                     let id_e = empty_expr(move ExprKind.Ident)
                     id_e.text = key.clone()
                     let id_node = ast_add_expr(mut arena, move id_e)
-                    props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: id_node, is_spread: false })
+                    if p_eat(mut p, TokKind.Eq) {
+                        let def_e = parse_assign_expr(mut p, mut arena)
+                        let ae = empty_expr(move ExprKind.Assign)
+                        ae.text = "="
+                        ae.a = id_node
+                        ae.b = def_e
+                        let ae_node = ast_add_expr(mut arena, move ae)
+                        props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: ae_node, is_spread: false })
+                    } else {
+                        props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: id_node, is_spread: false })
+                    }
                 }
             }
             if !p_eat(mut p, TokKind.Comma) { break }

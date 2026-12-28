@@ -55,7 +55,7 @@ fn integrate_config_json(target: str) -> str {
     "{\"opencode\":{\"mcp\":{\"bloodx\":{\"type\":\"local\",\"command\":[\"bloodx\",\"mcp\"],\"enabled\":true}}},\"claude\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"cursor\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"rakazo\":{\"mcpServers\":{\"bloodx\":{\"transport\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp\"}}}}\n"
 }
 
-fn run_one_shot_nav(mut s: BrowserSession, url: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+fn run_one_shot_nav(mut s: BrowserSession, url: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio } {
     let args_json = "{\"url\":${cdp.json_quote(url)}}"
     let out = dispatch_native_tool(mut s, "smart_goto", args_json)
     if s.pending_switch {
@@ -154,10 +154,10 @@ pub fn main() fails { std.sys.IoError } {
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.8.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
+            let v = "bloodx 0.9.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.8.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.9.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
     }
