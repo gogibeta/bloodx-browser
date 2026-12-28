@@ -18,6 +18,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     patches: [], mutated: false,
     httpReqs: [],
     httpResolvers: {},
+    pendingScripts: {},
+    ceDefineCount: 0,
     nextHttpId: 1,
     timers: [],
     nextTimerId: 1,
@@ -207,6 +209,24 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     if (!__bootDone || !parent || !parent.isConnected || !child || child.nodeType !== 1) return;
     if (typeof child.connectedCallback === "function") {
       try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err: " + String(e)); }
+    }
+    if (child.tagName === "SCRIPT" && !child._bxLoaded) {
+      const srcAttr = String(child.src || (child._attrs && child._attrs.src) || "").trim();
+      const tAttr = String((child._attrs && child._attrs.type) || "").toLowerCase();
+      if (tAttr && tAttr !== "text/javascript" && tAttr !== "application/javascript" && tAttr !== "module") {
+        // non-executable script type (e.g. application/json, application/ld+json)
+      } else if (srcAttr) {
+        child._bxLoaded = true;
+        const id = __state.nextHttpId++;
+        __state.pendingScripts[id] = child;
+        __state.httpReqs.push({ id, method: "__SCRIPT__", url: srcAttr, body: "", contentType: "" });
+      } else if (child.textContent && child.textContent.trim()) {
+        child._bxLoaded = true;
+        const code = child.textContent;
+        queueMicrotask(() => {
+          try { (0, eval)(code); } catch (e) { __state.logs.push("dyn_inline_script_err: " + String(e)); }
+        });
+      }
     }
     if (child.tagName === "LINK" || child.tagName === "IMG") {
       queueMicrotask(() => {
@@ -1203,7 +1223,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     storage: { estimate() { return Promise.resolve({ quota: 1073741824, usage: 0 }); } },
     mediaDevices: { enumerateDevices() { return Promise.resolve([]); } },
     getBattery() { return Promise.resolve({ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 }); },
-    sendBeacon() { return true; }
+    sendBeacon() { return true; },
+    canShare(data) { return !!(data && typeof data === "object" && (data.url || data.text || data.title || (Array.isArray(data.files) && data.files.length > 0))); },
+    share(data) { return Promise.resolve(); },
+    serviceWorker: {
+      controller: null,
+      ready: new Promise(() => {}),
+      register() { return Promise.resolve(new ServiceWorkerRegistration()); },
+      getRegistration() { return Promise.resolve(undefined); },
+      getRegistrations() { return Promise.resolve([]); },
+      addEventListener() {}, removeEventListener() {}
+    }
   };
 
   const __sw = __cfg.sw || 1920;
@@ -1732,6 +1762,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     define(name, ctor) {
       const k = String(name || "").toLowerCase();
       __customEls[k] = ctor;
+      __state.ceDefineCount = (__state.ceDefineCount || 0) + 1;
       if (__customElWaiters[k]) {
         const ws = __customElWaiters[k].splice(0);
         for (const r of ws) r(ctor);
@@ -2402,6 +2433,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     HTMLDataListElement: HTMLElement, HTMLObjectElement: HTMLElement, HTMLEmbedElement: HTMLElement, HTMLSourceElement: HTMLElement,
     HTMLTrackElement: HTMLElement, HTMLPictureElement: HTMLElement, HTMLMapElement: HTMLElement, HTMLAreaElement: HTMLElement,
     HTMLModElement: HTMLElement, HTMLTimeElement: HTMLElement, HTMLDataElement: HTMLElement, HTMLMenuElement: HTMLElement,
+    ContentIndex: (function(){ function ContentIndex(){} ContentIndex.prototype.getAll = function(){ return Promise.resolve([]); }; ContentIndex.prototype.add = function(){ return Promise.resolve(); }; ContentIndex.prototype.delete = function(){ return Promise.resolve(); }; return ContentIndex; })(),
+    ServiceWorkerRegistration: (function(){ function ServiceWorkerRegistration(){ this.index = new (globalThis.ContentIndex || Object)(); } Object.defineProperty(ServiceWorkerRegistration.prototype, "index", { get(){ if (!this._ci) this._ci = new (globalThis.ContentIndex || Object)(); return this._ci; }, enumerable: true, configurable: true }); return ServiceWorkerRegistration; })(),
     SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; return HTMLDocument; })(), Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
     URL, URLSearchParams, atob, btoa,
     OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,

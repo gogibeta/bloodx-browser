@@ -1003,6 +1003,16 @@ pub fn build_chrome_h2_preface() -> Vec<u8> {
     out
 }
 
+// Builds TLS 1.3 client EncryptedExtensions (HandshakeType 0x08) carrying an empty
+// application_settings (ALPS, draft-vvv-tls-alps-01) extension matching the codepoint
+// negotiated by the server (0x44cd new / 0x4469 legacy). Must be sent encrypted under
+// client_handshake_traffic_secret and hashed into the transcript before ClientFinished.
+pub fn build_alps_client_ee(alps_ext_type: u64) -> Vec<u8> {
+    let hi = ((alps_ext_type >> 8) & 0xff).to_u8()
+    let lo = (alps_ext_type & 0xff).to_u8()
+    [0x08, 0x00, 0x00, 0x06, 0x00, 0x04, hi, lo, 0x00, 0x00]
+}
+
 test "md5, x25519, chrome clienthello, and ja3/ja4 match rfc and chrome cohort" {
     // 1. RFC 1321 MD5 test vectors
     assert md5_hex("") == "d41d8cd98f00b204e9800998ecf8427e"
@@ -1030,4 +1040,9 @@ test "md5, x25519, chrome clienthello, and ja3/ja4 match rfc and chrome cohort" 
     // 4. Chrome H2 preface
     let h2 = build_chrome_h2_preface()
     assert h2.len() == 24 + 9 + 24 + 9 + 4
+    // 5. BoringSSL ALPS Client EncryptedExtensions (draft-vvv-tls-alps-01)
+    let alps_ee = build_alps_client_ee(0x44cd)
+    assert alps_ee.len() == 10
+    assert alps_ee[0] == 0x08 && alps_ee[3] == 6 && alps_ee[5] == 4
+    assert alps_ee[6] == 0x44 && alps_ee[7] == 0xcd && alps_ee[8] == 0 && alps_ee[9] == 0
 }

@@ -378,6 +378,23 @@ pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url
     let _ = v8_run_microtasks(sess.iso)
 }
 
+/// Resolve a dynamically inserted <script src="..."> element, executing its body and firing load/error.
+pub fn v8_session_resolve_script(sess: V8PageSession, req_id: u64, ok: bool, url: str, code: str) needs { v8.Rt } {
+    if ok && !code.is_empty() {
+        let er = v8_eval_script_budgeted(sess.iso, sess.ctx, code, url, sess.budget_ms)
+        if !er.ok && !er.error.is_empty() {
+            let log_js = "(() => { const st = globalThis.__bx_internal_state; if (st && st.logs) st.logs.push('dyn_script_err[${json_esc(url)}]: ${json_esc(er.error)}'); })()"
+            let _ = v8_eval_script(sess.iso, sess.ctx, log_js, "bloodx:dyn_script_err.js")
+        }
+        let load_js = "(() => { const st = globalThis.__bx_internal_state; const el = st && st.pendingScripts ? st.pendingScripts[${std.text.show(req_id)}] : null; if (!el) return; delete st.pendingScripts[${std.text.show(req_id)}]; const ev = new Event('load'); if (typeof el.onload === 'function') { try { el.onload(ev); } catch (e) { st.logs.push('script_onload_err: ' + String(e)); } } el.dispatchEvent(ev); })()"
+        let _ = v8_eval_script(sess.iso, sess.ctx, load_js, "bloodx:script_load.js")
+    } else {
+        let err_js = "(() => { const st = globalThis.__bx_internal_state; const el = st && st.pendingScripts ? st.pendingScripts[${std.text.show(req_id)}] : null; if (!el) return; delete st.pendingScripts[${std.text.show(req_id)}]; const ev = new Event('error'); if (typeof el.onerror === 'function') { try { el.onerror(ev); } catch (_) {} } el.dispatchEvent(ev); })()"
+        let _ = v8_eval_script(sess.iso, sess.ctx, err_js, "bloodx:script_error.js")
+    }
+    let _ = v8_run_microtasks(sess.iso)
+}
+
 /// Pop all document.cookie writes made by page JS for cookie_jar ingestion.
 pub fn v8_session_take_cookies(sess: V8PageSession) -> Vec<str> needs { v8.Rt } {
     let out: Vec<str> = []

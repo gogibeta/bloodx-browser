@@ -1488,6 +1488,7 @@ fn chrome_https_request_impl(
     let got_cert = false
     let got_cv = false
     let got_sfin = false
+    let alps_ext_type: u64 = 0
     let leaf_der_buf: Vec<u8> = []
     let leaf_key: Option<tls.PublicKey> = .None
     let cert_verify_err = ""
@@ -1532,6 +1533,8 @@ fn chrome_https_request_impl(
                                 let alpn_s = try { ab.to_str()? } catch { _ => "" }
                                 if !alpn_s.is_empty() { negotiated_alpn = alpn_s }
                             }
+                        } else if etype == 0x44cd || etype == 0x4469 {
+                            alps_ext_type = etype
                         }
                         eep += elen
                     }
@@ -1690,9 +1693,17 @@ fn chrome_https_request_impl(
     let c_ap_seq: u64 = 0
     let s_ap_seq: u64 = 0
 
-    // 10. Send Client ChangeCipherSpec + Encrypted Client Finished
+    // 10. Send Client ChangeCipherSpec + optional ALPS Client EncryptedExtensions + Encrypted Client Finished
     let ccs: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01]
     let _ = send_all(fd, ccs)
+    if alps_ext_type != 0 {
+        let c_ee_msg = engine.build_alps_client_ee(alps_ext_type)
+        if !send_tls13_record(fd, alg, c_hs_key_b.view_of(), c_hs_iv.view_of(), mut c_hs_seq, 0x16, c_ee_msg.view_of()) {
+            std.sys.Net.close_quiet(move fd)
+            return tls_fail("CHROME_TLS_SEND_ALPS_EE", "failed to send client ALPS EncryptedExtensions", false)
+        }
+        loop (ai: u64 = 0) { if ai >= c_ee_msg.len() { break }; transcript.push(c_ee_msg[ai]); continue(ai + 1) }
+    }
     let c_fin_key = tls_hkdf_expand_label(is_sha384, c_hs_sec.view_of(), "finished", [], hlen)
     let th_sfin = tls_hash(is_sha384, transcript.view_of())
     let c_fin_mac = tls_hmac(is_sha384, c_fin_key.view_of(), th_sfin.view_of())

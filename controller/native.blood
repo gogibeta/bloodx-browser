@@ -760,7 +760,7 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     let n = html.len()
     let trace = net_trace_enabled()
     loop () {
-        if pos >= n || fetched >= 6 || (std.perf.now_ns() - t0) / 1_000_000 > 450 { break }
+        if pos >= n || fetched >= 4 || (std.perf.now_ns() - t0) / 1_000_000 > 250 { break }
         let lt = try { low.find_from("<", pos)? } catch { _ => break }
         let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
         let tag_raw = html[lt + 1..gt].trim()
@@ -774,7 +774,8 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
             let is_icon = tag_low.contains("rel=\"icon\"") || tag_low.contains("rel='icon'") || tag_low.contains("shortcut icon")
             if is_style { dest = "style" }
             else if is_preload {
-                dest = if tag_low.contains("as=\"script\"") { "script" } else if tag_low.contains("as=\"style\"") { "style" } else { "" }
+                // Skip preload as="script" to avoid double-downloading multi-MB JS bundles already fetched by V8 script loader.
+                dest = if tag_low.contains("as=\"style\"") || tag_low.contains("as='style'") { "style" } else { "" }
             } else if is_icon && c_icon == 0 {
                 dest = "image"
                 c_icon += 1
@@ -851,6 +852,15 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
+            } else if req.method == "__SCRIPT__" {
+                if (std.perf.now_ns() - t0) / 1_000_000 < 3500 {
+                    let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                    if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
+                    engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+                    v8bridge.v8_session_resolve_script(sess, req.id, res.ok, target_u, res.html)
+                } else {
+                    v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
+                }
             } else {
                 let res = native_http_request(mut s, req.method, target_u, req_hdrs, req.body, page_url)
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] http ${req.method} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
@@ -966,7 +976,7 @@ fn native_run_v8blood_page(
             if !s_url.is_empty() {
                 ext_fetched += 1
                 let s_res = native_http_request(mut s, "GET", s_url, [], "", page_url)
-                if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 2097152 {
+                if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 12582912 {
                     engine.context_record_network(mut s.native_ctx, s_res.final_url, s_res.status, "application/javascript", s_res.html.len())
                     if is_mod {
                         let r = v8bridge.v8_session_run_script(mut sess, s_res.html, s_res.final_url, true)

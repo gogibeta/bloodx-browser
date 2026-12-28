@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX v0.18.0 proven-cause regression suite (ZERO BLOODX_* env vars).
+"""BloodX v0.19.0 proven-cause regression suite (ZERO BLOODX_* env vars).
 
-Verifies all v0.18.0 live-vs-fixture parity fixes against ./bin/bloodx
+Verifies all v0.19.0 live-vs-fixture parity fixes against ./bin/bloodx
 under a clean environment (`env -i PATH=... HOME=<tmp>`):
   1. Zero-env default EngineMode is NativeOnly (no FALLBACK_UNAVAILABLE).
   2. Zero-env default profile_dir persists cookies.json across processes.
@@ -47,7 +47,7 @@ def test_1_zero_env_native_default():
         r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(tmp), timeout=10)
         assert r.returncode == 0, f"doctor failed: {r.stderr}"
         doc = json.loads(r.stdout.strip().splitlines()[-1])
-        assert doc.get("version") == "0.18.0", f"expected 0.18.0 got {doc.get('version')}"
+        assert doc.get("version") == "0.19.0", f"expected 0.19.0 got {doc.get('version')}"
         assert doc.get("mode") == "NativeOnly", f"expected NativeOnly in clean env, got {doc.get('mode')}"
         assert doc.get("fallback_configured") is False
         # Explicit BLOODX_MODE=auto still works
@@ -224,7 +224,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failed += 1
-    print(f"=== v0.18.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+    print(f"=== v0.17.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
     sys.exit(1 if failed else 0)
 
 

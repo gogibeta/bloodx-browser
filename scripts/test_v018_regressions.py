@@ -99,7 +99,7 @@ def test_2_expanded_subresource_graph():
             if self.path == "/":
                 self.wfile.write(b'''<html><head>
 <link rel="stylesheet" href="/a.css">
-<link rel="preload" as="script" href="/app.js">
+<link rel="preload" as="style" href="/preload.css">
 <link rel="icon" href="/favicon.ico">
 </head><body><img src="/logo.png"><h1>SubGraph</h1></body></html>''')
             else:
@@ -109,7 +109,7 @@ def test_2_expanded_subresource_graph():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             r = subprocess.run([BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"], capture_output=True, text=True, env=clean_env(tmp, {"BLOODX_NET_TRACE": "1"}), timeout=10)
-            for want in ["/a.css", "/app.js"]:
+            for want in ["/a.css", "/preload.css"]:
                 assert want in hits, f"missing subresource {want} in {hits}"
             # Plain-HTTP icon/img are intentionally skipped so slow favicons/images never stall fetch (only fetched on same-origin HTTPS reusing pooled H2).
             assert "/favicon.ico" not in hits and "/logo.png" not in hits, f"plain-HTTP image/icon should be guarded: {hits}"
