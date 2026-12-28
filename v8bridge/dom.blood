@@ -199,7 +199,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
         }
         let is_interactive = nd.tag == "a" || nd.tag == "button" || nd.tag == "input" || nd.tag == "select" || nd.tag == "textarea" || nd.tag == "option" || nd.tag == "form" || nd.tag == "label" || nd.tag == "iframe" || !role_val.is_empty() || !tabindex_val.is_empty()
         let keep = nd.tag != "style" && nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
-        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || !id_val.is_empty() || elems.len() < 260) {
+        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elems.len() < 260) {
             let txt_raw = nd.text.clone()
             if txt_raw.is_empty() && !nd.children.is_empty() {
                 let parts: Vec<str> = []
@@ -233,6 +233,18 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             if has_required { obj = "${obj},\"required\":true" }
             if has_selected { obj = "${obj},\"selected\":true" }
             if has_hidden { obj = "${obj},\"hidden\":true" }
+            if nd.tag.contains("-") && !nd.attrs.is_empty() {
+                let extra_a: Vec<str> = []
+                for a in nd.attrs {
+                    let ak = engine.ascii_lower(a.name)
+                    if !ak.is_empty() && ak != "id" && ak != "class" && ak != "style" && a.value.len() <= 200 {
+                        extra_a.push("\"${json_esc(ak)}\":\"${json_esc(a.value)}\"")
+                    }
+                }
+                if !extra_a.is_empty() {
+                    obj = "${obj},\"attrs\":{${std.text.join(extra_a, ",")}}"
+                }
+            }
             obj = "${obj}}"
             elems.push(obj)
         }
@@ -361,7 +373,7 @@ pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url
     let g = v8_context_global(sess.ctx)
     let v = v8_str_from_utf8(sess.iso, code)
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_mod_src"), v, v8.NONE)
-    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const modUrl = '${json_esc(url)}'; const st = globalThis.__bx_internal_state; const r = st.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete st.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); if (st.moduleCache) st.moduleCache[modUrl] = ns; try { const body = st.transpileModule(src); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', '__bx_meta', body); Promise.resolve(fn(ns, (s) => st.queueImport(s, modUrl), { url: modUrl })).then(() => r.resolve(ns), () => r.resolve(ns)); } catch(e) { st.logs.push('mod_err[' + modUrl + ']: ' + String(e)); r.resolve(ns); } })()"
+    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const modUrl = '${json_esc(url)}'; const st = globalThis.__bx_internal_state; const r = st.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete st.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const body = st.transpileModule(src); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', '__bx_meta', body); Promise.resolve(fn(ns, (s) => st.queueImport(s, modUrl), { url: modUrl })).then(() => { if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); }, (err) => { st.logs.push('mod_run_err[' + modUrl + ']: ' + String(err && err.stack ? err.stack : err)); if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); }); } catch(e) { st.logs.push('mod_err[' + modUrl + ']: ' + String(e)); if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); } })()"
     let _ = v8_eval_script_budgeted(sess.iso, sess.ctx, js, url, sess.budget_ms)
     let _ = v8_run_microtasks(sess.iso)
 }

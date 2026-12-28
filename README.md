@@ -26,10 +26,10 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 9.5 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.5 MB Linux x86-64 binary, ~4.1 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  192 ms median across the 40-site suite; local extraction of 12,000 rows in ~9 ms.
+  221 ms median across the 40-site suite; local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -248,14 +248,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,501,080 B (9.5 MB) |
-| Idle RAM (PSS) | 4,197 KB (~4.2 MB); suite peak sampled PSS ~164.5 MB, suite-end ~51.5 MB |
+| Binary | 9,529,752 B (9.5 MB) |
+| Idle RAM (PSS) | 4,061 KB (~4.1 MB); suite peak sampled PSS ~84.9 MB, suite-end ~50.9 MB |
 | MCP tools | 78 |
-| Native 40-site suite (`BLOODX_MODE=native`, no CDP fallback) | 31 PASS / 1 PARTIAL / 8 FAIL, median 192 ms (p95 6,486 ms), suite-end PSS ~51.5 MB |
+| Native 40-site suite (`BLOODX_MODE=native`, no CDP fallback) | 31 PASS / 1 PARTIAL / 8 FAIL, median 221 ms (p95 4,098 ms), suite-end PSS ~50.9 MB |
 | Google Search | 0/3 SERP (enablejs shell, 133 chars; stock Moli same IP 3/3 SERP) |
-| CreepJS | FP ID rendered in extracted text (~26.0k chars; 13% like headless / 0% headless / 20% stealth) |
+| CreepJS | FP ID rendered in extracted text (~47.2k chars; 13% like headless / 0% headless / 20% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 regressions (0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 + 5/5 regressions (0 failed) |
 
 ## Current limits
 

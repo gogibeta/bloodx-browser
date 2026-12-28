@@ -194,6 +194,23 @@ pub fn jar_cookie_names_redacted(jar: CookieJar, req_host: str, req_path: str, i
     std.text.join(names, ",")
 }
 
+pub fn jar_set_cookie_names_redacted(raw_headers: Vec<str>) -> str {
+    let names: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= raw_headers.len() { break }
+        let parts = raw_headers[i].split(";")
+        if !parts.is_empty() {
+            let first = parts[0].trim()
+            let eq = try { first.find("=")? } catch { _ => first.len() }
+            if eq > 0 && eq < first.len() {
+                names.push(first[0..eq].trim())
+            }
+        }
+        continue(i + 1)
+    }
+    std.text.join(names, ",")
+}
+
 pub fn jar_clear(mut jar: CookieJar) {
     jar.cookies = Vec.new<JarCookie>()
 }
@@ -215,8 +232,10 @@ pub fn jar_from_json(raw: str) -> CookieJar {
         let path = try { c.field("path")?.as_str()? } catch { _ => "/" }
         let secure = try { c.field("secure")?.as_bool()? } catch { _ => false }
         let http_only = try { c.field("http_only")?.as_bool()? } catch { _ => false }
+        let host_only = try { c.field("host_only")?.as_bool()? } catch { _ => false }
+        let same_site = try { c.field("same_site")?.as_str()? } catch { _ => "Lax" }
         if !name.is_empty() && !domain.is_empty() {
-            jar_set_cookie(mut jar, name, value, domain, path, secure, http_only)
+            jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, host_only, same_site)
         }
         continue(i + 1)
     }

@@ -383,12 +383,14 @@ pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site
         NavHeader { name: "Accept", value: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7" },
         NavHeader { name: "Sec-Fetch-Site", value: sec_fetch_site.clone() },
         NavHeader { name: "Sec-Fetch-Mode", value: "navigate" },
-        NavHeader { name: "Sec-Fetch-User", value: "?1" },
-        NavHeader { name: "Sec-Fetch-Dest", value: "document" },
-        NavHeader { name: "Accept-Encoding", value: "gzip, br" },
-        NavHeader { name: "Accept-Language", value: p.accept_language.clone() },
-        NavHeader { name: "Priority", value: "u=0, i" },
     ]
+    if sec_fetch_site == "none" {
+        out.push(NavHeader { name: "Sec-Fetch-User", value: "?1" })
+    }
+    out.push(NavHeader { name: "Sec-Fetch-Dest", value: "document" })
+    out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
+    out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
+    out.push(NavHeader { name: "Priority", value: "u=0, i" })
     if !referer.is_empty() {
         out.push(NavHeader { name: "Referer", value: referer.clone() })
     }

@@ -15,5 +15,6 @@ python3 tests/run_integration_matrix.py
 echo "=== [3/4] MCP 78/78 Smoke Suite (stdio + multi-session HTTP) ==="
 python3 scripts/test_mcp_78.py
 
-echo "=== [4/4] v0.15.0 Proven-Cause Regressions (Subresources, SearchGuard Cookies, TLS1.2, Polymer, Vite ESM) ==="
+echo "=== [4/4] v0.16.0 Proven-Cause Regressions (Subresources, SearchGuard Cookies, TLS1.2, Polymer, Vite ESM) ==="
 python3 scripts/test_v015_regressions.py
+python3 scripts/test_v016_regressions.py

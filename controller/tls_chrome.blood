@@ -494,6 +494,7 @@ fn chrome_tls12_complete(
     priv_arr: [u8; 32],
     pub_vec: [u8],
     mut transcript: Vec<u8>,
+    initial_hs_tail: [u8],
     ja3_hash: str,
     ja4: str,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Clock, std.sys.TlsRoots } {
@@ -506,7 +507,9 @@ fn chrome_tls12_complete(
         else { tls.AeadAlg.ChaCha20Poly1305 }
 
     // 1. Read server plaintext handshake flight: Certificate, ServerKeyExchange, ServerHelloDone
+    // Seed hs_buf with any coalesced handshake bytes that arrived in the ServerHello TLS record (nginx/OpenSSL).
     let hs_buf: Vec<u8> = []
+    loop (ti: u64 = 0) { if ti >= initial_hs_tail.len() { break }; hs_buf.push(initial_hs_tail[ti]); continue(ti + 1) }
     let hs_off: u64 = 0
     let got_cert = false
     let got_ske = false
@@ -739,6 +742,8 @@ fn chrome_tls12_complete(
         let h2_status: u64 = 0
         let h2_hs = ""; let h2_ct = ""; let h2_ce = ""; let h2_loc = ""
         let h2_cookies: Vec<str> = []
+        let rx_win_conn: u64 = 0
+        let rx_win_stream: u64 = 0
         loop (it: u64 = 0) {
             if h2_done || it > 2048 || h2_body.len() > 8388608 { break }
             loop () {
@@ -750,6 +755,9 @@ fn chrome_tls12_complete(
                 if fh.ftype == engine.H2_FRAME_SETTINGS && (fh.flags & engine.H2_FLAG_ACK) == 0u8 {
                     let ack = engine.h2_build_settings_ack()
                     let _ = send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, ack.view_of())
+                } else if fh.ftype == engine.H2_FRAME_PING && (fh.flags & engine.H2_FLAG_ACK) == 0u8 && fh.length == 8 {
+                    let pack = engine.h2_build_ping_ack(rv2[ps..pe])
+                    let _ = send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, pack.view_of())
                 } else if fh.ftype == engine.H2_FRAME_GOAWAY || (fh.ftype == engine.H2_FRAME_RST_STREAM && fh.stream_id == 1) {
                     h2_done = true; break
                 } else if (fh.ftype == engine.H2_FRAME_HEADERS || fh.ftype == engine.H2_FRAME_CONTINUATION) && fh.stream_id == 1 {
@@ -786,7 +794,21 @@ ${hl}"; h2_hdr_parsed = true }
                 } else if fh.ftype == engine.H2_FRAME_DATA && fh.stream_id == 1 {
                     let ds = ps; let de = pe
                     if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && ds < de { let pad = rv2[ds].to_u64(); ds += 1; if de >= ds + pad { de -= pad } }
-                    if de > ds { h2_body.push_bytes(rv2[ds..de]) }
+                    if de > ds {
+                        h2_body.push_bytes(rv2[ds..de])
+                        rx_win_conn += fh.length
+                        rx_win_stream += fh.length
+                        if rx_win_conn >= 65536 {
+                            let w0 = engine.h2_build_window_update(0, rx_win_conn)
+                            let _ = send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, w0.view_of())
+                            rx_win_conn = 0
+                        }
+                        if rx_win_stream >= 65536 {
+                            let w1 = engine.h2_build_window_update(1, rx_win_stream)
+                            let _ = send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, w1.view_of())
+                            rx_win_stream = 0
+                        }
+                    }
                     if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 { h2_done = true; break }
                 }
             }
@@ -975,6 +997,13 @@ pub fn chrome_https_request(
     }
     let sh = sh_rec.payload
     let sh_msg_len = (sh[1].to_u64() << 16) | (sh[2].to_u64() << 8) | sh[3].to_u64()
+    loop (sh_fi: u64 = 0) {
+        if sh.len() >= 4 + sh_msg_len || sh_fi >= 8 { break }
+        let more_sh = read_tls_record(fd, mut rx, mut rx_pos)
+        if !more_sh.ok || more_sh.ctype != 0x16 { break }
+        loop (mi: u64 = 0) { if mi >= more_sh.payload.len() { break }; sh.push(more_sh.payload[mi]); continue(mi + 1) }
+        continue(sh_fi + 1)
+    }
     if 4 + sh_msg_len > sh.len() {
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_SH_TRUNC", "truncated ServerHello", true)
@@ -987,14 +1016,14 @@ pub fn chrome_https_request(
     // Parse ServerHello fields
     let sh_sid_len = sh[38].to_u64()
     let cpos = 39 + sh_sid_len
-    if cpos + 5 > 4 + sh_msg_len {
+    if cpos + 3 > 4 + sh_msg_len {
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_SH_FMT", "malformed ServerHello", true)
     }
     let cipher = (sh[cpos].to_u64() << 8) | sh[cpos + 1].to_u64()
     let cipher_hex = "0x${engine.bytes_to_hex([sh[cpos], sh[cpos + 1]])}"
-    let ext_len = (sh[cpos + 3].to_u64() << 8) | sh[cpos + 4].to_u64()
-    let epos = cpos + 5
+    let ext_len: u64 = if cpos + 5 <= 4 + sh_msg_len { (sh[cpos + 3].to_u64() << 8) | sh[cpos + 4].to_u64() } else { 0 }
+    let epos = if cpos + 5 <= 4 + sh_msg_len { cpos + 5 } else { cpos + 3 }
     let eend = epos + ext_len
     if eend > 4 + sh_msg_len {
         std.sys.Net.close_quiet(move fd)
@@ -1039,11 +1068,13 @@ pub fn chrome_https_request(
         loop (i: u64 = 0) { if i >= 4 + sh_msg_len { break }; transcript.push(sh[i]); continue(i + 1) }
         let srv_rand: Vec<u8> = []
         loop (i: u64 = 6) { if i >= 38 { break }; srv_rand.push(sh[i]); continue(i + 1) }
+        let sh_tail: Vec<u8> = []
+        loop (ti: u64 = 4 + sh_msg_len) { if ti >= sh.len() { break }; sh_tail.push(sh[ti]); continue(ti + 1) }
         return chrome_tls12_complete(
             move fd, mut rx, mut rx_pos, host, host_header, method_up, path, headers, body,
             verify_certs, cipher, cipher_hex, use_ems, sh_alpn,
             rand32.view_of(), srv_rand.view_of(), priv_arr, pub_vec.view_of(),
-            mut transcript, fp.ja3_hash, fp.ja4
+            mut transcript, sh_tail.view_of(), fp.ja3_hash, fp.ja4
         )
     }
     if !is_tls13 || !got_x25519 || (cipher != 0x1301 && cipher != 0x1302 && cipher != 0x1303) {

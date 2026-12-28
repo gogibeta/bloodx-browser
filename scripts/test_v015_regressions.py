@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.15.0 Proven-Cause Regression Suite.
+"""BloodX v0.16.0 Proven-Cause Regression Suite.
 Tests all 5 proven causes from bloodx-v014-test-20261228.md:
   1. Subresource non-blocking extraction & lossless static DOM text (no 160-char truncation)
   2. Google SearchGuard captured-fixture multi-hop cookie replay (HttpOnly NID + Path=/search SG_SS on /search?q=...)
@@ -86,7 +86,7 @@ try:
     final_hop = sg_hops[-1] if sg_hops else {}
     ok_sg = d.get("status") == 200 and d.get("title") == "rust - Google Search" and "SG_SS" in final_hop.get("cookie_names", []) and "NID" in final_hop.get("cookie_names", []) and final_hop.get("sfs") == "same-origin"
     with open(os.path.join(EV_DIR, "google_sameip.log"), "w") as f:
-        f.write("=== BloodX v0.15.0 SearchGuard Captured-Fixture Multi-Hop Cookie Replay ===\n")
+        f.write("=== BloodX v0.16.0 SearchGuard Captured-Fixture Multi-Hop Cookie Replay ===\n")
         f.write("Note: live google.com/search is blocked by sandbox policy; this fixture replays the exact\n")
         f.write("302 enablejs + HttpOnly NID + Path=/search SG_SS + same-origin JS redirect chain.\n\n")
         f.write("HOPS:\n" + json.dumps(sg_hops, indent=2) + "\n\n")
@@ -96,7 +96,7 @@ finally:
     srv2.shutdown()
 
 # --- 3. Nginx TLS 1.2 (ECDSA X25519 + ECDSA P-256 + RSA) + TLS 1.3 JA4 unchanged ---
-tls_log_lines = ["=== BloodX v0.15.0 Nginx TLS 1.2 + TLS 1.3 JA4 Verification ==="]
+tls_log_lines = ["=== BloodX v0.16.0 Nginx TLS 1.2 + TLS 1.3 JA4 Verification ==="]
 with tempfile.TemporaryDirectory() as td:
     for label, kcmd, extra in [
         ("tls12_ecdsa_x25519", ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"], ["-tls1_2", "-groups", "X25519"]),

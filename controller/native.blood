@@ -40,13 +40,18 @@ fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOu
     }
 }
 
-fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str) -> FetchOutcome needs { std.sys.Net } {
+fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str) -> FetchOutcome needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
     let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
         _ => return fetch_fail(parts.path, "NATIVE_CONNECT_FAILED", "native tcp connect failed to ${parts.host_header}", true)
     }
+    let jar_before = s.cookie_jar.cookies.len()
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, false)
+    if net_trace_enabled() {
+        let ck_names = engine.jar_cookie_names_redacted(s.cookie_jar, parts.host, parts.path, false)
+        std.sys.Stdio.eprintln("[net-trace] req transport=plain GET http://${parts.host_header}${parts.path} sfs=${sec_fetch_site} ref=${referer} jar_before=${std.text.show(jar_before)} cookies=[${ck_names}]")
+    }
     let req = engine.build_http_request_cookie(parts, s.profile, ck, referer, sec_fetch_site)
     let sent = try {
         std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
@@ -93,14 +98,21 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, 
     }
     // Extract Set-Cookie headers from raw header lines
     let hlines = hdr_str.lines()
+    let raw_sc: Vec<str> = []
     loop (hi: u64 = 0) {
         if hi >= hlines.len() { break }
         let hl = hlines[hi].trim()
         let hlow = engine.ascii_lower(hl)
         if hlow.starts_with("set-cookie:") && hl.len() > 11 {
-            engine.jar_ingest_set_cookie(mut s.cookie_jar, hl[11..hl.len()].trim(), parts.host)
+            let scv = hl[11..hl.len()].trim()
+            raw_sc.push(scv.clone())
+            engine.jar_ingest_set_cookie(mut s.cookie_jar, scv, parts.host)
         }
         continue(hi + 1)
+    }
+    if net_trace_enabled() {
+        let sc_names = engine.jar_set_cookie_names_redacted(raw_sc)
+        std.sys.Stdio.eprintln("[net-trace] resp transport=plain status=${std.text.show(resp_hdr.status)} set_cookies=[${sc_names}] loc=${resp_hdr.location} jar_after=${std.text.show(s.cookie_jar.cookies.len())}")
     }
     let body_start = if sep + 4 <= rv.len() { sep + 4 } else { rv.len() }
     let body_bytes = std.bytes.Bytes.with_capacity(rv.len() - body_start)
@@ -184,11 +196,12 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
+    let jar_before = s.cookie_jar.cookies.len()
     if net_trace_enabled() {
         let hnames: Vec<str> = []
         loop (hi: u64 = 0) { if hi >= hdrs.len() { break }; hnames.push(hdrs[hi].name.clone()); continue(hi + 1) }
         let ck_names = engine.jar_cookie_names_redacted(s.cookie_jar, parts.host, parts.path, is_https)
-        std.sys.Stdio.eprintln("[net-trace] GET ${url} sfs=${sec_fetch_site} ref=${referer} cookies=[${ck_names}] hdr_order=[${std.text.join(hnames, ",")}]")
+        std.sys.Stdio.eprintln("[net-trace] req transport=chrome GET ${url} sfs=${sec_fetch_site} ref=${referer} jar_before=${std.text.show(jar_before)} cookies=[${ck_names}] hdr_order=[${std.text.join(hnames, ",")}]")
     }
     // Default live HTTPS transport: BloodX Chrome-cohort TLS 1.3 (GREASE, Chrome ciphers/extensions,
     // real X25519 key share, honest http/1.1 ALPN, full X.509 + CertificateVerify + Finished MAC).
@@ -211,6 +224,10 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
                 engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], parts.host)
                 continue(ci + 1)
             }
+            if net_trace_enabled() {
+                let sc_names = engine.jar_set_cookie_names_redacted(cr.set_cookies)
+                std.sys.Stdio.eprintln("[net-trace] resp transport=chrome alpn=${cr.alpn} status=${std.text.show(cr.status)} set_cookies=[${sc_names}] loc=${cr.location} jar_after=${std.text.show(s.cookie_jar.cookies.len())}")
+            }
             let body_str = decode_http_body(cr.body, cr.content_encoding)
             if cr.status == 403 || cr.status == 429 {
                 // Some CDNs challenge the Chrome-cohort TLS fingerprint when the
@@ -232,6 +249,9 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
                 }
             }
         }
+        if !cr.ok && net_trace_enabled() {
+            std.sys.Stdio.eprintln("[net-trace] err transport=chrome code=${cr.err_code} detail=${cr.err_detail} fb=${std.text.show(cr.fallback_to_legacy)}")
+        }
         if !cr.ok && !cr.fallback_to_legacy {
             return fetch_fail(url, cr.err_code, cr.err_detail, true)
         }
@@ -252,6 +272,10 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
         if ci >= set_cookies.len() { break }
         engine.jar_ingest_set_cookie(mut s.cookie_jar, set_cookies[ci], parts.host)
         continue(ci + 1)
+    }
+    if net_trace_enabled() {
+        let sc_names = engine.jar_set_cookie_names_redacted(set_cookies)
+        std.sys.Stdio.eprintln("[net-trace] resp transport=legacy status=${std.text.show(resp.status)} set_cookies=[${sc_names}] jar_after=${std.text.show(s.cookie_jar.cookies.len())}")
     }
     let loc = match resp.header("location") {
         .Some(l) => l,
@@ -765,12 +789,18 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
 fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 24 || total_reqs >= 48 { break }
+        if round >= 48 || total_reqs >= 96 { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        let pre_ck = v8bridge.v8_session_take_cookies(sess)
+        loop (pci: u64 = 0) {
+            if pci >= pre_ck.len() { break }
+            engine.jar_ingest_set_cookie(mut s.cookie_jar, pre_ck[pci], engine.parse_url(page_url).host)
+            continue(pci + 1)
+        }
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 48 { break }
+            if pi >= reqs.len() || total_reqs >= 96 { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -937,12 +967,12 @@ fn native_run_v8blood_page(
     v8bridge.v8_session_drain_event_loop(mut sess, true, 64)
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 24 || total_reqs >= 48 { break }
+        if round >= 48 || total_reqs >= 96 { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 48 { break }
+            if pi >= reqs.len() || total_reqs >= 96 { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -977,6 +1007,10 @@ fn native_run_v8blood_page(
         continue(jci + 1)
     }
     let js_nav = v8bridge.v8_session_take_nav_url(sess)
+    if net_trace_enabled() {
+        let jck_names = engine.jar_set_cookie_names_redacted(js_cookies)
+        std.sys.Stdio.eprintln("[net-trace] js-post url=${page_url} js_cookies=[${jck_names}] jar_after_js=${std.text.show(s.cookie_jar.cookies.len())} nav=${js_nav}")
+    }
     let muts = v8bridge.v8_session_sync_to_doc(sess, mut doc)
     s.native_ctx.contexts[active_idx].doc = doc
     if js_trace { let logs = v8bridge.v8_session_take_logs(sess); std.sys.Stdio.eprintln("[v8blood-trace] post-drain muts=${std.text.show(muts)} cookies=${std.text.show(js_cookies.len())} nav=${js_nav} logs=${logs}") }
@@ -987,7 +1021,7 @@ fn native_run_v8blood_page(
     js_nav
 }
 
-pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
     let target = normalize_nav_url(url)
     if smart {
         let (tier, reason) = engine.desired_tier(s.router, target, false)
@@ -1049,6 +1083,9 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
         break
     }
+    if !s.profile_dir.is_empty() && !s.cookie_jar.cookies.is_empty() {
+        let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_to_json(s.cookie_jar))?; true } catch { _ => false }
+    }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
@@ -1087,7 +1124,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.15.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.16.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools

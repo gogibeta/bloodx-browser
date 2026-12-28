@@ -64,7 +64,7 @@ Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven
 - Single-source-of-truth Chrome version (`__cfg.chromeMajor`/`__cfg.chromeFullVersion`), `window.chrome`, 5 PDF plugins/mimeTypes, `NetworkInformation.downlinkMax`, non-Proxy `iframe.contentWindow`, and Muse-style `__state.agentSnapshot`/`__state.agentAction` engine.
 
 
-## v0.15.0 Updates
+## v0.16.0 Updates
 - Conditional `serializeDom()` sync: only runs when `__bx_internal_state.mutated === true` (resets `mutated = false` after initial DOM hydration so unmodified static pages never truncate).
 - Full Web Components prototype chains (`CustomElementRegistry`, `HTMLTemplateElement`, `CDATASection`, `ProcessingInstruction`, `Window instanceof EventTarget`, `HTMLDocument instanceof Node`).
 - Base-URL-aware ESM graph loader with RFC 3986 `../` normalization, `import.meta.url`, compact no-space `import`/`export` syntax, and module namespace caching.

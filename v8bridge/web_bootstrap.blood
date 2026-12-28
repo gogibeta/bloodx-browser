@@ -183,6 +183,39 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const __elementsById = Object.create(null);
   const __allElements = [];
 
+  let __bootDone = false;
+  function __indexSubtreeIds(node) {
+    if (!node) return;
+    if (node.nodeType === 1 && node._attrs && node._attrs.id) {
+      __elementsById[node._attrs.id] = node;
+    }
+    const kids = node.childNodes;
+    if (kids && kids.length) {
+      for (let i = 0; i < kids.length; i++) __indexSubtreeIds(kids[i]);
+    }
+  }
+  function __fireAttrChanged(el, key, oldV, newV) {
+    if (oldV === newV || !el || typeof el.attributeChangedCallback !== "function") return;
+    const ctor = el.constructor;
+    const obs = ctor && Array.isArray(ctor.observedAttributes) ? ctor.observedAttributes : null;
+    if (!obs) return;
+    if (obs.indexOf(key) >= 0 || obs.some(a => String(a).toLowerCase() === key)) {
+      try { el.attributeChangedCallback(key, oldV, newV); } catch (e) { __state.logs.push("ce_attr_err: " + String(e)); }
+    }
+  }
+  function __onNodeAttached(parent, child) {
+    if (!__bootDone || !parent || !parent.isConnected || !child || child.nodeType !== 1) return;
+    if (typeof child.connectedCallback === "function") {
+      try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err: " + String(e)); }
+    }
+    if (child.tagName === "LINK" || child.tagName === "IMG") {
+      queueMicrotask(() => {
+        const ev = new Event("load");
+        if (typeof child.onload === "function") { try { child.onload(ev); } catch (_) {} }
+        child.dispatchEvent(ev);
+      });
+    }
+  }
   class Node extends EventTarget {
     constructor(nodeType, nodeName) {
       super();
@@ -239,8 +272,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.push(child);
+      __indexSubtreeIds(child);
       __state.mutated = true;
       __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
+      __onNodeAttached(this, child);
       return child;
     }
     insertBefore(child, ref) {
@@ -263,6 +298,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this.childNodes.splice(idx, 0, child);
       __state.mutated = true;
       __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
+      __onNodeAttached(this, child);
       return child;
     }
     removeChild(child) {
@@ -298,7 +334,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           const kids = n.childNodes.slice();
           for (const k of kids) {
             k.parentNode = this;
-            if (k.id) __elementsById[k.id] = k;
+            __indexSubtreeIds(k);
             if (k._innerHTML && k.childNodes.length === 0) k.innerHTML = k._innerHTML;
           }
           if (idx >= 0) this.childNodes.splice(idx, 1, ...kids);
@@ -322,7 +358,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return false;
     }
     cloneNode(deep) {
-      const c = this.nodeType === 3 ? new TextNode(this._text) : new Element(this.tagName || this.nodeName, "", 0);
+      if (this.nodeType === 3) return new Text(this.data != null ? this.data : this._text);
+      if (this.nodeType === 8) return new Comment(this.data != null ? this.data : this._text);
+      const c = new Element(this.tagName || this.nodeName, "", 0);
       if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
       if (this.className) c.className = this.className;
       c._text = this._text;
@@ -333,9 +371,15 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return c;
     }
     get textContent() {
-      if (this.nodeType === 3) return this._text;
+      if (this.nodeType === 3) return this.data != null ? this.data : this._text;
+      if (this.nodeType === 8) return this.data != null ? this.data : "";
       if (this.childNodes.length === 0) return this._text || "";
-      return this.childNodes.map(c => c.textContent).join("");
+      let out = "";
+      for (let i = 0; i < this.childNodes.length; i++) {
+        const c = this.childNodes[i];
+        if (c.nodeType !== 8) out += c.textContent;
+      }
+      return out;
     }
     set textContent(v) {
       this._text = String(v == null ? "" : v);
@@ -410,11 +454,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     setAttribute(k, v) {
       const key = String(k).toLowerCase();
       const oldV = key in this._attrs ? this._attrs[key] : null;
-      this._attrs[key] = String(v);
-      if (key === "id") __elementsById[String(v)] = this;
-      if (key.startsWith("data-")) this.dataset[key.slice(5)] = String(v);
+      const newV = String(v);
+      this._attrs[key] = newV;
+      if (key === "id") __elementsById[newV] = this;
+      if (key.startsWith("data-")) this.dataset[key.slice(5)] = newV;
       __state.mutated = true;
       __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
+      __fireAttrChanged(this, key, oldV, newV);
     }
     attachShadow(init) {
       const sr = new DocumentFragment();
@@ -425,7 +471,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
     getAttribute(k) { const key = String(k).toLowerCase(); return key in this._attrs ? this._attrs[key] : null; }
     hasAttribute(k) { return String(k).toLowerCase() in this._attrs; }
-    removeAttribute(k) { delete this._attrs[String(k).toLowerCase()]; }
+    removeAttribute(k) {
+      const key = String(k).toLowerCase();
+      const oldV = key in this._attrs ? this._attrs[key] : null;
+      delete this._attrs[key];
+      if (oldV !== null) {
+        __state.mutated = true;
+        __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
+        __fireAttrChanged(this, key, oldV, null);
+      }
+    }
     get innerHTML() { return this._innerHTML || this.textContent; }
     set innerHTML(v) {
       const s = String(v == null ? "" : v);
@@ -433,7 +488,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this._text = s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
       this.childNodes.length = 0;
       __state.mutated = true;
-      if (this.tagName === "TEMPLATE") return;
+      if (this.tagName === "TEMPLATE") { this._content = __parseHtmlFragment(s); return; }
       if (this.id || this === __body) {
         __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: s });
       }
@@ -487,6 +542,29 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     insertAdjacentHTML(pos, html) {
       const s = String(html || "");
       this.innerHTML = (this._innerHTML || "") + s;
+    }
+    scrollTo(xOrOpts, y) {
+      if (xOrOpts && typeof xOrOpts === "object") {
+        if (xOrOpts.left != null && !isNaN(Number(xOrOpts.left))) this.scrollLeft = Math.max(0, Number(xOrOpts.left));
+        if (xOrOpts.top != null && !isNaN(Number(xOrOpts.top))) this.scrollTop = Math.max(0, Number(xOrOpts.top));
+      } else {
+        if (xOrOpts != null && !isNaN(Number(xOrOpts))) this.scrollLeft = Math.max(0, Number(xOrOpts));
+        if (y != null && !isNaN(Number(y))) this.scrollTop = Math.max(0, Number(y));
+      }
+    }
+    scroll(xOrOpts, y) { this.scrollTo(xOrOpts, y); }
+    scrollBy(xOrOpts, y) {
+      if (xOrOpts && typeof xOrOpts === "object") {
+        const dl = xOrOpts.left != null && !isNaN(Number(xOrOpts.left)) ? Number(xOrOpts.left) : 0;
+        const dt = xOrOpts.top != null && !isNaN(Number(xOrOpts.top)) ? Number(xOrOpts.top) : 0;
+        this.scrollLeft = Math.max(0, (this.scrollLeft || 0) + dl);
+        this.scrollTop = Math.max(0, (this.scrollTop || 0) + dt);
+      } else {
+        const dl = xOrOpts != null && !isNaN(Number(xOrOpts)) ? Number(xOrOpts) : 0;
+        const dt = y != null && !isNaN(Number(y)) ? Number(y) : 0;
+        this.scrollLeft = Math.max(0, (this.scrollLeft || 0) + dl);
+        this.scrollTop = Math.max(0, (this.scrollTop || 0) + dt);
+      }
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     matches(sel) {
@@ -588,25 +666,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     toDataURL() { return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="; }
     get content() {
       if (this.tagName !== "TEMPLATE") return null;
-      const f = new DocumentFragment();
-      const s = String(this._innerHTML || "").trim();
-      if (s) {
-        const m = s.match(/^<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/);
-        let tag = "DIV", id = "", cls = "";
-        if (m) {
-          tag = m[1];
-          const idM = m[2].match(/\\bid=["']([^"']+)["']/);
-          const clsM = m[2].match(/\\bclass=["']([^"']+)["']/);
-          if (idM) id = idM[1];
-          if (clsM) cls = clsM[1];
-        }
-        const d = new Element(tag, "", 0); if (id) d._attrs.id = id;
-        if (cls) d.className = cls;
-        d._innerHTML = s;
-        d._text = s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
-        f.appendChild(d);
-      }
-      return f;
+      if (!this._content) this._content = __parseHtmlFragment(this._innerHTML || "");
+      return this._content;
     }
     get contentDocument() {
       if (this.tagName !== "IFRAME") return null;
@@ -682,10 +743,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
   }
   class CharacterData extends Node {
-    constructor(type, name, data) { super(type, name); this.data = String(data || ""); }
+    constructor(type, name, data) { super(type, name); const s = String(data == null ? "" : data); this.data = s; this._text = s; }
     get length() { return this.data.length; }
+    get nodeValue() { return this.data; }
+    set nodeValue(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; }
     get textContent() { return this.data; }
-    set textContent(v) { this.data = String(v || ""); }
+    set textContent(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; }
+    cloneNode() { return this.nodeType === 8 ? new Comment(this.data) : new Text(this.data); }
   }
   class Text extends CharacterData { constructor(d) { super(3, "#text", d); } }
   class Comment extends CharacterData { constructor(d) { super(8, "#comment", d); } }
@@ -714,6 +778,89 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     append(...nodes) { for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n); }
     querySelector(s) { return document.querySelector(s); }
     querySelectorAll(s) { return document.querySelectorAll(s); }
+  }
+  const __voidTags = new Set(["AREA","BASE","BR","COL","EMBED","HR","IMG","INPUT","LINK","META","PARAM","SOURCE","TRACK","WBR"]);
+  function __parseHtmlFragment(html) {
+    const frag = new DocumentFragment();
+    const s = String(html || "");
+    if (!s) return frag;
+    const stack = [frag];
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      const lt = s.indexOf("<", i);
+      if (lt < 0) {
+        const txt = s.slice(i);
+        if (txt) stack[stack.length - 1].appendChild(new Text(txt));
+        break;
+      }
+      if (lt > i) {
+        stack[stack.length - 1].appendChild(new Text(s.slice(i, lt)));
+      }
+      if (s.startsWith("<!--", lt)) {
+        const end = s.indexOf("-->", lt + 4);
+        if (end < 0) {
+          stack[stack.length - 1].appendChild(new Comment(s.slice(lt + 4)));
+          break;
+        }
+        stack[stack.length - 1].appendChild(new Comment(s.slice(lt + 4, end)));
+        i = end + 3;
+        continue;
+      }
+      if (s.startsWith("<!", lt)) {
+        const end = s.indexOf(">", lt + 2);
+        if (end < 0) break;
+        stack[stack.length - 1].appendChild(new Comment(s.slice(lt + 2, end)));
+        i = end + 1;
+        continue;
+      }
+      const gt = s.indexOf(">", lt + 1);
+      if (gt < 0) {
+        stack[stack.length - 1].appendChild(new Text(s.slice(lt)));
+        break;
+      }
+      const inner = s.slice(lt + 1, gt).trim();
+      i = gt + 1;
+      if (!inner) continue;
+      if (inner[0] === "/") {
+        const closeTag = inner.slice(1).trim().toUpperCase();
+        for (let j = stack.length - 1; j >= 1; j--) {
+          if (stack[j].tagName === closeTag) { stack.length = j; break; }
+        }
+        continue;
+      }
+      const selfClose = inner.endsWith("/");
+      const body = selfClose ? inner.slice(0, -1).trim() : inner;
+      const sp = body.search(/[\\s/]/);
+      const rawTag = sp < 0 ? body : body.slice(0, sp);
+      const attrStr = sp < 0 ? "" : body.slice(sp);
+      const upTag = rawTag.toUpperCase();
+      const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : new Element(rawTag, "", 0);
+      if (attrStr) {
+        const re = /([a-zA-Z0-9_:@.-]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+)))?/g;
+        let am;
+        while ((am = re.exec(attrStr)) !== null) {
+          const ak = am[1].toLowerCase();
+          const av = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : ""));
+          el._attrs[ak] = av;
+          if (ak === "class") el.className = av;
+        }
+      }
+      stack[stack.length - 1].appendChild(el);
+      if (!selfClose && !__voidTags.has(upTag)) {
+        if (upTag === "TEMPLATE") {
+          const endT = s.toLowerCase().indexOf("</template>", i);
+          if (endT >= 0) {
+            el._innerHTML = s.slice(i, endT);
+            el._content = __parseHtmlFragment(el._innerHTML);
+            i = endT + 11;
+          }
+        } else {
+          stack.push(el);
+        }
+      }
+    }
+    return frag;
   }
 
   const __docEl = new Element("HTML", "", 1);
@@ -753,6 +900,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (item.required) { el._attrs.required = ""; el.required = true; }
         if (item.selected) { el._attrs.selected = ""; el.selected = true; }
         if (item.hidden) { el._attrs.hidden = ""; el.hidden = true; }
+        if (item.attrs && typeof item.attrs === "object") {
+          for (const ak of Object.keys(item.attrs)) el._attrs[ak] = String(item.attrs[ak]);
+        }
       }
       if (item.domId) __nodesByDomId[item.domId] = el;
       if (item.scriptIdx != null && item.scriptIdx >= 0) __scriptsByIdx[item.scriptIdx] = el;
@@ -807,8 +957,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return el;
     },
     createElementNS(ns, t) { return new Element(t, "", 0); },
-    createTextNode(t) { const n = new Node(3, "#text"); n._text = String(t == null ? "" : t); return n; },
+    createTextNode(t) { return new Text(t == null ? "" : String(t)); },
+    createComment(t) { return new Comment(t == null ? "" : String(t)); },
     createDocumentFragment() { return new DocumentFragment(); },
+    scrollingElement: __docEl,
     importNode(node, deep) { return node && node.cloneNode ? node.cloneNode(!!deep) : new Element("DIV", "", 0); },
     adoptNode(node) { return node; },
     createTreeWalker(root, whatToShow, filter) {
@@ -891,8 +1043,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       set(v) {
         const s = String(v);
         __state.cookiesWritten.push(s);
-        const pair = s.split(";")[0].trim();
-        if (pair) __cookieJarStr = __cookieJarStr ? (__cookieJarStr + "; " + pair) : pair;
+        const parts = s.split(";");
+        const pair = parts[0].trim();
+        const eq = pair.indexOf("=");
+        if (eq <= 0) return;
+        const cname = pair.slice(0, eq).trim();
+        const low = s.toLowerCase();
+        const expired = /max-age\\s*=\\s*-?0\\b/.test(low) || /expires\\s*=[^;]*(1970|1990|1999|2000)/.test(low);
+        const cur = __cookieJarStr ? __cookieJarStr.split(";").map(x => x.trim()).filter(Boolean) : [];
+        const kept = cur.filter(x => { const e = x.indexOf("="); return e <= 0 || x.slice(0, e).trim() !== cname; });
+        if (!expired) kept.push(pair);
+        __cookieJarStr = kept.join("; ");
       },
       configurable: true
     },
@@ -1316,6 +1477,62 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     return { contentType: "multipart/form-data; boundary=" + b, body: out };
   }
 
+  class Headers {
+    constructor(init) {
+      this._m = new Map();
+      if (init instanceof Headers) { init.forEach((v, k) => this.append(k, v)); }
+      else if (Array.isArray(init)) { for (const p of init) if (p && p.length >= 2) this.append(p[0], p[1]); }
+      else if (init && typeof init === "object") { for (const k of Object.keys(init)) this.set(k, init[k]); }
+    }
+    get(k) { const v = this._m.get(String(k).toLowerCase()); return v === undefined ? null : v; }
+    has(k) { return this._m.has(String(k).toLowerCase()); }
+    set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+    append(k, v) { const lk = String(k).toLowerCase(); const cur = this._m.get(lk); this._m.set(lk, cur !== undefined ? (cur + ", " + String(v)) : String(v)); }
+    delete(k) { this._m.delete(String(k).toLowerCase()); }
+    forEach(cb, ta) { this._m.forEach((v, k) => cb.call(ta, v, k, this)); }
+    keys() { return this._m.keys(); }
+    values() { return this._m.values(); }
+    entries() { return this._m.entries(); }
+    [Symbol.iterator]() { return this._m.entries(); }
+  }
+  class Request {
+    constructor(input, init) {
+      const o = init || {};
+      if (input instanceof Request) {
+        this.url = input.url;
+        this.method = String(o.method || input.method || "GET").toUpperCase();
+        this.headers = new Headers(o.headers || input.headers);
+        this.body = o.body !== undefined ? o.body : input.body;
+      } else {
+        this.url = __parseUrl(String(input || ""), location.href).href;
+        this.method = String(o.method || "GET").toUpperCase();
+        this.headers = new Headers(o.headers);
+        this.body = o.body !== undefined ? o.body : null;
+      }
+      this.credentials = o.credentials || "same-origin";
+      this.mode = o.mode || "cors";
+      this.signal = o.signal || null;
+    }
+    clone() { return new Request(this); }
+  }
+  class Response {
+    constructor(body, init) {
+      const o = init || {};
+      this._body = body == null ? "" : String(body);
+      this.status = o.status != null ? Number(o.status) : 200;
+      this.statusText = o.statusText || (this.status === 200 ? "OK" : "");
+      this.ok = this.status >= 200 && this.status < 300;
+      this.headers = new Headers(o.headers);
+      this.url = o.url || "";
+      this.type = "basic";
+      this.bodyUsed = false;
+    }
+    text() { this.bodyUsed = true; return Promise.resolve(this._body); }
+    json() { this.bodyUsed = true; return Promise.resolve(JSON.parse(this._body || "{}")); }
+    arrayBuffer() { this.bodyUsed = true; return Promise.resolve(new TextEncoder().encode(this._body).buffer); }
+    blob() { this.bodyUsed = true; return Promise.resolve(new Blob([this._body], { type: this.headers.get("content-type") || "" })); }
+    clone() { return new Response(this._body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url }); }
+  }
   function fetch(input, init) {
     const url = typeof input === "string" ? input : (input && input.url ? input.url : String(input));
     const method = (init && init.method) ? String(init.method).toUpperCase() : "GET";
@@ -1470,12 +1687,20 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         const ws = __customElWaiters[k].splice(0);
         for (const r of ws) r(ctor);
       }
+      const obs = Array.isArray(ctor && ctor.observedAttributes) ? ctor.observedAttributes : [];
       for (const el of __allElements) {
         if (el.tagName && el.tagName.toLowerCase() === k && ctor && ctor.prototype) {
           try {
             Object.setPrototypeOf(el, ctor.prototype);
-            if (typeof el.connectedCallback === "function") el.connectedCallback();
-          } catch (_) {}
+            if (typeof el.attributeChangedCallback === "function" && obs.length) {
+              for (const ak of obs) {
+                if (el._attrs && ak in el._attrs) el.attributeChangedCallback(ak, null, el._attrs[ak]);
+              }
+            }
+            if (typeof el.connectedCallback === "function" && el.isConnected) el.connectedCallback();
+          } catch (e) {
+            __state.logs.push("ce_err[" + k + "]: " + String(e));
+          }
         }
       }
     }
@@ -1490,7 +1715,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const k = root.tagName ? root.tagName.toLowerCase() : "";
       const ctor = __customEls[k];
       if (ctor && ctor.prototype) {
-        try { Object.setPrototypeOf(root, ctor.prototype); if (typeof root.connectedCallback === "function") root.connectedCallback(); } catch (_) {}
+        try {
+          Object.setPrototypeOf(root, ctor.prototype);
+          const obs = Array.isArray(ctor.observedAttributes) ? ctor.observedAttributes : [];
+          if (typeof root.attributeChangedCallback === "function" && obs.length) {
+            for (const ak of obs) {
+              const lk = String(ak).toLowerCase();
+              if (root._attrs && lk in root._attrs) root.attributeChangedCallback(lk, null, root._attrs[lk]);
+            }
+          }
+          if (typeof root.connectedCallback === "function") root.connectedCallback();
+        } catch (e) { __state.logs.push("ce_upg_err: " + String(e)); }
       }
     }
   }
@@ -1524,10 +1759,18 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
     }
     get(k) { const f = this._m.find(p => p[0] === k); return f ? f[1] : null; }
-    has(k) { return this._m.some(p => p[0] === k); }
+    getAll(k) { return this._m.filter(p => p[0] === k).map(p => p[1]); }
+    has(k, v) { return v === undefined ? this._m.some(p => p[0] === k) : this._m.some(p => p[0] === k && p[1] === String(v)); }
     set(k, v) { this.delete(k); this._m.push([String(k), String(v)]); }
     append(k, v) { this._m.push([String(k), String(v)]); }
-    delete(k) { this._m = this._m.filter(p => p[0] !== k); }
+    delete(k, v) { this._m = v === undefined ? this._m.filter(p => p[0] !== k) : this._m.filter(p => !(p[0] === k && p[1] === String(v))); }
+    sort() { this._m.sort((a, b) => a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0)); }
+    get size() { return this._m.length; }
+    keys() { return this._m.map(p => p[0])[Symbol.iterator](); }
+    values() { return this._m.map(p => p[1])[Symbol.iterator](); }
+    entries() { return this._m.map(p => [p[0], p[1]])[Symbol.iterator](); }
+    forEach(cb, thisArg) { for (const p of this._m) cb.call(thisArg, p[1], p[0], this); }
+    [Symbol.iterator]() { return this.entries(); }
     toString() { return this._m.map(p => encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1])).join("&"); }
   }
 
@@ -1560,6 +1803,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   function setInterval(fn, ms) { return setTimeout(fn, ms); }
   function clearInterval(id) { clearTimeout(id); }
   function requestAnimationFrame(fn) { return setTimeout(() => fn(performance.now()), 0); }
+  function requestIdleCallback(fn) { return setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 0); }
+  function cancelIdleCallback(id) { clearTimeout(id); }
+  const queueMicrotask = typeof globalThis.queueMicrotask === "function" ? globalThis.queueMicrotask : (fn) => Promise.resolve().then(fn);
   function cancelAnimationFrame(id) { clearTimeout(id); }
 
   const console = {
@@ -1583,8 +1829,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     function walk(node) {
       if (!node || seen.has(node)) return;
       seen.add(node);
+      if (node.nodeType === 8) return;
       if (node.nodeType === 3) {
-        if (node._text) out.push(node._text);
+        const t = node.data != null ? node.data : node._text;
+        if (t) out.push(t);
         return;
       }
       const kids = node.childNodes || [];
@@ -1668,6 +1916,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   __state.refMap = Object.create(null);
   __state.elToRef = new WeakMap();
   __state.activeElement = null;
+  __state.scrollX = 0;
   __state.scrollY = 0;
 
   function __bumpDomVersion() { __state.domVersion++; __state.mutated = true; }
@@ -2069,8 +2318,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     innerWidth: __innerW, innerHeight: __innerH,
     outerWidth: __outerW, outerHeight: __outerH,
     screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: __dpr,
-    setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame,
-    fetch, XMLHttpRequest, Worker, SharedWorker: Worker,
+    setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, queueMicrotask,
+    fetch, Headers, Request, Response, XMLHttpRequest, Worker, SharedWorker: Worker,
     Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, HTMLTemplateElement, DocumentFragment, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, XMLDocument, Attr, NodeList, HTMLCollection, DOMTokenList, CustomElementRegistry, FontFace,
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
     HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
@@ -2080,6 +2329,24 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,
     MutationObserver, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
     NodeFilter, MessageChannel, MessagePort, customElements, ShadowRoot: DocumentFragment,
+    DOMParser: class DOMParser {
+      parseFromString(str, type) {
+        const doc = new XMLDocument();
+        const frag = __parseHtmlFragment(str || "");
+        for (const ch of frag.childNodes.slice()) doc.appendChild(ch);
+        doc.documentElement = doc.firstElementChild || new Element("HTML", "", 0);
+        doc.querySelector = function(s) { return this.documentElement ? this.documentElement.querySelector(s) : null; };
+        doc.querySelectorAll = function(s) { return this.documentElement ? this.documentElement.querySelectorAll(s) : []; };
+        doc.getElementsByTagName = function(t) {
+          const u = String(t || "").toUpperCase();
+          const res = [];
+          function walk(n) { if (!n) return; if (n.nodeType === 1 && (u === "*" || n.tagName === u)) res.push(n); for (const c of (n.childNodes || [])) walk(c); }
+          walk(this);
+          return res;
+        };
+        return doc;
+      }
+    },
     AbortController: function() { this.signal = { aborted: false, addEventListener() {} }; this.abort = () => { this.signal.aborted = true; }; },
     Blob, File, FileReader, FormData,
     Image: function() { return new Element("IMG", "", 0); },
@@ -2088,12 +2355,42 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     CSS: { supports() { return true; } },
     matchMedia(q) { return { matches: false, media: String(q), addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }; },
     getComputedStyle(el) { return (el && el.style) ? el.style : __makeStyle(); },
+    scrollTo(xOrOpts, y) {
+      if (xOrOpts && typeof xOrOpts === "object") {
+        if (xOrOpts.left != null && !isNaN(Number(xOrOpts.left))) __state.scrollX = Math.max(0, Number(xOrOpts.left));
+        if (xOrOpts.top != null && !isNaN(Number(xOrOpts.top))) __state.scrollY = Math.max(0, Number(xOrOpts.top));
+      } else {
+        if (xOrOpts != null && !isNaN(Number(xOrOpts))) __state.scrollX = Math.max(0, Number(xOrOpts));
+        if (y != null && !isNaN(Number(y))) __state.scrollY = Math.max(0, Number(y));
+      }
+      __docEl.scrollLeft = __state.scrollX;
+      __docEl.scrollTop = __state.scrollY;
+    },
+    scroll(xOrOpts, y) { w.scrollTo(xOrOpts, y); },
+    scrollBy(xOrOpts, y) {
+      if (xOrOpts && typeof xOrOpts === "object") {
+        const dl = xOrOpts.left != null && !isNaN(Number(xOrOpts.left)) ? Number(xOrOpts.left) : 0;
+        const dt = xOrOpts.top != null && !isNaN(Number(xOrOpts.top)) ? Number(xOrOpts.top) : 0;
+        w.scrollTo(__state.scrollX + dl, __state.scrollY + dt);
+      } else {
+        const dl = xOrOpts != null && !isNaN(Number(xOrOpts)) ? Number(xOrOpts) : 0;
+        const dt = y != null && !isNaN(Number(y)) ? Number(y) : 0;
+        w.scrollTo(__state.scrollX + dl, __state.scrollY + dt);
+      }
+    },
     addEventListener(t, fn) { document.addEventListener(t, fn); },
     removeEventListener(t, fn) { document.removeEventListener(t, fn); },
     dispatchEvent(ev) { return document.dispatchEvent(ev); }
   });
+  Object.defineProperties(w, {
+    scrollX: { get() { return __state.scrollX; }, configurable: true },
+    scrollY: { get() { return __state.scrollY; }, configurable: true },
+    pageXOffset: { get() { return __state.scrollX; }, configurable: true },
+    pageYOffset: { get() { return __state.scrollY; }, configurable: true }
+  });
   try { Object.setPrototypeOf(globalThis, globalThis.Window.prototype); } catch (_) {}
   try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
+  __bootDone = true;
   __state.mutated = false;
   __state.patches.length = 0;
 })(
