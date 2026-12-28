@@ -228,6 +228,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
 pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
     if name == "goto" || name == "smart_goto" {
@@ -299,6 +300,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     }
     if name == "evaluate" {
         let expr = cur_str(args, "expression")
+        if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
         let val = engine.context_evaluate(mut s.native_ctx, expr)
         return "{\"ok\":true,\"value\":${cdp.json_quote(val)},\"path\":\"native\",\"engine\":\"bloodx-js-micro-vm\"}"

@@ -1,6 +1,6 @@
 namespace controller
 
-// BloodX Controller: 56-tool MCP stdio server & native-first session manager.
+// BloodX Controller: 64-tool MCP stdio server & native-first session manager.
 //
 // PRIMARY path is the native BloodX engine (engine/ crate, pure Blood:
 // fetch/DOM/JS-lite/identity) via dispatch_native_tool (native.blood).
@@ -380,17 +380,39 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("scrape_json", "Scrape json extraction (jsonParams.schema) only", "\"url\":{\"type\":\"string\"},\"jsonParams\":{\"type\":\"object\"}"),
         tool_def("scrape_parse", "Scrape custom parser parseParams.rules only", "\"url\":{\"type\":\"string\"},\"parseParams\":{\"type\":\"object\"}"),
         tool_def("scrape_network", "Scrape network responses only: networkParams.urls wildcard, parse_json", "\"url\":{\"type\":\"string\"},\"networkParams\":{\"type\":\"object\"},\"sharedParams\":{\"type\":\"object\"},\"parse_json\":{\"type\":\"boolean\"}"),
+        tool_def("tree", "Alias of snapshot: compact [@N]/[eN] interactive tree", "\"max_chars\":{\"type\":\"integer\"}"),
+        tool_def("eval", "Alias of evaluate (script or expression)", "\"script\":{\"type\":\"string\"},\"expression\":{\"type\":\"string\"}"),
+        tool_def("list_tabs", "Alias of tabs", ""),
+        tool_def("get_cookies", "Alias of cookies", ""),
+        tool_def("set_cookie", "Alias of import_cookies", "\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\"}"),
+        tool_def("detect_challenge", "Alias of captcha_status", ""),
+        tool_def("engine_status", "Alias of health", ""),
+        tool_def("fast_page_data", "Alias of extract: title, URL, text length, challenge in one call", "\"max_chars\":{\"type\":\"integer\"}"),
     ]
     let joined = std.text.join(tools, ",")
     "{\"tools\":[$joined]}"
 }
 
 pub fn count_mcp_tools() -> u64 {
-    56
+    64
 }
 
 fn err_json(code: str, detail: str) -> str {
     "{\"ok\":false,\"error\":${cdp.json_quote(code)},\"detail\":${cdp.json_quote(detail)}}"
+}
+
+
+// Compatibility aliases (same handlers, alternate names).
+pub fn normalize_tool_name(name: str) -> str {
+    if name == "tree" { return "snapshot" }
+    if name == "eval" { return "evaluate" }
+    if name == "list_tabs" { return "tabs" }
+    if name == "get_cookies" { return "cookies" }
+    if name == "set_cookie" { return "import_cookies" }
+    if name == "detect_challenge" { return "captcha_status" }
+    if name == "engine_status" { return "health" }
+    if name == "fast_page_data" { return "extract" }
+    name
 }
 
 // Dispatches MCP tools against the OPTIONAL external CDP fallback client.
@@ -402,6 +424,7 @@ pub fn dispatch_live_tool(
     name: str,
     args_json: str,
 ) -> str needs { std.sys.Net, std.sys.Fs } {
+    let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
     if name == "scrape" { return dispatch_scrape_live(mut s, mut client, args_json, "") }
@@ -648,6 +671,7 @@ pub fn dispatch_live_tool(
     }
     if name == "evaluate" {
         let expr = cur_str(args, "expression")
+        if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
         let val = try { cdp.cdp_evaluate_str(mut client, expr)? } catch {
             cdp.CdpError { code, detail } => return err_json(code, detail)
@@ -1075,11 +1099,11 @@ pub fn run_mcp_stdio() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.E
     let _teardown = engine.plan_teardown(mut s.router)
 }
 
-test "bloodx mcp exposes all 56 tools with schemas" {
+test "bloodx mcp exposes all 64 tools with schemas" {
     let list_json = mcp_tools_list_json()
     assert list_json.contains("\"smart_goto\"")
     assert list_json.contains("\"screenshot\"")
     assert list_json.contains("\"network_responses\"")
     assert list_json.contains("\"setup_verify\"")
-    assert count_mcp_tools() == 56
+    assert count_mcp_tools() == 64
 }

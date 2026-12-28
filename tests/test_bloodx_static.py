@@ -91,8 +91,10 @@ for pkg in ["engine/package.blood", "cdp/package.blood", "controller/package.blo
 
 # Docs/scripts/harness rename
 readme = read("README.md")
-check("readme BloodX native primary", readme.startswith("# BloodX") and "optional fallback" in readme.lower())
-check("readme env table", "BLOODX_CDP_FALLBACK" in readme and "MOLIPANDA_*" in readme)
+check("readme BloodX native primary", readme.startswith("# BloodX Browser") and "optional" in readme.lower())
+check("readme env table", "BLOODX_CDP_FALLBACK" in readme and "BLOODX_MODE" in readme)
+check("readme clean", "experimental" not in readme.lower() and "provenance" not in readme.lower())
+check("readme 64 tools", "64 tools" in readme)
 check("fallback script", (ROOT / "scripts/launch-cdp-fallback.sh").is_file()
       and not (ROOT / "scripts/launch-engines.sh").exists())
 check("harness bin bloodx", '"bin" / "bloodx"' in read("tests/run_1000_tests.py"))

@@ -243,6 +243,8 @@ pub fn is_native_tool(name: str) -> bool {
         || name == "forms" || name == "find" || name == "table_rows" || name == "extract"
         || name == "captcha_status" || name == "health" || name == "setup_verify"
         || name == "tabs" || name == "switch_engine" || name == "wait" || name == "viewport"
+        || name == "tree" || name == "list_tabs" || name == "detect_challenge"
+        || name == "engine_status" || name == "fast_page_data"
 }
 
 // Which path should serve a tool call. smart_goto is native-first in Auto
