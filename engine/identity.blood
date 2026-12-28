@@ -388,15 +388,15 @@ pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site
         out.push(NavHeader { name: "Sec-Fetch-User", value: "?1" })
     }
     out.push(NavHeader { name: "Sec-Fetch-Dest", value: "document" })
-    out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
-    out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
-    out.push(NavHeader { name: "Priority", value: "u=0, i" })
     if !referer.is_empty() {
         out.push(NavHeader { name: "Referer", value: referer.clone() })
     }
+    out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
+    out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
     if !cookie.is_empty() {
         out.push(NavHeader { name: "Cookie", value: cookie.clone() })
     }
+    out.push(NavHeader { name: "Priority", value: "u=0, i" })
     out
 }
 
@@ -434,18 +434,20 @@ pub fn subresource_headers(
         NavHeader { name: "Sec-Fetch-Site", value: sec_fetch_site.clone() },
         NavHeader { name: "Sec-Fetch-Mode", value: mode.clone() },
         NavHeader { name: "Sec-Fetch-Dest", value: dest.clone() },
-        NavHeader { name: "Accept-Encoding", value: "gzip, br" },
-        NavHeader { name: "Accept-Language", value: p.accept_language.clone() },
     ]
     if !referer.is_empty() {
         out.push(NavHeader { name: "Referer", value: referer.clone() })
     }
+    out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
+    out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
     if !if_none_match.is_empty() {
         out.push(NavHeader { name: "If-None-Match", value: if_none_match.clone() })
     }
     if !cookie.is_empty() {
         out.push(NavHeader { name: "Cookie", value: cookie.clone() })
     }
+    let prio = if dest == "style" { "u=0" } else if dest == "script" { "u=1" } else { "u=2" }
+    out.push(NavHeader { name: "Priority", value: prio })
     out
 }
 
@@ -629,5 +631,6 @@ test "v0.14 coherence audit catches version/tz/cores drift and passes on coheren
     let bad_gaps = coherence_audit_surfaces(p, 8, p.user_agent, "134", "UTC", 0, 4)
     assert bad_gaps.len() >= 4
     let sub = subresource_headers(p, "sid=1", "https://example.com/", "style", "no-cors", "same-origin", "\"etag-1\"")
-    assert sub.len() == 13
+    assert sub.len() == 14
+    assert sub[13].name == "Priority"
 }

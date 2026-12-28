@@ -19,3 +19,4 @@ echo "=== [4/4] v0.15-v0.17 Proven-Cause Regressions (Zero-Env Defaults, Subreso
 python3 scripts/test_v015_regressions.py
 python3 scripts/test_v016_regressions.py
 python3 scripts/test_v017_regressions.py
+python3 scripts/test_v018_regressions.py

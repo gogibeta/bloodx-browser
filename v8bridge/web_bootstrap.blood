@@ -700,8 +700,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!this._content) this._content = __parseHtmlFragment(this._innerHTML || "");
       return this._content;
     }
+  }
+  class HTMLElement extends Element {}
+  class HTMLIFrameElement extends HTMLElement {
+    constructor(id, domId) { super("iframe", id || "", domId || 0); }
     get contentDocument() {
-      if (this.tagName !== "IFRAME") return null;
       if (!this._contentDoc) {
         const idoc = Object.create(document);
         const ihtml = new Element("HTML", "", 0);
@@ -717,56 +720,70 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return this._contentDoc;
     }
     get contentWindow() {
-      if (this.tagName !== "IFRAME") return null;
       if (!this._contentWin) {
         const self = this;
-        const cw = {
-          get document() { return self.contentDocument; },
-          parent: globalThis,
-          top: globalThis,
-          navigator: navigator,
-          screen: screen,
-          location: location,
-          performance: performance,
-          crypto: crypto,
-          Intl: Intl,
-          console: console,
-          chrome: globalThis.chrome,
-          innerWidth: globalThis.innerWidth,
-          innerHeight: globalThis.innerHeight,
-          outerWidth: globalThis.outerWidth,
-          outerHeight: globalThis.outerHeight,
-          devicePixelRatio: globalThis.devicePixelRatio,
-          visualViewport: globalThis.visualViewport,
-          CSS: globalThis.CSS,
-          matchMedia: globalThis.matchMedia,
-          getComputedStyle: globalThis.getComputedStyle,
-          setTimeout: setTimeout,
-          clearTimeout: clearTimeout,
-          requestAnimationFrame: requestAnimationFrame,
-          addEventListener(t, fn) { self.contentDocument.addEventListener(t, fn); },
-          removeEventListener(t, fn) { self.contentDocument.removeEventListener(t, fn); },
-          postMessage(msg) { globalThis.dispatchEvent(new MessageEvent("message", { data: msg })); }
-        };
+        const cw = Object.create(typeof globalThis.Window === "function" ? globalThis.Window.prototype : Object.prototype);
+        Object.defineProperty(cw, "document", { get() { return self.contentDocument; }, enumerable: true, configurable: true });
         cw.window = cw;
         cw.self = cw;
         cw.frames = cw;
+        cw.parent = globalThis;
+        cw.top = globalThis;
+        cw.navigator = navigator;
+        cw.screen = screen;
+        cw.location = location;
+        cw.performance = performance;
+        cw.crypto = crypto;
+        cw.Intl = Intl;
+        cw.console = console;
+        cw.chrome = globalThis.chrome;
+        cw.innerWidth = globalThis.innerWidth;
+        cw.innerHeight = globalThis.innerHeight;
+        cw.outerWidth = globalThis.outerWidth;
+        cw.outerHeight = globalThis.outerHeight;
+        cw.devicePixelRatio = globalThis.devicePixelRatio;
+        cw.visualViewport = globalThis.visualViewport;
+        cw.CSS = globalThis.CSS;
+        cw.matchMedia = globalThis.matchMedia;
+        cw.getComputedStyle = globalThis.getComputedStyle;
+        cw.setTimeout = setTimeout;
+        cw.clearTimeout = clearTimeout;
+        cw.requestAnimationFrame = requestAnimationFrame;
+        cw.eval = eval;
         cw.Object = Object;
         cw.Function = Function;
         cw.Array = Array;
+        cw.String = String;
+        cw.Number = Number;
+        cw.Boolean = Boolean;
+        cw.Math = Math;
+        cw.Date = Date;
+        cw.JSON = JSON;
+        cw.RegExp = RegExp;
+        cw.Error = Error;
+        cw.TypeError = TypeError;
+        cw.Promise = Promise;
+        cw.Proxy = Proxy;
+        cw.Reflect = Reflect;
+        cw.Symbol = Symbol;
+        cw.Uint8Array = Uint8Array;
+        cw.Window = globalThis.Window;
+        cw.Document = globalThis.Document;
         cw.HTMLElement = HTMLElement;
+        cw.HTMLIFrameElement = HTMLIFrameElement;
         cw.Element = Element;
         cw.Node = Node;
-        cw[Symbol.toStringTag] = "Window";
-        if (typeof globalThis.Window === "function") Object.setPrototypeOf(cw, globalThis.Window.prototype);
+        cw.addEventListener = function(t, fn) { self.contentDocument.addEventListener(t, fn); };
+        cw.removeEventListener = function(t, fn) { self.contentDocument.removeEventListener(t, fn); };
+        cw.postMessage = function(msg) { globalThis.dispatchEvent(new MessageEvent("message", { data: msg })); };
         this._contentWin = cw;
+        try { self.contentDocument.defaultView = cw; } catch (_) {}
       }
       return this._contentWin;
     }
   }
-  class HTMLElement extends Element {}
   class HTMLTemplateElement extends HTMLElement {
-    constructor() { super("template", "", 0); }
+    constructor(id, domId) { super("template", id || "", domId || 0); }
     cloneNode(deep) {
       const c = new HTMLTemplateElement();
       if (deep) c.innerHTML = this._innerHTML || "";
@@ -866,7 +883,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const rawTag = sp < 0 ? body : body.slice(0, sp);
       const attrStr = sp < 0 ? "" : body.slice(sp);
       const upTag = rawTag.toUpperCase();
-      const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : new Element(rawTag, "", 0);
+      const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : (upTag === "IFRAME" ? new HTMLIFrameElement() : new Element(rawTag, "", 0));
       if (attrStr) {
         const re = /([a-zA-Z0-9_:@.-]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+)))?/g;
         let am;
@@ -911,7 +928,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       else if (tUpper === "HEAD") { el = __head; }
       else if (tUpper === "BODY") { el = __body; }
       else {
-        el = new Element(tUpper, item.id || "", item.domId || 0);
+        el = tUpper === "IFRAME" ? new HTMLIFrameElement(item.id || "", item.domId || 0) : (tUpper === "TEMPLATE" ? new HTMLTemplateElement(item.id || "", item.domId || 0) : new Element(tUpper, item.id || "", item.domId || 0));
         if (item.cls) el.className = item.cls;
         if (item.text) el._text = item.text;
         if (item.href) el._attrs.href = item.href;
@@ -982,6 +999,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     createElement(t) {
       const low = String(t || "div").toLowerCase();
       if (low === "template") return new HTMLTemplateElement();
+      if (low === "iframe") return new HTMLIFrameElement();
       const el = new Element(low, "", 0);
       const ctor = __customEls[low];
       if (ctor && ctor.prototype) { try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {} }
@@ -1736,6 +1754,22 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
     }
     get(name) { return __customEls[String(name || "").toLowerCase()]; }
+    upgrade(root) {
+      if (!root) return;
+      const walk = (n) => {
+        if (!n) return;
+        const k = n.tagName ? n.tagName.toLowerCase() : "";
+        const ctor = k ? __customEls[k] : null;
+        if (ctor && ctor.prototype && Object.getPrototypeOf(n) !== ctor.prototype) {
+          try {
+            Object.setPrototypeOf(n, ctor.prototype);
+            if (typeof n.connectedCallback === "function" && n.isConnected) n.connectedCallback();
+          } catch (_) {}
+        }
+        if (n.childNodes) for (const c of n.childNodes) walk(c);
+      };
+      walk(root);
+    }
     whenDefined(name) {
       const k = String(name || "").toLowerCase();
       if (__customEls[k]) return Promise.resolve(__customEls[k]);
@@ -2353,7 +2387,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     fetch, Headers, Request, Response, XMLHttpRequest, Worker, SharedWorker: Worker,
     Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, HTMLTemplateElement, DocumentFragment, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, XMLDocument, Attr, NodeList, HTMLCollection, DOMTokenList, CustomElementRegistry, FontFace,
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
-    HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
+    HTMLIFrameElement: HTMLIFrameElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
     HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
     HTMLLinkElement: HTMLElement, HTMLAnchorElement: HTMLElement, HTMLInputElement: HTMLElement, HTMLButtonElement: HTMLElement,
     HTMLFormElement: HTMLElement, HTMLSelectElement: HTMLElement, HTMLTextAreaElement: HTMLElement, HTMLOptionElement: HTMLElement,
@@ -2432,7 +2466,35 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     pageXOffset: { get() { return __state.scrollX; }, configurable: true },
     pageYOffset: { get() { return __state.scrollY; }, configurable: true }
   });
-  try { Object.setPrototypeOf(globalThis, globalThis.Window.prototype); } catch (_) {}
+  try {
+    if (typeof globalThis.Window === "function" && globalThis.Window.prototype) {
+      globalThis.Window.prototype[Symbol.toStringTag] = "Window";
+    }
+    Object.setPrototypeOf(globalThis, globalThis.Window.prototype);
+  } catch (_) {}
+  if (!globalThis.trustedTypes) {
+    const __ttPolicies = Object.create(null);
+    globalThis.trustedTypes = {
+      defaultPolicy: null,
+      emptyHTML: "",
+      emptyScript: "",
+      isHTML(v) { return typeof v === "string" || (v != null && typeof v === "object" && "__ttHTML" in v); },
+      isScript(v) { return typeof v === "string" || (v != null && typeof v === "object" && "__ttScript" in v); },
+      isScriptURL(v) { return typeof v === "string" || (v != null && typeof v === "object" && "__ttScriptURL" in v); },
+      createPolicy(name, rules) {
+        const r = rules || {};
+        const pol = {
+          name: String(name || "default"),
+          createHTML(input, ...args) { return typeof r.createHTML === "function" ? String(r.createHTML(input, ...args)) : String(input == null ? "" : input); },
+          createScript(input, ...args) { return typeof r.createScript === "function" ? String(r.createScript(input, ...args)) : String(input == null ? "" : input); },
+          createScriptURL(input, ...args) { return typeof r.createScriptURL === "function" ? String(r.createScriptURL(input, ...args)) : String(input == null ? "" : input); },
+        };
+        __ttPolicies[pol.name] = pol;
+        if (pol.name === "default") globalThis.trustedTypes.defaultPolicy = pol;
+        return pol;
+      }
+    };
+  }
   try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
   __bootDone = true;
   __state.mutated = false;

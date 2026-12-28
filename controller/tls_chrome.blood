@@ -22,6 +22,62 @@ pub struct ChromeTlsHttpResult {
     pub alpn: str
     pub err_code: str
     pub err_detail: str
+    pub reused: bool
+    pub stream_id: u64
+}
+
+pub struct H2PooledConn {
+    pub active: bool
+    pub host: str
+    pub port: u64
+    pub fd_raw: i32
+    pub alg: tls.AeadAlg
+    pub c_ap_key: Vec<u8>
+    pub c_ap_iv: Vec<u8>
+    pub c_ap_seq: u64
+    pub s_ap_key: Vec<u8>
+    pub s_ap_iv: Vec<u8>
+    pub s_ap_seq: u64
+    pub rx: std.bytes.Bytes
+    pub rx_pos: u64
+    pub h2_rx: std.bytes.Bytes
+    pub h2_off: u64
+    pub hpack_dec: engine.HpackDecoder
+    pub next_stream_id: u64
+    pub cipher_hex: str
+    pub ja3_hash: str
+    pub ja4: str
+}
+
+pub fn h2_pool_close(mut pool: Option<H2PooledConn>) needs { std.sys.Net } {
+    let raw_to_close: i32 = -1
+    let send_ga = false
+    let ga_alg = tls.AeadAlg.Aes128Gcm
+    let ga_key: Vec<u8> = []
+    let ga_iv: Vec<u8> = []
+    let ga_seq: u64 = 0
+    match pool {
+        .Some(c0) => {
+            raw_to_close = c0.fd_raw
+            if c0.active && c0.fd_raw >= 0 {
+                send_ga = true
+                ga_alg = c0.alg
+                ga_key = c0.c_ap_key.clone()
+                ga_iv = c0.c_ap_iv.clone()
+                ga_seq = c0.c_ap_seq
+            }
+        }
+        .None => ()
+    }
+    pool = .None
+    if raw_to_close >= 0 {
+        let fd = std.os.from_raw(raw_to_close)
+        if send_ga {
+            let ga = engine.h2_build_goaway(0, 0)
+            let _ = send_tls13_record(fd, ga_alg, ga_key.view_of(), ga_iv.view_of(), mut ga_seq, 0x17, ga.view_of())
+        }
+        std.sys.Net.close_quiet(move fd)
+    }
 }
 
 fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
@@ -41,6 +97,8 @@ fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
         alpn: "",
         err_code: code.clone(),
         err_detail: detail.clone(),
+        reused: false,
+        stream_id: 0,
     }
 }
 
@@ -748,7 +806,7 @@ fn chrome_tls12_complete(
         }
         let h2_rx = std.bytes.Bytes.with_capacity(32768)
         let h2_off: u64 = 0
-        let hpack_dec = engine.hpack_decoder_new(65536)
+        let hpack_dec = engine.hpack_decoder_new(4096)
         let h2_hblock: Vec<u8> = []
         let h2_body = std.bytes.Bytes.with_capacity(16384)
         let h2_hdr_parsed = false
@@ -840,7 +898,7 @@ ${hl}"; h2_hdr_parsed = true }
         return ChromeTlsHttpResult {
             ok: true, fallback_to_legacy: false, status: h2_status, headers_raw: h2_hs, body: h2_body,
             content_type: h2_ct, content_encoding: h2_ce, location: h2_loc, set_cookies: h2_cookies,
-            cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: "h2", err_code: "", err_detail: "",
+            cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: false, stream_id: 1,
         }
     }
 
@@ -932,11 +990,305 @@ ${body}"
     ChromeTlsHttpResult {
         ok: true, fallback_to_legacy: false, status: status_code, headers_raw: hs, body: final_body,
         content_type: ct_val, content_encoding: ce_val, location: loc_val, set_cookies: set_cookies,
-        cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: negotiated_alpn.clone(), err_code: "", err_detail: "",
+        cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: negotiated_alpn.clone(), err_code: "", err_detail: "", reused: false, stream_id: 0,
     }
 }
 
+fn h2_exchange_on_conn(
+    fd: std.os.Fd,
+    mut conn: H2PooledConn,
+    method_up: str,
+    host_header: str,
+    path: str,
+    headers: Vec<engine.NavHeader>,
+    body: str,
+    send_preface: bool,
+    was_reused: bool,
+) -> ChromeTlsHttpResult needs { std.sys.Net } {
+    let sid = conn.next_stream_id
+    conn.next_stream_id += 2
+    let h2_hdrs: Vec<engine.H2Header> = []
+    let h2_has_cl = false
+    loop (hi: u64 = 0) {
+        if hi >= headers.len() { break }
+        let hk = headers[hi].name.trim()
+        let hlow = engine.ascii_lower(hk)
+        let hv = headers[hi].value.clone()
+        if !hk.is_empty() && hlow != "host" {
+            if hlow == "content-length" { h2_has_cl = true }
+            h2_hdrs.push(engine.H2Header { name: hk.clone(), value: hv.clone() })
+        }
+        continue(hi + 1)
+    }
+    if !body.is_empty() && !h2_has_cl {
+        h2_hdrs.push(engine.H2Header { name: "content-length", value: std.text.show(body.len()) })
+    }
+    let body_b = std.bytes.of_str(body)
+    let h2_tx: Vec<u8> = if send_preface { engine.h2_build_chrome_preface_and_settings() } else { [] }
+    let h2_req = engine.h2_build_request_frames(sid, method_up, host_header, "https", path, h2_hdrs, body_b.view_of())
+    loop (i: u64 = 0) { if i >= h2_req.len() { break }; h2_tx.push(h2_req[i]); continue(i + 1) }
+
+    let tv = h2_tx.view_of()
+    let toff: u64 = 0
+    loop () {
+        if toff >= tv.len() { break }
+        let chunk = if tv.len() - toff > 16000 { 16000 } else { tv.len() - toff }
+        if !send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, tv[toff..toff + chunk]) {
+            conn.active = false
+            return tls_fail("CHROME_H2_SEND", "failed sending HTTP/2 request over TLS (sid=${std.text.show(sid)})", true)
+        }
+        toff += chunk
+    }
+
+    let h2_hblock: Vec<u8> = []
+    let h2_body = std.bytes.Bytes.with_capacity(16384)
+    let h2_hdr_parsed = false
+    let h2_done = false
+    let h2_status: u64 = 0
+    let h2_hs = ""
+    let h2_ct = ""
+    let h2_ce = ""
+    let h2_loc = ""
+    let h2_cookies: Vec<str> = []
+    let rx_win_conn: u64 = 0
+    let rx_win_stream: u64 = 0
+    let fail_why = "eof"
+    let frames_seen: u64 = 0
+
+    loop (h2_iters: u64 = 0) {
+        if h2_done || h2_iters > 4096 || h2_body.len() > 8388608 { break }
+        loop () {
+            if h2_done { break }
+            if conn.h2_rx.len() < conn.h2_off + 9 { break }
+            let rv2 = conn.h2_rx.view_of()
+            let fh = engine.h2_parse_frame_header(rv2, conn.h2_off)
+            if !fh.ok || conn.h2_rx.len() < conn.h2_off + 9 + fh.length { break }
+            let pstart = conn.h2_off + 9
+            let pend = pstart + fh.length
+            conn.h2_off = pend
+            frames_seen += 1
+
+            if fh.ftype == engine.H2_FRAME_SETTINGS {
+                if (fh.flags & engine.H2_FLAG_ACK) == 0u8 {
+                    let ack = engine.h2_build_settings_ack()
+                    let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, ack.view_of())
+                }
+            } else if fh.ftype == engine.H2_FRAME_PING {
+                if (fh.flags & engine.H2_FLAG_ACK) == 0u8 && fh.length == 8 {
+                    let pack = engine.h2_build_ping_ack(rv2[pstart..pend])
+                    let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, pack.view_of())
+                }
+            } else if fh.ftype == engine.H2_FRAME_PUSH_PROMISE {
+                if fh.length >= 4 {
+                    let psid = ((rv2[pstart].to_u64() & 0x7F) << 24) | (rv2[pstart + 1].to_u64() << 16) | (rv2[pstart + 2].to_u64() << 8) | rv2[pstart + 3].to_u64()
+                    let rst = engine.h2_build_rst_stream(psid, 8)
+                    let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, rst.view_of())
+                }
+            } else if fh.ftype == engine.H2_FRAME_GOAWAY {
+                let gerr = if fh.length >= 8 { (rv2[pstart + 4].to_u64() << 24) | (rv2[pstart + 5].to_u64() << 16) | (rv2[pstart + 6].to_u64() << 8) | rv2[pstart + 7].to_u64() } else { 0 }
+                fail_why = "goaway(err=${std.text.show(gerr)})"
+                conn.active = false
+                h2_done = true
+                break
+            } else if fh.ftype == engine.H2_FRAME_RST_STREAM {
+                if fh.stream_id == sid {
+                    let rerr = if fh.length >= 4 { (rv2[pstart].to_u64() << 24) | (rv2[pstart + 1].to_u64() << 16) | (rv2[pstart + 2].to_u64() << 8) | rv2[pstart + 3].to_u64() } else { 0 }
+                    fail_why = "rst(err=${std.text.show(rerr)})"
+                    h2_done = true
+                    break
+                }
+            } else if fh.ftype == engine.H2_FRAME_HEADERS || fh.ftype == engine.H2_FRAME_CONTINUATION {
+                if fh.stream_id == sid {
+                    let fstart = pstart
+                    let fend = pend
+                    if fh.ftype == engine.H2_FRAME_HEADERS {
+                        if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && fstart < fend {
+                            let pad = rv2[fstart].to_u64()
+                            fstart += 1
+                            if fend >= fstart + pad { fend -= pad }
+                        }
+                        if (fh.flags & engine.H2_FLAG_PRIORITY) != 0u8 && fstart + 5 <= fend {
+                            fstart += 5
+                        }
+                    }
+                    loop (fi: u64 = fstart) { if fi >= fend { break }; h2_hblock.push(rv2[fi]); continue(fi + 1) }
+                    if (fh.flags & engine.H2_FLAG_END_HEADERS) != 0u8 {
+                        let dec_hdrs = engine.hpack_decode_block(mut conn.hpack_dec, h2_hblock.view_of())
+                        h2_hblock = []
+                        if !h2_hdr_parsed {
+                            let st_code: u64 = 0
+                            let hdr_lines = ""
+                            loop (di: u64 = 0) {
+                                if di >= dec_hdrs.len() { break }
+                                let hn = engine.ascii_lower(dec_hdrs[di].name)
+                                let hv = dec_hdrs[di].value.clone()
+                                if hn == ":status" {
+                                    st_code = parse_dec_u64(hv)
+                                } else if !hn.starts_with(":") {
+                                    hdr_lines = "${hdr_lines}${hn}: ${hv}
+"
+                                    if hn == "content-type" { h2_ct = hv }
+                                    else if hn == "content-encoding" { h2_ce = hv }
+                                    else if hn == "location" { h2_loc = hv }
+                                    else if hn == "set-cookie" { h2_cookies.push(hv) }
+                                }
+                                continue(di + 1)
+                            }
+                            if st_code >= 200 {
+                                h2_status = st_code
+                                h2_hs = "HTTP/2 ${std.text.show(st_code)}
+${hdr_lines}"
+                                h2_hdr_parsed = true
+                            } else {
+                                fail_why = "hdr_status_${std.text.show(st_code)}"
+                            }
+                        }
+                    }
+                    if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 && h2_hdr_parsed {
+                        h2_done = true
+                        break
+                    }
+                }
+            } else if fh.ftype == engine.H2_FRAME_DATA {
+                if fh.stream_id == sid {
+                    let dstart = pstart
+                    let dend = pend
+                    if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && dstart < dend {
+                        let pad = rv2[dstart].to_u64()
+                        dstart += 1
+                        if dend >= dstart + pad { dend -= pad }
+                    }
+                    if dend > dstart {
+                        h2_body.push_bytes(rv2[dstart..dend])
+                    }
+                    if fh.length > 0 {
+                        rx_win_conn += fh.length
+                        rx_win_stream += fh.length
+                        if rx_win_conn >= 32768 {
+                            let w0 = engine.h2_build_window_update(0, rx_win_conn)
+                            let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, w0.view_of())
+                            rx_win_conn = 0
+                        }
+                        if rx_win_stream >= 32768 {
+                            let w1 = engine.h2_build_window_update(sid, rx_win_stream)
+                            let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, w1.view_of())
+                            rx_win_stream = 0
+                        }
+                    }
+                    if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 {
+                        h2_done = true
+                        break
+                    }
+                }
+            }
+        }
+        if h2_done { break }
+        if conn.h2_off > 65536 {
+            let rem_len = if conn.h2_rx.len() > conn.h2_off { conn.h2_rx.len() - conn.h2_off } else { 0 }
+            let nb = std.bytes.Bytes.with_capacity(rem_len + 16384)
+            if rem_len > 0 { nb.push_bytes(conn.h2_rx.view_of()[conn.h2_off..conn.h2_rx.len()]) }
+            conn.h2_rx = nb
+            conn.h2_off = 0
+        }
+        let rec = read_tls_record(fd, mut conn.rx, mut conn.rx_pos)
+        if !rec.ok { fail_why = "eof"; conn.active = false; break }
+        if rec.ctype == 0x15 { fail_why = "tls_plain_alert"; conn.active = false; break }
+        if rec.ctype != 0x17 { continue(h2_iters + 1) }
+        let dec = open_tls13_record(conn.alg, conn.s_ap_key.view_of(), conn.s_ap_iv.view_of(), mut conn.s_ap_seq, rec.payload.view_of())
+        if !dec.ok { fail_why = "aead_fail"; conn.active = false; break }
+        if dec.inner_type == 0x15 {
+            let adesc = if dec.data.len() >= 2 { dec.data[1].to_u64() } else { 0 }
+            fail_why = "tls_alert(${std.text.show(adesc)})"
+            conn.active = false
+            break
+        }
+        if dec.inner_type == 0x16 { continue(h2_iters + 1) }
+        if dec.inner_type == 0x17 {
+            conn.h2_rx.push_bytes(dec.data.view_of())
+        }
+        continue(h2_iters + 1)
+    }
+
+    if !h2_hdr_parsed || h2_status == 0 {
+        return tls_fail("CHROME_H2_EMPTY_RESP", "no HTTP/2 response headers received (why=${fail_why} frames=${std.text.show(frames_seen)} sid=${std.text.show(sid)})", true)
+    }
+    ChromeTlsHttpResult {
+        ok: true,
+        fallback_to_legacy: false,
+        status: h2_status,
+        headers_raw: h2_hs,
+        body: h2_body,
+        content_type: h2_ct,
+        content_encoding: h2_ce,
+        location: h2_loc,
+        set_cookies: h2_cookies,
+        cipher_hex: conn.cipher_hex.clone(),
+        ja3_hash: conn.ja3_hash.clone(),
+        ja4: conn.ja4.clone(),
+        alpn: "h2",
+        err_code: "",
+        err_detail: "",
+        reused: was_reused,
+        stream_id: sid,
+    }
+}
+
+pub fn chrome_https_request_pooled(
+    mut pool: Option<H2PooledConn>,
+    host: str,
+    port: u64,
+    host_header: str,
+    method_up: str,
+    path: str,
+    headers: Vec<engine.NavHeader>,
+    body: str,
+    verify_certs: bool,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    let can_reuse = match pool {
+        .Some(c0) => c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id < 199
+        .None => false
+    }
+    if can_reuse {
+        let taken = pool.clone()
+        pool = .None
+        match taken {
+            .Some(c0) => {
+                let c = c0.clone()
+                let fd = std.os.from_raw(c.fd_raw)
+                c.fd_raw = -1
+                let res = h2_exchange_on_conn(fd, mut c, method_up, host_header, path, headers, body, false, true)
+                if res.ok && c.active {
+                    c.fd_raw = std.os.into_raw(move fd)
+                    pool = .Some(c)
+                    return res
+                }
+                std.sys.Net.close_quiet(move fd)
+                if res.ok { return res }
+            }
+            .None => ()
+        }
+    }
+    chrome_https_request_impl(mut pool, host, port, host_header, method_up, path, headers, body, verify_certs)
+}
+
 pub fn chrome_https_request(
+    host: str,
+    port: u64,
+    host_header: str,
+    method_up: str,
+    path: str,
+    headers: Vec<engine.NavHeader>,
+    body: str,
+    verify_certs: bool,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    let no_pool: Option<H2PooledConn> = .None
+    let res = chrome_https_request_impl(mut no_pool, host, port, host_header, method_up, path, headers, body, verify_certs)
+    h2_pool_close(mut no_pool)
+    res
+}
+
+fn chrome_https_request_impl(
+    mut pool: Option<H2PooledConn>,
     host: str,
     port: u64,
     host_header: str,
@@ -1351,226 +1703,43 @@ pub fn chrome_https_request(
         return tls_fail("CHROME_TLS_SEND_FIN", "failed to send client Finished", false)
     }
 
-    // 11a. Native HTTP/2 (RFC 9113 + HPACK RFC 7541) when ALPN negotiated "h2"
+    // 11a. Native HTTP/2 (RFC 9113 + HPACK RFC 7541) when ALPN negotiated "h2" — keep conn pooled for reuse!
     if negotiated_alpn == "h2" {
-        let h2_hdrs: Vec<engine.H2Header> = []
-        let h2_has_cl = false
-        loop (hi: u64 = 0) {
-            if hi >= headers.len() { break }
-            let hk = headers[hi].name.trim()
-            let hlow = engine.ascii_lower(hk)
-            let hv = headers[hi].value.clone()
-            if !hk.is_empty() && hlow != "host" {
-                if hlow == "content-length" { h2_has_cl = true }
-                h2_hdrs.push(engine.H2Header { name: hk.clone(), value: hv.clone() })
-            }
-            continue(hi + 1)
-        }
-        if !body.is_empty() && !h2_has_cl {
-            h2_hdrs.push(engine.H2Header { name: "content-length", value: std.text.show(body.len()) })
-        }
-        let body_b = std.bytes.of_str(body)
-        let h2_tx = engine.h2_build_chrome_preface_and_settings()
-        let h2_req = engine.h2_build_request_frames(1, method_up, host_header, "https", path, h2_hdrs, body_b.view_of())
-        loop (i: u64 = 0) { if i >= h2_req.len() { break }; h2_tx.push(h2_req[i]); continue(i + 1) }
-
-        let tv = h2_tx.view_of()
-        let toff: u64 = 0
-        loop () {
-            if toff >= tv.len() { break }
-            let chunk = if tv.len() - toff > 16000 { 16000 } else { tv.len() - toff }
-            if !send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, tv[toff..toff + chunk]) {
-                std.sys.Net.close_quiet(move fd)
-                return tls_fail("CHROME_H2_SEND", "failed sending HTTP/2 request over TLS", false)
-            }
-            toff += chunk
-        }
-
-        let h2_rx = std.bytes.Bytes.with_capacity(32768)
-        let h2_off: u64 = 0
-        let hpack_dec = engine.hpack_decoder_new(65536)
-        let h2_hblock: Vec<u8> = []
-        let h2_body = std.bytes.Bytes.with_capacity(16384)
-        let h2_hdr_parsed = false
-        let h2_done = false
-        let h2_status: u64 = 0
-        let h2_hs = ""
-        let h2_ct = ""
-        let h2_ce = ""
-        let h2_loc = ""
-        let h2_cookies: Vec<str> = []
-        let rx_win_conn: u64 = 0
-        let rx_win_stream: u64 = 0
-
-        loop (h2_iters: u64 = 0) {
-            if h2_done || h2_iters > 4096 || h2_body.len() > 8388608 { break }
-            // Drain complete H2 frames from h2_rx
-            loop () {
-                if h2_done { break }
-                if h2_rx.len() < h2_off + 9 { break }
-                let rv2 = h2_rx.view_of()
-                let fh = engine.h2_parse_frame_header(rv2, h2_off)
-                if !fh.ok || h2_rx.len() < h2_off + 9 + fh.length { break }
-                let pstart = h2_off + 9
-                let pend = pstart + fh.length
-                h2_off = pend
-
-                if fh.ftype == engine.H2_FRAME_SETTINGS {
-                    if (fh.flags & engine.H2_FLAG_ACK) == 0u8 {
-                        let ack = engine.h2_build_settings_ack()
-                        let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, ack.view_of())
-                    }
-                } else if fh.ftype == engine.H2_FRAME_PING {
-                    if (fh.flags & engine.H2_FLAG_ACK) == 0u8 && fh.length == 8 {
-                        let pack = engine.h2_build_ping_ack(rv2[pstart..pend])
-                        let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, pack.view_of())
-                    }
-                } else if fh.ftype == engine.H2_FRAME_PUSH_PROMISE {
-                    if fh.length >= 4 {
-                        let psid = ((rv2[pstart].to_u64() & 0x7F) << 24) | (rv2[pstart + 1].to_u64() << 16) | (rv2[pstart + 2].to_u64() << 8) | rv2[pstart + 3].to_u64()
-                        let rst = engine.h2_build_rst_stream(psid, 8)
-                        let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, rst.view_of())
-                    }
-                } else if fh.ftype == engine.H2_FRAME_GOAWAY {
-                    h2_done = true
-                    break
-                } else if fh.ftype == engine.H2_FRAME_RST_STREAM {
-                    if fh.stream_id == 1 {
-                        h2_done = true
-                        break
-                    }
-                } else if fh.ftype == engine.H2_FRAME_HEADERS || fh.ftype == engine.H2_FRAME_CONTINUATION {
-                    if fh.stream_id == 1 {
-                        let fstart = pstart
-                        let fend = pend
-                        if fh.ftype == engine.H2_FRAME_HEADERS {
-                            if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && fstart < fend {
-                                let pad = rv2[fstart].to_u64()
-                                fstart += 1
-                                if fend >= fstart + pad { fend -= pad }
-                            }
-                            if (fh.flags & engine.H2_FLAG_PRIORITY) != 0u8 && fstart + 5 <= fend {
-                                fstart += 5
-                            }
-                        }
-                        loop (fi: u64 = fstart) { if fi >= fend { break }; h2_hblock.push(rv2[fi]); continue(fi + 1) }
-                        if (fh.flags & engine.H2_FLAG_END_HEADERS) != 0u8 {
-                            let dec_hdrs = engine.hpack_decode_block(mut hpack_dec, h2_hblock.view_of())
-                            h2_hblock = []
-                            if !h2_hdr_parsed {
-                                let st_code: u64 = 0
-                                let hdr_lines = ""
-                                loop (di: u64 = 0) {
-                                    if di >= dec_hdrs.len() { break }
-                                    let hn = engine.ascii_lower(dec_hdrs[di].name)
-                                    let hv = dec_hdrs[di].value.clone()
-                                    if hn == ":status" {
-                                        st_code = parse_dec_u64(hv)
-                                    } else if !hn.starts_with(":") {
-                                        hdr_lines = "${hdr_lines}${hn}: ${hv}
-"
-                                        if hn == "content-type" { h2_ct = hv }
-                                        else if hn == "content-encoding" { h2_ce = hv }
-                                        else if hn == "location" { h2_loc = hv }
-                                        else if hn == "set-cookie" { h2_cookies.push(hv) }
-                                    }
-                                    continue(di + 1)
-                                }
-                                if st_code >= 200 {
-                                    h2_status = st_code
-                                    h2_hs = "HTTP/2 ${std.text.show(st_code)}
-${hdr_lines}"
-                                    h2_hdr_parsed = true
-                                }
-                            }
-                        }
-                        if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 && h2_hdr_parsed {
-                            h2_done = true
-                            break
-                        }
-                    }
-                } else if fh.ftype == engine.H2_FRAME_DATA {
-                    if fh.stream_id == 1 {
-                        let dstart = pstart
-                        let dend = pend
-                        if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && dstart < dend {
-                            let pad = rv2[dstart].to_u64()
-                            dstart += 1
-                            if dend >= dstart + pad { dend -= pad }
-                        }
-                        if dend > dstart {
-                            h2_body.push_bytes(rv2[dstart..dend])
-                        }
-                        if fh.length > 0 {
-                            rx_win_conn += fh.length
-                            rx_win_stream += fh.length
-                            if rx_win_conn >= 32768 {
-                                let w0 = engine.h2_build_window_update(0, rx_win_conn)
-                                let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, w0.view_of())
-                                rx_win_conn = 0
-                            }
-                            if rx_win_stream >= 32768 {
-                                let w1 = engine.h2_build_window_update(1, rx_win_stream)
-                                let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, w1.view_of())
-                                rx_win_stream = 0
-                            }
-                        }
-                        if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 {
-                            h2_done = true
-                            break
-                        }
-                    }
-                }
-            }
-            if h2_done { break }
-            // Compact h2_rx if offset grew large
-            if h2_off > 65536 {
-                let rem_len = if h2_rx.len() > h2_off { h2_rx.len() - h2_off } else { 0 }
-                let nb = std.bytes.Bytes.with_capacity(rem_len + 16384)
-                if rem_len > 0 {
-                    nb.push_bytes(h2_rx.view_of()[h2_off..h2_rx.len()])
-                }
-                h2_rx = nb
-                h2_off = 0
-            }
-            let rec = read_tls_record(fd, mut rx, mut rx_pos)
-            if !rec.ok { break }
-            if rec.ctype == 0x15 { break }
-            if rec.ctype != 0x17 { continue(h2_iters + 1) }
-            let dec = open_tls13_record(alg, s_ap_key_b.view_of(), s_ap_iv.view_of(), mut s_ap_seq, rec.payload.view_of())
-            if !dec.ok { break }
-            if dec.inner_type == 0x15 { break }
-            if dec.inner_type == 0x16 { continue(h2_iters + 1) }
-            if dec.inner_type == 0x17 {
-                h2_rx.push_bytes(dec.data.view_of())
-            }
-            continue(h2_iters + 1)
-        }
-
-        let ga = engine.h2_build_goaway(0, 0)
-        let _ = send_tls13_record(fd, alg, c_ap_key_b.view_of(), c_ap_iv.view_of(), mut c_ap_seq, 0x17, ga.view_of())
-        std.sys.Net.close_quiet(move fd)
-
-        if !h2_hdr_parsed || h2_status == 0 {
-            return tls_fail("CHROME_H2_EMPTY_RESP", "no HTTP/2 response headers received", true)
-        }
-        return ChromeTlsHttpResult {
-            ok: true,
-            fallback_to_legacy: false,
-            status: h2_status,
-            headers_raw: h2_hs,
-            body: h2_body,
-            content_type: h2_ct,
-            content_encoding: h2_ce,
-            location: h2_loc,
-            set_cookies: h2_cookies,
+        let conn = H2PooledConn {
+            active: true,
+            host: host.clone(),
+            port: port,
+            fd_raw: -1,
+            alg: alg,
+            c_ap_key: c_ap_key_b,
+            c_ap_iv: c_ap_iv,
+            c_ap_seq: c_ap_seq,
+            s_ap_key: s_ap_key_b,
+            s_ap_iv: s_ap_iv,
+            s_ap_seq: s_ap_seq,
+            rx: rx,
+            rx_pos: rx_pos,
+            h2_rx: std.bytes.Bytes.with_capacity(32768),
+            h2_off: 0,
+            hpack_dec: engine.hpack_decoder_new(4096),
+            next_stream_id: 1,
             cipher_hex: cipher_hex,
             ja3_hash: fp.ja3_hash,
             ja4: fp.ja4,
-            alpn: "h2",
-            err_code: "",
-            err_detail: "",
         }
+        let res = h2_exchange_on_conn(fd, mut conn, method_up, host_header, path, headers, body, true, false)
+        if res.ok && conn.active {
+            h2_pool_close(mut pool)
+            conn.fd_raw = std.os.into_raw(move fd)
+            pool = .Some(conn)
+        } else {
+            if conn.active {
+                let ga = engine.h2_build_goaway(0, 0)
+                let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, ga.view_of())
+            }
+            std.sys.Net.close_quiet(move fd)
+        }
+        return res
     }
 
     // 11. Send HTTP/1.1 request over TLS 1.3 application record layer
@@ -1719,6 +1888,8 @@ ${hdr_lines}"
         alpn: negotiated_alpn,
         err_code: "",
         err_detail: "",
+        reused: false,
+        stream_id: 0,
     }
 }
 
