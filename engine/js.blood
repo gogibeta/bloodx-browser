@@ -174,8 +174,26 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
         return std.text.show(profile.voice_count)
     }
     if e == "document.fonts.size" { return std.text.show(profile.font_count) }
-    if e == "JSON.stringify(Array.from(document.fonts))" { let all = linux_desktop_fonts(); let some: Vec<str> = []; loop (i: u64 = 0) { if i >= profile.font_count || i >= all.len() { break } some.push(all[i].clone()); continue(i + 1) } return std.json.encode(some) }
-    if e == "JSON.stringify(speechSynthesis.getVoices().map(v=>v.name))" { let allv = linux_desktop_voices(); let names: Vec<str> = []; loop (i: u64 = 0) { if i >= profile.voice_count || i >= allv.len() { break } names.push(allv[i].name.clone()); continue(i + 1) } return std.json.encode(names) }
+    if e == "JSON.stringify(Array.from(document.fonts))" {
+        let all = linux_desktop_fonts()
+        let some: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= profile.font_count || i >= all.len() { break }
+            some.push(all[i].clone())
+            continue(i + 1)
+        }
+        return std.json.encode(some)
+    }
+    if e == "JSON.stringify(speechSynthesis.getVoices().map(v=>v.name))" {
+        let allv = linux_desktop_voices()
+        let names: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= profile.voice_count || i >= allv.len() { break }
+            names.push(allv[i].name.clone())
+            continue(i + 1)
+        }
+        return std.json.encode(names)
+    }
     if e == "Intl.DateTimeFormat().resolvedOptions().timeZone" { return profile.timezone.clone() }
     if e == "new Date().getTimezoneOffset()" { return std.text.show(profile.timezone_offset_min) }
     if e == "screen.width" { return std.text.show(profile.screen.width) }
