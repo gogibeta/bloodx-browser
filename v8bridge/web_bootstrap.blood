@@ -161,6 +161,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   class TouchEvent extends UIEvent {}
   class AnimationEvent extends Event { constructor(t, i) { super(t, i); this.animationName = (i && i.animationName) || ""; this.elapsedTime = (i && i.elapsedTime) || 0; } }
   class TransitionEvent extends Event { constructor(t, i) { super(t, i); this.propertyName = (i && i.propertyName) || ""; this.elapsedTime = (i && i.elapsedTime) || 0; } }
+  class ToggleEvent extends Event { constructor(t, i) { super(t, i); this.oldState = (i && i.oldState) || "closed"; this.newState = (i && i.newState) || "closed"; } }
   class ErrorEvent extends Event { constructor(t, i) { super(t, i); this.message = (i && i.message) || ""; this.error = (i && i.error) || null; } }
   class ProgressEvent extends Event { constructor(t, i) { super(t, i); this.loaded = (i && i.loaded) || 0; this.total = (i && i.total) || 0; } }
   class HashChangeEvent extends Event {} class PopStateEvent extends Event { constructor(t, i) { super(t, i); this.state = (i && i.state) || null; } }
@@ -224,8 +225,28 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       try { el.attributeChangedCallback(key, oldV, newV); } catch (e) { __state.logs.push("ce_attr_err: " + String(e)); }
     }
   }
+  const __childFrames = [];
+  function __syncWindowFrames() {
+    for (let i = 0; i < __childFrames.length; i++) {
+      const f = __childFrames[i];
+      if (!f.isConnected) { __childFrames.splice(i--, 1); }
+    }
+    const prevLen = Number(globalThis.length || 0);
+    for (let i = 0; i < __childFrames.length; i++) {
+      const fr = __childFrames[i];
+      Object.defineProperty(globalThis, String(i), { get() { return fr.contentWindow; }, enumerable: true, configurable: true });
+    }
+    for (let i = __childFrames.length; i < prevLen; i++) {
+      try { delete globalThis[String(i)]; } catch (_) {}
+    }
+    globalThis.length = __childFrames.length;
+  }
   function __onNodeAttached(parent, child) {
     if (!__bootDone || !parent || !parent.isConnected || !child || child.nodeType !== 1) return;
+    if (child.tagName === "IFRAME" && __childFrames.indexOf(child) < 0) {
+      __childFrames.push(child);
+      __syncWindowFrames();
+    }
     if (typeof child.connectedCallback === "function") {
       try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err: " + String(e)); }
     }
@@ -347,6 +368,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         child.parentNode = null;
         __state.mutated = true;
         __notifyMutation(this, { type: "childList", target: this, addedNodes: [], removedNodes: [child], attributeName: null, oldValue: null });
+        if (child.tagName === "IFRAME") __syncWindowFrames();
+        if (typeof child.disconnectedCallback === "function") { try { child.disconnectedCallback(); } catch (_) {} }
       }
       return child;
     }
@@ -429,9 +452,19 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     cloneNode(deep) {
       if (this.nodeType === 3) return new Text(this.data != null ? this.data : this._text);
       if (this.nodeType === 8) return new Comment(this.data != null ? this.data : this._text);
-      const c = new Element(this.tagName || this.nodeName, "", 0);
+      if (this.nodeType === 11) {
+        const f = new DocumentFragment();
+        if (deep && this.childNodes && this.childNodes.length) {
+          for (const ch of this.childNodes) f.appendChild(ch.cloneNode(true));
+        }
+        return f;
+      }
+      const tag = this.tagName || this.nodeName;
+      const c = tag === "TEMPLATE" ? new HTMLTemplateElement() : (tag === "IFRAME" ? new HTMLIFrameElement() : new HTMLElement(tag, "", 0));
       if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
+      if (this.id) c.id = this.id;
       if (this.className) c.className = this.className;
+      if (this.dataset && c.dataset) Object.assign(c.dataset, this.dataset);
       c._text = this._text;
       c._innerHTML = this._innerHTML || "";
       if (deep && this.childNodes && this.childNodes.length) {
@@ -555,8 +588,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const oldV = key in this._attrs ? this._attrs[key] : null;
       const newV = String(v);
       this._attrs[key] = newV;
-      if (key === "id") __elementsById[newV] = this;
-      if (key.startsWith("data-")) this.dataset[key.slice(5)] = newV;
+      if (key === "id") { this.id = newV; __elementsById[newV] = this; }
+      if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = newV;
       __state.mutated = true;
       __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
       __fireAttrChanged(this, key, oldV, newV);
@@ -574,6 +607,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const key = String(k).toLowerCase();
       const oldV = key in this._attrs ? this._attrs[key] : null;
       delete this._attrs[key];
+      if (key.startsWith("data-")) delete this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
       if (oldV !== null) {
         __state.mutated = true;
         __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
@@ -685,6 +719,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         const clsRe = /\\.([a-zA-Z0-9_-]+)/g;
         let cm;
         while (ok && (cm = clsRe.exec(s)) !== null) { if (!this.classList.contains(cm[1])) ok = false; }
+        if (s.includes(":popover-open") && !this._popoverOpen) ok = false;
+        if (s.includes(":open") && !this._popoverOpen && !("open" in this._attrs)) ok = false;
         s = s.replace(/\\.[a-zA-Z0-9_-]+/g, "").replace(/:[a-zA-Z0-9_-]+(?:\\([^)]*\\))?/g, "").trim();
         if (ok && s && s !== "*" && this.tagName !== s.toUpperCase()) ok = false;
         for (let ai = 0; ok && ai < attrs.length; ai++) {
@@ -838,7 +874,65 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return this._content;
     }
   }
-  class HTMLElement extends Element {}
+  const __ceUpgradeStack = [];
+  const __openPopovers = new Set();
+  class HTMLElement extends Element {
+    constructor(tag, id, domId) {
+      if (__ceUpgradeStack.length > 0) {
+        const target = __ceUpgradeStack.pop();
+        if (new.target && new.target.prototype) { try { Object.setPrototypeOf(target, new.target.prototype); } catch (_) {} }
+        return target;
+      }
+      super(tag, id, domId);
+    }
+    get popover() {
+      if (!("popover" in this._attrs)) return null;
+      const v = String(this._attrs.popover || "").toLowerCase();
+      return v === "manual" ? "manual" : "auto";
+    }
+    set popover(v) {
+      if (v === null || v === undefined) this.removeAttribute("popover");
+      else this.setAttribute("popover", String(v));
+    }
+    showPopover() {
+      if (this._popoverOpen) return;
+      const bt = new ToggleEvent("beforetoggle", { oldState: "closed", newState: "open", cancelable: true });
+      this.dispatchEvent(bt);
+      if (bt.defaultPrevented) return;
+      if (this.popover === "auto") {
+        for (const p of Array.from(__openPopovers)) { if (p !== this && p.popover === "auto") p.hidePopover(); }
+      }
+      this._popoverOpen = true;
+      __openPopovers.add(this);
+      this.dispatchEvent(new ToggleEvent("toggle", { oldState: "closed", newState: "open" }));
+    }
+    hidePopover() {
+      if (!this._popoverOpen) return;
+      this.dispatchEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed" }));
+      this._popoverOpen = false;
+      __openPopovers.delete(this);
+      this.dispatchEvent(new ToggleEvent("toggle", { oldState: "open", newState: "closed" }));
+    }
+    togglePopover(force) {
+      const want = force !== undefined ? Boolean(force) : !this._popoverOpen;
+      if (want) this.showPopover(); else this.hidePopover();
+      return Boolean(this._popoverOpen);
+    }
+    get inert() { return "inert" in this._attrs; }
+    set inert(v) { if (v) this.setAttribute("inert", ""); else this.removeAttribute("inert"); }
+    get open() { return "open" in this._attrs; }
+    set open(v) { if (v) this.setAttribute("open", ""); else this.removeAttribute("open"); }
+    get returnValue() { return this._returnValue || ""; }
+    set returnValue(v) { this._returnValue = String(v == null ? "" : v); }
+    show() { this.setAttribute("open", ""); }
+    showModal() { this.setAttribute("open", ""); this._isModal = true; }
+    close(ret) {
+      if (ret !== undefined) this._returnValue = String(ret);
+      this.removeAttribute("open");
+      this._isModal = false;
+      this.dispatchEvent(new Event("close"));
+    }
+  }
   class HTMLIFrameElement extends HTMLElement {
     constructor(id, domId) { super("iframe", id || "", domId || 0); }
     get contentDocument() {
@@ -1070,7 +1164,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const rawTag = sp < 0 ? body : body.slice(0, sp);
       const attrStr = sp < 0 ? "" : body.slice(sp);
       const upTag = rawTag.toUpperCase();
-      const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : (upTag === "IFRAME" ? new HTMLIFrameElement() : new Element(rawTag, "", 0));
+      const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : (upTag === "IFRAME" ? new HTMLIFrameElement() : new HTMLElement(rawTag, "", 0));
       if (attrStr) {
         const re = /([a-zA-Z0-9_:@.-]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+)))?/g;
         let am;
@@ -1078,7 +1172,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           const ak = am[1].toLowerCase();
           const av = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : ""));
           el._attrs[ak] = av;
-          if (ak === "class") el.className = av;
+          if (ak === "id") el.id = av;
+          else if (ak === "class") el.className = av;
+          else if (ak.startsWith("data-")) el.dataset[ak.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = av;
         }
       }
       stack[stack.length - 1].appendChild(el);
@@ -1115,7 +1211,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       else if (tUpper === "HEAD") { el = __head; }
       else if (tUpper === "BODY") { el = __body; }
       else {
-        el = tUpper === "IFRAME" ? new HTMLIFrameElement(item.id || "", item.domId || 0) : (tUpper === "TEMPLATE" ? new HTMLTemplateElement(item.id || "", item.domId || 0) : new Element(tUpper, item.id || "", item.domId || 0));
+        el = tUpper === "IFRAME" ? new HTMLIFrameElement(item.id || "", item.domId || 0) : (tUpper === "TEMPLATE" ? new HTMLTemplateElement(item.id || "", item.domId || 0) : new HTMLElement(tUpper, item.id || "", item.domId || 0));
         if (item.cls) el.className = item.cls;
         if (item.text) el._text = item.text;
         if (item.href) el._attrs.href = item.href;
@@ -1138,7 +1234,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (item.selected) { el._attrs.selected = ""; el.selected = true; }
         if (item.hidden) { el._attrs.hidden = ""; el.hidden = true; }
         if (item.attrs && typeof item.attrs === "object") {
-          for (const ak of Object.keys(item.attrs)) el._attrs[ak] = String(item.attrs[ak]);
+          for (const ak of Object.keys(item.attrs)) {
+            const av = String(item.attrs[ak]);
+            el._attrs[ak] = av;
+            if (ak.startsWith("data-")) el.dataset[ak.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = av;
+          }
         }
       }
       if (item.domId) __nodesByDomId[item.domId] = el;
@@ -1189,9 +1289,15 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const low = String(t || "div").toLowerCase();
       if (low === "template") return new HTMLTemplateElement();
       if (low === "iframe") return new HTMLIFrameElement();
-      const el = new Element(low, "", 0);
+      const el = new HTMLElement(low, "", 0);
       const ctor = __customEls[low];
-      if (ctor && ctor.prototype) { try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {} }
+      if (ctor && ctor.prototype) {
+        __ceUpgradeStack.push(el);
+        try { new ctor(); } catch (_) {
+          if (__ceUpgradeStack[__ceUpgradeStack.length - 1] === el) __ceUpgradeStack.pop();
+          try { Object.setPrototypeOf(el, ctor.prototype); } catch (_2) {}
+        }
+      }
       return el;
     },
     createElementNS(ns, t) { return new Element(t, "", 0); },
@@ -1942,17 +2048,23 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       const obs = Array.isArray(ctor && ctor.observedAttributes) ? ctor.observedAttributes : [];
       for (const el of __allElements) {
-        if (el.tagName && el.tagName.toLowerCase() === k && ctor && ctor.prototype) {
+        if (el.tagName && el.tagName.toLowerCase() === k && ctor && ctor.prototype && !el._bxUpgraded) {
+          el._bxUpgraded = true;
           try {
-            Object.setPrototypeOf(el, ctor.prototype);
+            __ceUpgradeStack.push(el);
+            try { new ctor(); } catch (_c) {
+              if (__ceUpgradeStack[__ceUpgradeStack.length - 1] === el) __ceUpgradeStack.pop();
+              Object.setPrototypeOf(el, ctor.prototype);
+            }
             if (typeof el.attributeChangedCallback === "function" && obs.length) {
               for (const ak of obs) {
-                if (el._attrs && ak in el._attrs) el.attributeChangedCallback(ak, null, el._attrs[ak]);
+                const lk = String(ak).toLowerCase();
+                if (el._attrs && lk in el._attrs) el.attributeChangedCallback(lk, null, el._attrs[lk]);
               }
             }
             if (typeof el.connectedCallback === "function" && el.isConnected) el.connectedCallback();
           } catch (e) {
-            __state.logs.push("ce_err[" + k + "]: " + String(e));
+            __state.logs.push("ce_err[" + k + "]: " + ((e && e.stack) ? e.stack : String(e)));
           }
         }
       }
@@ -1972,7 +2084,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (ctor && ctor.prototype && !n._bxUpgraded) {
           try {
             n._bxUpgraded = true;
-            Object.setPrototypeOf(n, ctor.prototype);
+            __ceUpgradeStack.push(n);
+            try { new ctor(); } catch (_c) {
+              if (__ceUpgradeStack[__ceUpgradeStack.length - 1] === n) __ceUpgradeStack.pop();
+              Object.setPrototypeOf(n, ctor.prototype);
+            }
             const obs = Array.isArray(ctor.observedAttributes) ? ctor.observedAttributes : [];
             if (typeof n.attributeChangedCallback === "function" && obs.length) {
               for (const ak of obs) {
@@ -2579,7 +2695,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: __dpr,
     setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, queueMicrotask,
     fetch, Headers, Request, Response, XMLHttpRequest, Worker, SharedWorker: Worker,
-    Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, AnimationEvent, TransitionEvent, ErrorEvent, ProgressEvent, HashChangeEvent, PopStateEvent, PageTransitionEvent, StorageEvent, ClipboardEvent, DragEvent, CloseEvent, PromiseRejectionEvent, EventTarget, Node, Element, HTMLElement, HTMLTemplateElement, DocumentFragment, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, XMLDocument, Attr, NodeList, HTMLCollection, DOMTokenList, CustomElementRegistry, FontFace,
+    Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, AnimationEvent, TransitionEvent, ToggleEvent, ErrorEvent, ProgressEvent, HashChangeEvent, PopStateEvent, PageTransitionEvent, StorageEvent, ClipboardEvent, DragEvent, CloseEvent, PromiseRejectionEvent, EventTarget, Node, Element, HTMLElement, HTMLTemplateElement, DocumentFragment, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, XMLDocument, Attr, NodeList, HTMLCollection, DOMTokenList, CustomElementRegistry, FontFace,
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
     HTMLIFrameElement: HTMLIFrameElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
     HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
@@ -2691,7 +2807,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         overflow: "visible", direction: "ltr", fontFamily: "Liberation Sans, sans-serif",
         fontSize: "16px", fontWeight: "400", lineHeight: "normal", color: "rgb(0, 0, 0)",
         backgroundColor: "rgba(0, 0, 0, 0)", margin: "0px", padding: "0px", border: "0px none rgb(0, 0, 0)",
-        zIndex: "auto", width: rect.width + "px", height: rect.height + "px"
+        zIndex: "auto", contentVisibility: "visible", width: rect.width + "px", height: rect.height + "px"
       };
       const kebab = (k) => String(k).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       return new Proxy(defs, {

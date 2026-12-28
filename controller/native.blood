@@ -829,7 +829,8 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         if round >= 48 || total_reqs >= 96 { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 4500 { break }
+        let drain_cap_ms: u64 = if total_reqs > 0 { 7500 } else { 4500 }
+        if (std.perf.now_ns() - t0) / 1_000_000 > drain_cap_ms { break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
             if pci >= pre_ck.len() { break }
@@ -876,7 +877,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             }
             continue(pi + 1)
         }
-        v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 96)
         continue(round + 1)
     }
 }
@@ -958,8 +959,10 @@ fn native_run_v8blood_page(
     }
     let deferred_codes: Vec<str> = []
     let deferred_urls: Vec<str> = []
+    let deferred_idxs: Vec<i64> = []
     let async_codes: Vec<str> = []
     let async_urls: Vec<str> = []
+    let async_idxs: Vec<i64> = []
     let ext_fetched: u64 = 0
     loop (ti: u64 = 0) {
         if ti >= script_tags.len() { break }
@@ -991,11 +994,15 @@ fn native_run_v8blood_page(
                     } else if tag.is_defer {
                         deferred_codes.push(s_res.html)
                         deferred_urls.push(s_res.final_url)
+                        deferred_idxs.push(ti.to_i64())
                     } else if tag.is_async {
                         async_codes.push(s_res.html)
                         async_urls.push(s_res.final_url)
+                        async_idxs.push(ti.to_i64())
                     } else {
+                        v8bridge.v8_session_set_current_script(sess, ti.to_i64())
                         let r = v8bridge.v8_session_run_script(mut sess, s_res.html, s_res.final_url, false)
+                        v8bridge.v8_session_set_current_script(sess, -1)
                         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] ext[${std.text.show(ti)}] len=${std.text.show(s_res.html.len())} ok=${if r.ok { "1" } else { "0" }} err=${r.error}") }
                     }
                 }
@@ -1006,14 +1013,18 @@ fn native_run_v8blood_page(
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        v8bridge.v8_session_set_current_script(sess, deferred_idxs[di])
         let r = v8bridge.v8_session_run_script(mut sess, deferred_codes[di], deferred_urls[di], false)
+        v8bridge.v8_session_set_current_script(sess, -1)
         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] defer[${std.text.show(di)}] len=${std.text.show(deferred_codes[di].len())} ok=${if r.ok { "1" } else { "0" }} term=${if r.terminated { "1" } else { "0" }} err=${r.error}") }
         continue(di + 1)
     }
     loop (ai: u64 = 0) {
         if ai >= async_codes.len() { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        v8bridge.v8_session_set_current_script(sess, async_idxs[ai])
         let r = v8bridge.v8_session_run_script(mut sess, async_codes[ai], async_urls[ai], false)
+        v8bridge.v8_session_set_current_script(sess, -1)
         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] async[${std.text.show(ai)}] len=${std.text.show(async_codes[ai].len())} ok=${if r.ok { "1" } else { "0" }} err=${r.error}") }
         continue(ai + 1)
     }
