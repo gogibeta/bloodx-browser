@@ -230,6 +230,7 @@ pub struct JsVm {
     pub bc_ops: u64,
     pub bc_calls: u64,
     pub ast_calls: u64,
+    pub force_ast: bool,
 }
 
 pub fn flow_ok(move v: JsVal) -> EvalFlow {
@@ -870,13 +871,14 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
         .Empty => flow_ok(move JsVal.Undefined),
         .Expr => vm_eval_expr(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val),
         .Block => {
+            vm.active_label = ""
             let needs_env = false
             loop (bi: u64 = 0) {
                 if bi >= st.stmts.len() { break }
                 let bsid = st.stmts[bi]
                 if bsid < vm.ast.stmts.len() {
                     let bk = vm.ast.stmts[bsid].kind
-                    if (bk is .VarDecl) || (bk is .FuncDecl) || (bk is .ClassDecl) {
+                    if ((bk is .VarDecl) && vm.ast.stmts[bsid].text != "var") || (bk is .FuncDecl) || (bk is .ClassDecl) {
                         needs_env = true
                         break
                     }
@@ -928,7 +930,7 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 let r = vm_exec_stmt(mut vm, mut realm, mut doc, profile, st.b, env_id, this_val.clone())
                 match r.kind {
                     .Break => { if !r.label.is_empty() && r.label != my_label { return r }; break },
-                    .Continue => { if !r.label.is_empty() && r.label != vm.active_label { return r }; continue },
+                    .Continue => { if !r.label.is_empty() && r.label != my_label { return r }; continue },
                     .Return | .Throw => return r,
                     .Normal => { last = r.val },
                 }
@@ -1915,7 +1917,7 @@ pub fn vm_call_value(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
             let fid = vm.objects[cid].func_id
             if fid >= vm.funcs.len() { return flow_ok(move JsVal.Undefined) }
             // Fast path: compile & execute via flat bytecode VM (zero JsEnv / zero arguments alloc)
-            if !vm.funcs[fid].is_async {
+            if !vm.force_ast && !vm.funcs[fid].is_async {
                 let bc_id = bc_try_compile_func(mut vm, fid)
                 if bc_id >= 0 {
                     let cenv = vm.funcs[fid].env_id
@@ -2082,6 +2084,7 @@ pub fn vm_new() -> JsVm {
         bc_ops: 0,
         bc_calls: 0,
         ast_calls: 0,
+        force_ast: false,
     }
 }
 
@@ -2222,6 +2225,10 @@ fn vm_scan_func_flags(ast: AstArena, body: Vec<u64>) -> (bool, bool) {
         continue(i + 1)
     }
     (uses_args, has_yld)
+}
+
+pub fn vm_set_force_ast(mut vm: JsVm, force_ast: bool) {
+    vm.force_ast = force_ast
 }
 
 pub fn vm_set_budget(mut vm: JsVm, max_steps: u64, budget_ms: u64) {

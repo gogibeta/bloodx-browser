@@ -908,7 +908,7 @@ fn parse_func_params(mut p: JsParser, mut arena: AstArena) -> (Vec<str>, str, Ve
 }
 
 fn parse_stmt(mut p: JsParser, mut arena: AstArena) -> u64 {
-    if p.depth > 64 { return JS_NO_NODE }
+    if p.depth > 512 { return JS_NO_NODE }
     p.depth += 1
     let res = parse_stmt_inner(mut p, mut arena)
     p.depth -= 1

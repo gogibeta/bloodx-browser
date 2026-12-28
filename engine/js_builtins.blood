@@ -369,6 +369,9 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     let obj_ctor = vm_alloc_native(mut vm, "Object")
     if obj_ctor is .Obj { id: oc } {
         vm_obj_set(mut vm, oc, "prototype", move JsVal.Obj { id: vm.obj_proto })
+        vm_obj_set(mut vm, vm.obj_proto, "constructor", move JsVal.Obj { id: oc })
+        vm_obj_set(mut vm, oc, "setPrototypeOf", vm_alloc_native(mut vm, "Object.setPrototypeOf"))
+        vm_obj_set(mut vm, oc, "defineProperties", vm_alloc_native(mut vm, "Object.defineProperties"))
         vm_obj_set(mut vm, oc, "keys", vm_alloc_native(mut vm, "Object.keys"))
         vm_obj_set(mut vm, oc, "values", vm_alloc_native(mut vm, "Object.values"))
         vm_obj_set(mut vm, oc, "entries", vm_alloc_native(mut vm, "Object.entries"))
@@ -380,6 +383,7 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
         vm_obj_set(mut vm, oc, "getPrototypeOf", vm_alloc_native(mut vm, "Object.getPrototypeOf"))
         vm_obj_set(mut vm, oc, "freeze", vm_alloc_native(mut vm, "Object.freeze"))
         vm_obj_set(mut vm, oc, "fromEntries", vm_alloc_native(mut vm, "Object.fromEntries"))
+        vm_obj_set(mut vm, oc, "hasOwn", vm_alloc_native(mut vm, "Object.hasOwn"))
     }
     vm_def_global(mut vm, "Object", move obj_ctor)
 
@@ -387,6 +391,7 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     let arr_ctor = vm_alloc_native(mut vm, "Array")
     if arr_ctor is .Obj { id: ac } {
         vm_obj_set(mut vm, ac, "prototype", move JsVal.Obj { id: vm.arr_proto })
+        vm_obj_set(mut vm, vm.arr_proto, "constructor", move JsVal.Obj { id: ac })
         vm_obj_set(mut vm, ac, "isArray", vm_alloc_native(mut vm, "Array.isArray"))
         vm_obj_set(mut vm, ac, "from", vm_alloc_native(mut vm, "Array.from"))
         vm_obj_set(mut vm, ac, "of", vm_alloc_native(mut vm, "Array.of"))
@@ -417,8 +422,26 @@ pub fn vm_init_globals(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
     vm_def_global(mut vm, "Intl", move JsVal.Obj { id: intl })
 
     // Constructors & Global Functions
-    vm_def_global(mut vm, "String", vm_alloc_native(mut vm, "String"))
-    vm_def_global(mut vm, "Number", vm_alloc_native(mut vm, "Number"))
+    let str_ctor = vm_alloc_native(mut vm, "String")
+    if str_ctor is .Obj { id: sc } {
+        vm_obj_set(mut vm, sc, "fromCharCode", vm_alloc_native(mut vm, "String.fromCharCode"))
+        vm_obj_set(mut vm, sc, "fromCodePoint", vm_alloc_native(mut vm, "String.fromCodePoint"))
+        vm_obj_set(mut vm, sc, "prototype", move JsVal.Obj { id: vm.obj_proto })
+    }
+    vm_def_global(mut vm, "String", move str_ctor)
+    let num_ctor = vm_alloc_native(mut vm, "Number")
+    if num_ctor is .Obj { id: nc } {
+        vm_obj_set(mut vm, nc, "isNaN", vm_alloc_native(mut vm, "Number.isNaN"))
+        vm_obj_set(mut vm, nc, "isFinite", vm_alloc_native(mut vm, "Number.isFinite"))
+        vm_obj_set(mut vm, nc, "isInteger", vm_alloc_native(mut vm, "Number.isInteger"))
+        vm_obj_set(mut vm, nc, "parseInt", vm_alloc_native(mut vm, "parseInt"))
+        vm_obj_set(mut vm, nc, "parseFloat", vm_alloc_native(mut vm, "parseFloat"))
+        vm_obj_set(mut vm, nc, "MAX_SAFE_INTEGER", move JsVal.Num { v: 9007199254740991.0 })
+        vm_obj_set(mut vm, nc, "MIN_SAFE_INTEGER", move JsVal.Num { v: -9007199254740991.0 })
+        vm_obj_set(mut vm, nc, "EPSILON", move JsVal.Num { v: 2.220446049250313e-16 })
+        vm_obj_set(mut vm, nc, "NaN", move JsVal.Num { v: 0.0 / 0.0 })
+    }
+    vm_def_global(mut vm, "Number", move num_ctor)
     vm_def_global(mut vm, "Boolean", vm_alloc_native(mut vm, "Boolean"))
     vm_def_global(mut vm, "RegExp", vm_alloc_native(mut vm, "RegExp"))
     vm_def_global(mut vm, "Map", vm_alloc_native(mut vm, "Map"))
@@ -755,15 +778,43 @@ pub fn vm_get_property(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, p
                     if key == "call" || key == "apply" || key == "bind" {
                         return vm_alloc_native(mut vm, "fn.$key")
                     }
-                    if vm_obj_get_proto(vm, id, key) is .Some(v) { return v }
+                    let cur: i64 = id.to_i64()
+                    let gkey = "__get_${key}"
+                    loop (depth: u64 = 0) {
+                        if cur < 0 || depth > 16 || cur.to_u64() >= vm.objects.len() { break }
+                        let cid_u = cur.to_u64()
+                        if vm_obj_get_own(vm, cid_u, key) is .Some(v) { return v }
+                        if vm_obj_get_own(vm, cid_u, gkey) is .Some(getter) {
+                            let gr = vm_call_value(mut vm, mut realm, mut doc, profile, getter, JsVal.Obj { id: id }, [])
+                            return gr.val
+                        }
+                        cur = vm.objects[cid_u].proto
+                        continue(depth + 1)
+                    }
                 },
                 _ => {
-                    if vm_obj_get_proto(vm, id, key) is .Some(v) { return v }
+                    let cur: i64 = id.to_i64()
+                    let gkey = "__get_${key}"
+                    loop (depth: u64 = 0) {
+                        if cur < 0 || depth > 16 || cur.to_u64() >= vm.objects.len() { break }
+                        let cid_u = cur.to_u64()
+                        if vm_obj_get_own(vm, cid_u, key) is .Some(v) { return v }
+                        if vm_obj_get_own(vm, cid_u, gkey) is .Some(getter) {
+                            let gr = vm_call_value(mut vm, mut realm, mut doc, profile, getter, JsVal.Obj { id: id }, [])
+                            return gr.val
+                        }
+                        cur = vm.objects[cid_u].proto
+                        continue(depth + 1)
+                    }
                     if key == "hasOwnProperty" { return vm_alloc_native(mut vm, "obj.hasOwnProperty") }
                     if key == "toString" { return vm_alloc_native(mut vm, "obj.toString") }
                 },
             }
             if vm_obj_get_proto(vm, id, key) is .Some(v) { return v }
+            if vm_obj_get_proto(vm, id, "__get_${key}") is .Some(getter) {
+                let gr = vm_call_value(mut vm, mut realm, mut doc, profile, getter, JsVal.Obj { id: id }, [])
+                return gr.val
+            }
             JsVal.Undefined
         },
         _ => JsVal.Undefined,
@@ -2131,16 +2182,71 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
                     if vm_obj_get_own(vm, did, "value") is .Some(v) {
                         vm_obj_set(mut vm, id, k, v.clone())
                     }
+                    if vm_obj_get_own(vm, did, "get") is .Some(gv) {
+                        vm_obj_set(mut vm, id, "__get_${k}", gv.clone())
+                    }
+                    if vm_obj_get_own(vm, did, "set") is .Some(sv) {
+                        vm_obj_set(mut vm, id, "__set_${k}", sv.clone())
+                    }
                 }
             }
             return flow_ok(arg0.clone())
         }
         return flow_ok(move JsVal.Undefined)
     }
+    if name == "Object.defineProperties" {
+        if (arg0 is .Obj { id }) && (arg1 is .Obj { id: pid }) {
+            let pprops = vm.objects[pid].props.clone()
+            loop (pi: u64 = 0) {
+                if pi >= pprops.len() { break }
+                let pk = pprops[pi].key.clone()
+                if pprops[pi].val is .Obj { id: did } {
+                    if vm_obj_get_own(vm, did, "value") is .Some(v) {
+                        vm_obj_set(mut vm, id, pk.clone(), v.clone())
+                    }
+                    if vm_obj_get_own(vm, did, "get") is .Some(gv) {
+                        vm_obj_set(mut vm, id, "__get_${pk}", gv.clone())
+                    }
+                    if vm_obj_get_own(vm, did, "set") is .Some(sv) {
+                        vm_obj_set(mut vm, id, "__set_${pk}", sv.clone())
+                    }
+                }
+                continue(pi + 1)
+            }
+            return flow_ok(arg0.clone())
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
+    if name == "Object.setPrototypeOf" {
+        if arg0 is .Obj { id } {
+            vm.objects[id].proto = match arg1 { .Obj { id: pid } => pid.to_i64(), _ => -1 }
+            return flow_ok(arg0.clone())
+        }
+        return flow_ok(move JsVal.Undefined)
+    }
     if name == "Object.create" {
-        let o = vm_alloc_plain(mut vm)
-        if arg0 is .Obj { id: pid } {
-            vm.objects[o].proto = pid.to_i64()
+        let proto: i64 = match arg0 { .Obj { id: pid } => pid.to_i64(), _ => -1 }
+        let o = vm_alloc_obj(mut vm, move JsObjKind.Plain, proto)
+        if args.len() > 1 {
+            if args[1] is .Obj { id: props_id } {
+                let pprops = vm.objects[props_id].props.clone()
+                loop (pi: u64 = 0) {
+                    if pi >= pprops.len() { break }
+                    let pk = pprops[pi].key.clone()
+                    if pprops[pi].val is .Obj { id: did } {
+                        if vm_obj_get_own(vm, did, "value") is .Some(v) {
+                            vm_obj_set(mut vm, o, pk.clone(), v.clone())
+                        }
+                        if vm_obj_get_own(vm, did, "get") is .Some(gv) {
+                            vm_obj_set(mut vm, o, "__get_${pk}", gv.clone())
+                        }
+                        if vm_obj_get_own(vm, did, "set") is .Some(sv) {
+                            vm_obj_set(mut vm, o, "__set_${pk}", sv.clone())
+                        }
+                    }
+                    continue(pi + 1)
+                }
+            }
         }
         return flow_ok(move JsVal.Obj { id: o })
     }
@@ -2337,9 +2443,26 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
         return vm_call_value(mut vm, mut realm, mut doc, profile, this_val, arg0, call_args)
     }
     if name == "fn.apply" {
-        let call_args: Vec<JsVal> = if arg1 is .Obj { id } {
-            if id < vm.objects.len() && (vm.objects[id].kind is .Array) { vm.objects[id].arr.clone() } else { [] }
-        } else { [] }
+        let call_args: Vec<JsVal> = []
+        if arg1 is .Obj { id } {
+            if id < vm.objects.len() {
+                if vm.objects[id].kind is .Array {
+                    call_args = vm.objects[id].arr.clone()
+                } else if vm.objects[id].kind is .TypedArr {
+                    let tl = vm.objects[id].typed.len()
+                    loop (ti: u64 = 0) { if ti >= tl { break }; call_args.push(move JsVal.Num { v: vm.objects[id].typed[ti] }); continue(ti + 1) }
+                } else if vm_obj_get_own(vm, id, "length") is .Some(lv) {
+                    let al = js_to_num(lv).to_u64()
+                    let cap = if al > 65536 { 65536 } else { al }
+                    loop (ai: u64 = 0) {
+                        if ai >= cap { break }
+                        let ev = match vm_obj_get_own(vm, id, std.text.show(ai)) { .Some(v) => v, .None => JsVal.Undefined }
+                        call_args.push(move ev)
+                        continue(ai + 1)
+                    }
+                }
+            }
+        }
         return vm_call_value(mut vm, mut realm, mut doc, profile, this_val, arg0, call_args)
     }
     if name == "fn.bind" { return flow_ok(this_val.clone()) }
@@ -2699,6 +2822,51 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
     if name == "new:Error" || name == "Error" || name == "new:TypeError" || name == "TypeError" || name == "new:ReferenceError" || name == "new:RangeError" {
         let ename = if name.starts_with("new:") { name[4..name.len()].clone() } else { name }
         return flow_ok(vm_make_error(mut vm, ename, js_to_str(vm, arg0)))
+    }
+    if name == "Object.hasOwn" {
+        if arg0 is .Obj { id } {
+            return flow_ok(move JsVal.Bool { v: vm_obj_get_own(vm, id, js_to_str(vm, arg1)) is .Some(_) })
+        }
+        return flow_ok(move JsVal.Bool { v: false })
+    }
+    if name == "String.fromCharCode" || name == "String.fromCodePoint" {
+        let out = std.bytes.Bytes.with_capacity(args.len() * 2)
+        loop (i: u64 = 0) {
+            if i >= args.len() { break }
+            let code = if name == "String.fromCharCode" {
+                (js_to_i32(args[i]) & 0xFFFF).to_u64()
+            } else {
+                let n = js_to_num(args[i])
+                if n < 0.0 || n > 1114111.0 { 0u64 } else { n.to_u64() }
+            }
+            if code < 0x80 {
+                out.push_byte(code.to_u8())
+            } else if code < 0x800 {
+                out.push_byte((0xC0 | (code >> 6)).to_u8())
+                out.push_byte((0x80 | (code & 0x3F)).to_u8())
+            } else if code < 0x10000 {
+                out.push_byte((0xE0 | (code >> 12)).to_u8())
+                out.push_byte((0x80 | ((code >> 6) & 0x3F)).to_u8())
+                out.push_byte((0x80 | (code & 0x3F)).to_u8())
+            } else {
+                out.push_byte((0xF0 | (code >> 18)).to_u8())
+                out.push_byte((0x80 | ((code >> 12) & 0x3F)).to_u8())
+                out.push_byte((0x80 | ((code >> 6) & 0x3F)).to_u8())
+                out.push_byte((0x80 | (code & 0x3F)).to_u8())
+            }
+            continue(i + 1)
+        }
+        let sv = try { out.to_str()? } catch { _ => "" }
+        return flow_ok(move JsVal.Str { v: sv })
+    }
+    if name == "Number.isNaN" {
+        return flow_ok(move JsVal.Bool { v: match arg0 { .Num { v } => v != v, _ => false } })
+    }
+    if name == "Number.isFinite" {
+        return flow_ok(move JsVal.Bool { v: match arg0 { .Num { v } => v == v && v != (1.0/0.0) && v != (-1.0/0.0), _ => false } })
+    }
+    if name == "Number.isInteger" {
+        return flow_ok(move JsVal.Bool { v: match arg0 { .Num { v } => v == v && v != (1.0/0.0) && v != (-1.0/0.0) && (v.to_i64().to_f64() == v), _ => false } })
     }
     if name == "String" { return flow_ok(move JsVal.Str { v: js_to_str(vm, arg0) }) }
     if name == "Number" { return flow_ok(move JsVal.Num { v: js_to_num(arg0) }) }
@@ -3384,10 +3552,35 @@ fn vm_call_string_native(mut vm: JsVm, this_val: JsVal, name: str, args: Vec<JsV
         }
         return flow_ok(move JsVal.Obj { id: vm_alloc_array(mut vm, move out) })
     }
+    if name == "str.substr" {
+        let n = s.len().to_i64()
+        let s0 = js_to_num(arg0).to_i64()
+        let a = if s0 < 0 { if n + s0 < 0 { 0 } else { n + s0 } } else if s0 > n { n } else { s0 }
+        let len_i = if args.len() > 1 && !(arg1 is .Undefined) { js_to_num(arg1).to_i64() } else { n - a }
+        let b = if len_i <= 0 { a } else if a + len_i > n { n } else { a + len_i }
+        let sa = s.floor_char_boundary(a.to_u64())
+        let sb = s.floor_char_boundary(b.to_u64())
+        return flow_ok(move JsVal.Str { v: if sb > sa { s[sa..sb].clone() } else { "" } })
+    }
     if name == "str.replace" || name == "str.replaceAll" {
+        let is_re = false
         let pat = match arg0 {
-            .Obj { id } => if id < vm.objects.len() && (vm.objects[id].kind is .RegExp) { vm.objects[id].str_val.clone() } else { js_to_str(vm, arg0) },
+            .Obj { id } => if id < vm.objects.len() && (vm.objects[id].kind is .RegExp) { is_re = true; vm.objects[id].str_val.clone() } else { js_to_str(vm, arg0) },
             _ => js_to_str(vm, arg0),
+        }
+        if is_re {
+            let ub = std.bytes.Bytes.with_capacity(pat.len())
+            let pi: u64 = 0
+            while pi < pat.len() {
+                if pat.byte(pi) == 92 && pi + 1 < pat.len() {
+                    ub.push_byte(pat.byte(pi + 1))
+                    pi += 2
+                } else {
+                    ub.push_byte(pat.byte(pi))
+                    pi += 1
+                }
+            }
+            pat = try { ub.to_str()? } catch { _ => pat }
         }
         let rep = js_to_str(vm, arg1)
         return flow_ok(move JsVal.Str { v: s.replace(pat, rep) })

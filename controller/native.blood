@@ -754,6 +754,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let async_codes: Vec<str> = []
         let ext_fetched: u64 = 0
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
+        let force_ast = match std.sys.Env.var("BLOODX_JS_ENGINE") { .Some(v) => engine.ascii_lower(v.trim()) == "ast", .None => false }
+        engine.context_set_js_engine(mut s.native_ctx, force_ast)
 
         // Execute scripts in document order: blocking inline/external first, then defer, then async
         loop (ti: u64 = 0) {

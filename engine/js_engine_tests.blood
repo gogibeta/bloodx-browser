@@ -513,3 +513,43 @@ test "js73: Date.prototype.toUTCString and toGMTString RFC 7231 format" {
     let out = run_test_js("<html><body></body></html>", "var d = new Date(); var u = d.toUTCString(); var g = d.toGMTString(); String(u.indexOf('GMT') > 0 && u === g)")
     assert out == "true"
 }
+
+test "js74: Object.prototype.constructor and Object.create(proto, propertyDescriptors)" {
+    let out = run_test_js("<html><body></body></html>", "var o = {}; var C = o.constructor; var proto = { tag: 'base' }; var child = C.create(proto, { x: { value: 42 }, y: { get: function() { return this.x + 1; } } }); String(C === Object && child.tag === 'base' && child.x === 42 && child.y === 43 && [].constructor === Array)")
+    assert out == "true"
+}
+
+test "js75: Object.defineProperty prototype getter and Object.setPrototypeOf / hasOwn" {
+    let out = run_test_js("<html><body></body></html>", "function Box(v) { this._v = v; } Object.defineProperty(Box.prototype, 'doubled', { get: function() { return this._v * 2; } }); var b = new Box(21); var p = { k: 9 }; var q = {}; Object.setPrototypeOf(q, p); String(b.doubled === 42 && q.k === 9 && Object.hasOwn(b, '_v') && !Object.hasOwn(b, 'doubled'))")
+    assert out == "true"
+}
+
+test "js76: String.fromCharCode.apply with TypedArray, substr, and regex replace escapes" {
+    let out = run_test_js("<html><body></body></html>", "var u = new Uint8Array([72, 105, 33]); var s = String.fromCharCode.apply(null, u); var b64 = 'a+b/c='.replace(/\\+/g, '-').replace(/\\//g, '_'); String(s === 'Hi!' && 'abcdef'.substr(2, 3) === 'cde' && 'abcdef'.substr(-2) === 'ef' && b64 === 'a-b_c=')")
+    assert out == "true"
+}
+
+test "js77: Labeled block with inner loop break and var function-scoping" {
+    let out = run_test_js("<html><body></body></html>", "function resolve(arr, target) { a: { var found = undefined; for (var i = 0; i < arr.length; ++i) { if (arr[i] === target) { found = 'HIT:' + arr[i]; break a; } } found = 'MISS'; } return String(found); } resolve(['x', 'y', 'z'], 'y') + '|' + resolve(['x', 'y'], 'q')")
+    assert out == "HIT:y|MISS"
+}
+
+test "js78: Deeply chained ternary and else-if parser depth (>64 branches)" {
+    let out = run_test_js("<html><body></body></html>", "function pick(n) { if (n===0) return 0; else if (n===1) return 1; else if (n===2) return 2; else if (n===3) return 3; else if (n===4) return 4; else if (n===5) return 5; else if (n===6) return 6; else if (n===7) return 7; else if (n===8) return 8; else if (n===9) return 9; else if (n===10) return 10; else if (n===11) return 11; else if (n===12) return 12; else if (n===13) return 13; else if (n===14) return 14; else if (n===15) return 15; else if (n===16) return 16; else if (n===17) return 17; else if (n===18) return 18; else if (n===19) return 19; else if (n===20) return 20; else if (n===21) return 21; else if (n===22) return 22; else if (n===23) return 23; else if (n===24) return 24; else if (n===25) return 25; else if (n===26) return 26; else if (n===27) return 27; else if (n===28) return 28; else if (n===29) return 29; else if (n===30) return 30; else if (n===31) return 31; else if (n===32) return 32; else if (n===33) return 33; else return -1; } String(pick(33))")
+    assert out == "33"
+}
+
+test "js79: AST-vs-Bytecode differential parity via context_set_js_engine" {
+    let pr = try { seal_identity(linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => linux_desktop_profile("America/Los_Angeles", 480) }
+    let code = "function run(n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 31 + (i ^ 7)) % 1000003; } return s; } String(run(500))"
+    let eng_bc = engine_new(pr)
+    let _ = context_load_html(mut eng_bc, "https://unit.bloodx.test/bc", 200, "text/html", "<html><body></body></html>")
+    let out_bc = context_evaluate(mut eng_bc, code)
+    let eng_ast = engine_new(pr)
+    let _ = context_load_html(mut eng_ast, "https://unit.bloodx.test/ast", 200, "text/html", "<html><body></body></html>")
+    context_set_js_engine(mut eng_ast, true)
+    let out_ast = context_evaluate(mut eng_ast, code)
+    assert out_bc == out_ast
+    assert eng_bc.contexts[eng_bc.active_idx].vm.bc_calls >= 1
+    assert eng_ast.contexts[eng_ast.active_idx].vm.bc_calls == 0
+}
