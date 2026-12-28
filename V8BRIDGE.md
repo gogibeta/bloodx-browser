@@ -55,3 +55,10 @@ Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven
    - Zero cap widening: `engine/package.blood` remains strictly `caps: []` (zero FFI/Unsafe); `cdp` has no FFI; `v8bridge` has `ffi: Ffi {}` (`v8` `allow_ffi: true`); `controller` unchanged.
    - Binary size: `9,734,112` bytes (`9.3 MiB` / `9.7 MB`), idle `pss_kb=2816` / `rss_kb=2820` (`2.8 MB`), post-suite-40 `ctrl_pss_kb=43817` (`42.8 MiB`) vs `157968` (`154.3 MiB`) for `bytecode`.
    - **Maglev**: `deps/v8-blood/src/maglev/` is 29 files / 13,593 lines with 72 direct references from non-maglev files (`codegen/`, `flags/`, `base/memory.blood`, `execution/`). Stripping Maglev would require forking ~15+ upstream `v8-blood` files for ~0.7–1.0 MB binary savings and zero runtime RAM savings under `--jitless`; decision is to keep upstream vendoring clean.
+
+
+## v0.14.0 Updates
+- Sole JS engine in BloodX (legacy `engine/js*.blood` AST/bytecode VM deleted; `-10,727` LOC).
+- Fresh per-call eval lexical scope `(0, eval)(...)` matching DevTools `Runtime.evaluate`.
+- Full ESM static `import`/`export`/re-export + dynamic `import()` transpiler and `blob:` Web Worker execution.
+- Single-source-of-truth Chrome version (`__cfg.chromeMajor`/`__cfg.chromeFullVersion`), `window.chrome`, 5 PDF plugins/mimeTypes, `NetworkInformation.downlinkMax`, non-Proxy `iframe.contentWindow`, and Muse-style `__state.agentSnapshot`/`__state.agentAction` engine.

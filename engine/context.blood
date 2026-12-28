@@ -1,15 +1,13 @@
 namespace engine
 
-// BloodX engine isolated BrowserContext manager (pure Blood, caps: []),
-// cherry-picked from the Gemini v0.4 build and folded onto the local
-// router types (EngineMode / ActiveTier in router.blood — no second
-// tier enum). Sustained-load RAM discipline:
+// BloodX engine isolated BrowserContext manager (pure Blood, caps: []).
+// Sustained-load RAM discipline:
 //   - Bounded ring buffers: history <= 32, network_log <= 64, console_logs <= 64
 //   - Context backpressure: <= 16 active contexts (recycles oldest background)
 //   - Background compaction: clears cached raw_html/scripts on inactive tabs
 //   - Stored raw_html capped at 128 KB; script buffers released after run
-// Wired into the controller session (BrowserSession.native_ctx);
-// router.blood + controller remain the routing authority.
+// JS execution is handled by the single v8bridge (v8-blood --jitless) engine
+// in controller/native.blood — zero duplicate legacy JS VMs.
 
 @derive(std.Json)
 pub struct CookieEntry {
@@ -34,9 +32,12 @@ pub struct BrowserContext {
     pub session_id: str,
     pub tier: ActiveTier,
     pub doc: DomDocument,
-    pub realm: JsRealm,
-    pub vm: JsVm,
-    pub vm_initialized: bool,
+    pub console_logs: Vec<str>,
+    pub dialogs: Vec<str>,
+    pub cookie_str: str,
+    pub scroll_y: i64,
+    pub scripts_executed: u64,
+    pub webgl: WebGlContext,
     pub cookies: Vec<CookieEntry>,
     pub history: Vec<str>,
     pub history_idx: u64,
@@ -84,8 +85,6 @@ pub fn compact_background_contexts(mut eng: BrowserEngine) {
             eng.contexts[i].doc.raw_html = ""
             eng.contexts[i].doc.scripts = []
             eng.contexts[i].doc.script_tags = []
-            eng.contexts[i].vm = vm_new()
-            eng.contexts[i].vm_initialized = false
             eng.compacted_count += 1
         }
         continue(i + 1)
@@ -93,7 +92,6 @@ pub fn compact_background_contexts(mut eng: BrowserEngine) {
 }
 
 pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str {
-    // Backpressure: cap active isolated contexts at 16 (recycle oldest non-active)
     if eng.contexts.len() >= 16 {
         let evict_idx: u64 = if eng.active_idx == 0 { 1 } else { 0 }
         let evict_id = eng.contexts[evict_idx].context_id.clone()
@@ -110,9 +108,12 @@ pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str 
         session_id: sid,
         tier: eng.active_tier.clone(),
         doc: dom_empty(initial_url),
-        realm: js_realm_new(),
-        vm: vm_new(),
-        vm_initialized: false,
+        console_logs: [],
+        dialogs: [],
+        cookie_str: "",
+        scroll_y: 0,
+        scripts_executed: 0,
+        webgl: webgl_new(300, 150, "webgl2"),
         cookies: [],
         history: [initial_url.clone()],
         history_idx: 0,
@@ -159,9 +160,8 @@ pub fn dispose_context(mut eng: BrowserEngine, cid: str) -> bool {
     true
 }
 
-// Phase 1 of navigation: parse HTML into DOM, reset per-document JsVm with sealed profile,
-// run init_scripts before any page script, and return the ordered <script> tags so the
-// controller can fetch external <script src> and execute inline + external scripts in order.
+// Phase 1 of navigation: parse HTML into DOM and return ordered <script> tags
+// so controller can execute them in v8bridge (v8-blood --jitless).
 pub fn context_parse_html(mut eng: BrowserEngine, url: str, raw_html: str) -> Vec<DomScript> {
     if eng.contexts.is_empty() {
         let _ = create_isolated_context(mut eng, url)
@@ -169,101 +169,9 @@ pub fn context_parse_html(mut eng: BrowserEngine, url: str, raw_html: str) -> Ve
     let idx = eng.active_idx
     let doc = parse_html_dom(url, raw_html)
     let tags = doc.script_tags.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = vm_new()
-    vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
-    let init_sc = eng.contexts[idx].init_scripts.clone()
-    loop (k: u64 = 0) {
-        if k >= init_sc.len() { break }
-        let _ = js_eval_vm(mut vm, mut realm, mut doc, eng.profile, init_sc[k])
-        continue(k + 1)
-    }
     eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-    eng.contexts[idx].vm_initialized = true
+    eng.contexts[idx].scripts_executed = 0
     tags
-}
-
-// Execute a single JS script (inline or fetched external) in the active context's persistent JsVm.
-pub fn context_run_script(mut eng: BrowserEngine, code: str) -> str {
-    if eng.contexts.is_empty() {
-        let _ = create_isolated_context(mut eng, "about:blank")
-    }
-    let idx = eng.active_idx
-    let doc = eng.contexts[idx].doc.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = eng.contexts[idx].vm.clone()
-    if !eng.contexts[idx].vm_initialized {
-        vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
-        eng.contexts[idx].vm_initialized = true
-    }
-    realm.scripts_executed += 1
-    let flow = vm_run_script(mut vm, mut realm, mut doc, eng.profile, code)
-    let res = js_to_str(vm, flow.val)
-    eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-    res
-}
-
-// List pending (undone) fetch/XMLHttpRequest calls queued by JS so controller can execute them natively.
-pub fn context_pending_http(eng: BrowserEngine) -> Vec<JsPendingHttp> {
-    if eng.contexts.is_empty() { return [] }
-    let idx = eng.active_idx
-    let out: Vec<JsPendingHttp> = []
-    loop (i: u64 = 0) {
-        if i >= eng.contexts[idx].vm.pending_http.len() { break }
-        if !eng.contexts[idx].vm.pending_http[i].done {
-            out.push(eng.contexts[idx].vm.pending_http[i].clone())
-        }
-        continue(i + 1)
-    }
-    out
-}
-
-// Resolve a pending fetch/XMLHttpRequest call and drain resulting microtasks.
-pub fn context_resolve_http(mut eng: BrowserEngine, req_id: u64, ok: bool, status: u64, final_url: str, body: str, headers: Vec<JsProp>, err_msg: str) {
-    if eng.contexts.is_empty() { return }
-    let idx = eng.active_idx
-    let doc = eng.contexts[idx].doc.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = eng.contexts[idx].vm.clone()
-    vm_resolve_http(mut vm, mut realm, mut doc, eng.profile, req_id, ok, status, final_url, body, headers, err_msg)
-    eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-}
-
-// Pop JS-initiated navigation target (location.href = ... / location.replace(...)).
-pub fn context_take_nav_url(mut eng: BrowserEngine) -> str {
-    if eng.contexts.is_empty() { return "" }
-    let idx = eng.active_idx
-    let u = eng.contexts[idx].vm.pending_nav_url.clone()
-    eng.contexts[idx].vm.pending_nav_url = ""
-    u
-}
-
-// Fire DOMContentLoaded + window.onload and advance timers up to max_ms.
-pub fn context_drain_event_loop(mut eng: BrowserEngine, fire_load: bool, max_ms: u64) -> u64 {
-    if eng.contexts.is_empty() { return 0 }
-    let idx = eng.active_idx
-    let doc = eng.contexts[idx].doc.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = eng.contexts[idx].vm.clone()
-    if fire_load {
-        doc.ready_state = "interactive"
-        let ev1 = vm_alloc_plain(mut vm); vm_obj_set(mut vm, ev1, "type", move JsVal.Str { v: "DOMContentLoaded" }); let _ = vm_dispatch_dom_event(mut vm, mut realm, mut doc, eng.profile, -1, "DOMContentLoaded", move JsVal.Obj { id: ev1 })
-        doc.ready_state = "complete"
-        let ev2 = vm_alloc_plain(mut vm); vm_obj_set(mut vm, ev2, "type", move JsVal.Str { v: "load" }); let _ = vm_dispatch_dom_event(mut vm, mut realm, mut doc, eng.profile, -1, "load", move JsVal.Obj { id: ev2 })
-    }
-    vm_drain_microtasks(mut vm, mut realm, mut doc, eng.profile)
-    vm_tick_timers(mut vm, mut realm, mut doc, eng.profile, max_ms)
-    let rem = vm.timers.len()
-    eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-    rem
 }
 
 // Finalize page load: trim buffers, classify page, record history/network_log.
@@ -272,14 +180,14 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
         let _ = create_isolated_context(mut eng, url)
     }
     let idx = eng.active_idx
-    if eng.contexts[idx].realm.console_logs.len() > 64 {
+    if eng.contexts[idx].console_logs.len() > 64 {
         let trimmed_c: Vec<str> = []
-        loop (ci: u64 = eng.contexts[idx].realm.console_logs.len() - 64) {
-            if ci >= eng.contexts[idx].realm.console_logs.len() { break }
-            trimmed_c.push(eng.contexts[idx].realm.console_logs[ci].clone())
+        loop (ci: u64 = eng.contexts[idx].console_logs.len() - 64) {
+            if ci >= eng.contexts[idx].console_logs.len() { break }
+            trimmed_c.push(eng.contexts[idx].console_logs[ci].clone())
             continue(ci + 1)
         }
-        eng.contexts[idx].realm.console_logs = trimmed_c
+        eng.contexts[idx].console_logs = trimmed_c
     }
     let text = document_text(eng.contexts[idx].doc)
     let rep = classify_page(url, status, eng.contexts[idx].doc.title, text, raw_html)
@@ -327,19 +235,10 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
 }
 
 pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
-    let tags = context_parse_html(mut eng, url, raw_html)
-    loop (i: u64 = 0) {
-        if i >= tags.len() { break }
-        if tags[i].src.is_empty() && !tags[i].code.trim().is_empty() {
-            let _ = context_run_script(mut eng, tags[i].code)
-        }
-        continue(i + 1)
-    }
-    let _ = context_drain_event_loop(mut eng, true, 100)
+    let _tags = context_parse_html(mut eng, url, raw_html)
     context_finish_load(mut eng, url, status, content_type, raw_html)
 }
 
-// Controller wiring helpers: active-context text/title/evaluate/snapshot.
 pub fn context_document_text(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     document_text(eng.contexts[eng.active_idx].doc.clone())
@@ -348,25 +247,6 @@ pub fn context_document_text(eng: BrowserEngine) -> str {
 pub fn context_document_title(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     eng.contexts[eng.active_idx].doc.title.clone()
-}
-
-pub fn context_evaluate(mut eng: BrowserEngine, expr: str) -> str {
-    if eng.contexts.is_empty() {
-        let _ = create_isolated_context(mut eng, "about:blank")
-    }
-    let idx = eng.active_idx
-    let doc = eng.contexts[idx].doc.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = eng.contexts[idx].vm.clone()
-    if !eng.contexts[idx].vm_initialized {
-        vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
-        eng.contexts[idx].vm_initialized = true
-    }
-    let val = js_eval_vm(mut vm, mut realm, mut doc, eng.profile, expr)
-    eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-    val
 }
 
 pub fn context_set_cookie(mut eng: BrowserEngine, name: str, value: str, domain: str) {
@@ -392,59 +272,54 @@ pub fn context_set_cookie(mut eng: BrowserEngine, name: str, value: str, domain:
     eng.contexts[idx].cookies.push(CookieEntry { name: name.clone(), value: value.clone(), domain: domain.clone(), path: "/" })
 }
 
-test "isolated contexts enforce backpressure <=16, bounded ring buffers, and zero cookie leaks" {
-    let p = seal_identity(linux_desktop_profile("America/Los_Angeles", 480))?
-    let eng = engine_new(p)
-    context_set_cookie(mut eng, "sid", "secret_a", "example.com")
-    // Open 20 contexts -> backpressure must keep active contexts <= 16
-    loop (i: u64 = 0) {
-        if i >= 20 { break }
-        let _ = create_isolated_context(mut eng, "https://tab${std.text.show(i)}.test")
-        continue(i + 1)
-    }
-    assert eng.contexts.len() <= 16
-    assert eng.disposed_count >= 5
-    // Active context must not see context 0's cookie
-    assert eng.contexts[eng.active_idx].cookies.len() == 0
-    // 80 navigations -> network_log bounded at 64, history bounded at 32
-    loop (j: u64 = 0) {
-        if j >= 80 { break }
-        let _ = context_load_html(mut eng, "https://nav.test/${std.text.show(j)}", 200, "text/html", "<html><title>N</title><body>hi</body></html>")
-        continue(j + 1)
-    }
-    assert eng.contexts[eng.active_idx].network_log.len() <= 64
-    assert eng.contexts[eng.active_idx].history.len() <= 32
+pub fn context_push_console_log(mut eng: BrowserEngine, msg: str) {
+    if eng.contexts.is_empty() || msg.is_empty() { return }
+    let idx = eng.active_idx
+    if eng.contexts[idx].console_logs.len() >= 64 { return }
+    eng.contexts[idx].console_logs.push(msg.clone())
+}
+
+pub fn context_push_dialog(mut eng: BrowserEngine, msg: str) {
+    if eng.contexts.is_empty() || msg.is_empty() { return }
+    let idx = eng.active_idx
+    if eng.contexts[idx].dialogs.len() >= 32 { return }
+    eng.contexts[idx].dialogs.push(msg.clone())
+}
+
+pub fn context_add_scripts_executed(mut eng: BrowserEngine, n: u64) {
+    if eng.contexts.is_empty() { return }
+    eng.contexts[eng.active_idx].scripts_executed += n
 }
 
 pub fn context_console_logs(eng: BrowserEngine) -> Vec<str> {
     if eng.contexts.is_empty() { return [] }
-    eng.contexts[eng.active_idx].realm.console_logs.clone()
+    eng.contexts[eng.active_idx].console_logs.clone()
 }
 
 pub fn context_dialogs(eng: BrowserEngine) -> Vec<str> {
     if eng.contexts.is_empty() { return [] }
-    eng.contexts[eng.active_idx].realm.dialogs.clone()
+    eng.contexts[eng.active_idx].dialogs.clone()
 }
 
 pub fn context_clear_devtools(mut eng: BrowserEngine) {
     if eng.contexts.is_empty() { return }
     let idx = eng.active_idx
-    eng.contexts[idx].realm.console_logs = []
-    eng.contexts[idx].realm.dialogs = []
+    eng.contexts[idx].console_logs = []
+    eng.contexts[idx].dialogs = []
     eng.contexts[idx].network_log = []
 }
 
 pub fn context_scroll_by(mut eng: BrowserEngine, dy: i64) -> i64 {
     if eng.contexts.is_empty() { return 0 }
     let idx = eng.active_idx
-    eng.contexts[idx].realm.scroll_y += dy
-    if eng.contexts[idx].realm.scroll_y < 0 { eng.contexts[idx].realm.scroll_y = 0 }
-    eng.contexts[idx].realm.scroll_y
+    eng.contexts[idx].scroll_y += dy
+    if eng.contexts[idx].scroll_y < 0 { eng.contexts[idx].scroll_y = 0 }
+    eng.contexts[idx].scroll_y
 }
 
 pub fn context_set_cookie_str(mut eng: BrowserEngine, cookie_hdr: str) {
     if eng.contexts.is_empty() { return }
-    eng.contexts[eng.active_idx].realm.cookie_str = cookie_hdr.clone()
+    eng.contexts[eng.active_idx].cookie_str = cookie_hdr.clone()
 }
 
 pub fn context_record_network(mut eng: BrowserEngine, url: str, status: u64, content_type: str, body_len: u64) {
@@ -469,7 +344,7 @@ pub fn context_network_log(eng: BrowserEngine) -> Vec<NetworkEntry> {
     eng.contexts[eng.active_idx].network_log.clone()
 }
 
-// Finds a DOM node by @N, [eN], #id, or tag name (piercing #shadow and iframe children).
+// Finds a DOM node by @N, [eN], eN, #id, or tag name (piercing #shadow and iframe children).
 fn find_node_by_selector(doc: DomDocument, raw_sel: str) -> Option<u64> {
     let s = raw_sel.trim()
     if s.starts_with("@") {
@@ -478,6 +353,10 @@ fn find_node_by_selector(doc: DomDocument, raw_sel: str) -> Option<u64> {
     }
     if s.starts_with("[e") && s.ends_with("]") {
         let n = try { std.num.parse_u64(s[2..s.len() - 1])? } catch { _ => 0 }
+        if n > 0 && n <= doc.interactive_ids.len() { return .Some(doc.interactive_ids[n - 1]) }
+    }
+    if s.starts_with("e") && s.len() >= 2 {
+        let n = try { std.num.parse_u64(s[1..s.len()])? } catch { _ => 0 }
         if n > 0 && n <= doc.interactive_ids.len() { return .Some(doc.interactive_ids[n - 1]) }
     }
     if s.starts_with("#") {
@@ -513,23 +392,17 @@ pub fn context_check_selector(mut eng: BrowserEngine, sel: str) -> (bool, bool) 
     (false, false)
 }
 
-// Clicks a node natively: runs onclick JS if present, returns (found, href_to_follow).
 pub fn context_click_selector(mut eng: BrowserEngine, sel: str) -> (bool, str) {
     if eng.contexts.is_empty() { return (false, "") }
     let idx = eng.active_idx
     if find_node_by_selector(eng.contexts[idx].doc, sel) is .Some(nid) {
         let href = ""
-        let onclick = ""
         let attrs = eng.contexts[idx].doc.nodes[nid].attrs.clone()
         loop (a: u64 = 0) {
             if a >= attrs.len() { break }
             let k = ascii_lower(attrs[a].name)
             if k == "href" { href = attrs[a].value.clone() }
-            if k == "onclick" { onclick = attrs[a].value.clone() }
             continue(a + 1)
-        }
-        if !onclick.is_empty() {
-            let _ = js_eval(mut eng.contexts[idx].realm, mut eng.contexts[idx].doc, eng.profile, onclick)
         }
         return (true, href)
     }
@@ -543,69 +416,36 @@ pub fn context_dom_nodes_count(eng: BrowserEngine) -> u64 {
 
 pub fn context_scripts_executed(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
-    eng.contexts[eng.active_idx].realm.scripts_executed
+    eng.contexts[eng.active_idx].scripts_executed
 }
 
 pub fn context_webgl(eng: BrowserEngine) -> WebGlContext {
     if eng.contexts.is_empty() { return webgl_new(1, 1, "webgl2") }
-    eng.contexts[eng.active_idx].realm.webgl.clone()
+    eng.contexts[eng.active_idx].webgl.clone()
 }
 
 pub fn context_webgl_draws(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
-    eng.contexts[eng.active_idx].realm.webgl.draw_calls
+    eng.contexts[eng.active_idx].webgl.draw_calls
 }
 
-pub fn context_register_module(mut eng: BrowserEngine, url: str, code: str) {
-    if eng.contexts.is_empty() { return }
-    let idx = eng.active_idx
-    let vm = eng.contexts[idx].vm.clone()
-    vm_register_module(mut vm, url, code)
-    eng.contexts[idx].vm = vm
-}
-
-pub fn context_run_module(mut eng: BrowserEngine, url: str, code: str) -> u64 {
-    if eng.contexts.is_empty() {
-        let _ = create_isolated_context(mut eng, url)
+test "isolated contexts enforce backpressure <=16, bounded ring buffers, and zero cookie leaks" {
+    let p = seal_identity(linux_desktop_profile("America/Los_Angeles", 480))?
+    let eng = engine_new(p)
+    context_set_cookie(mut eng, "sid", "secret_a", "example.com")
+    loop (i: u64 = 0) {
+        if i >= 20 { break }
+        let _ = create_isolated_context(mut eng, "https://tab${std.text.show(i)}.test")
+        continue(i + 1)
     }
-    let idx = eng.active_idx
-    let doc = eng.contexts[idx].doc.clone()
-    let realm = eng.contexts[idx].realm.clone()
-    let vm = eng.contexts[idx].vm.clone()
-    let exp_oid = vm_run_module(mut vm, mut realm, mut doc, eng.profile, url, code)
-    eng.contexts[idx].doc = doc
-    eng.contexts[idx].realm = realm
-    eng.contexts[idx].vm = vm
-    exp_oid
-}
-
-pub fn context_take_written_cookies(mut eng: BrowserEngine) -> Vec<str> {
-    if eng.contexts.is_empty() { return [] }
-    let idx = eng.active_idx
-    let out = eng.contexts[idx].vm.written_cookies.clone()
-    eng.contexts[idx].vm.written_cookies = []
-    out
-}
-
-pub fn context_trace_summary(eng: BrowserEngine) -> str {
-    if eng.contexts.is_empty() { return "no_ctx" }
-    let idx = eng.active_idx
-    let vm = eng.contexts[idx].vm
-    "steps=${std.text.show(vm.steps)}/${std.text.show(vm.max_steps)} bc_ops=${std.text.show(vm.bc_ops)} bc_calls=${std.text.show(vm.bc_calls)} ast_calls=${std.text.show(vm.ast_calls)} chunks=${std.text.show(vm.chunks.len())} objs=${std.text.show(vm.objects.len())} funcs=${std.text.show(vm.funcs.len())} timers=${std.text.show(vm.timers.len())} micro=${std.text.show(vm.microtasks.len())} http=${std.text.show(vm.pending_http.len())} cookies=${std.text.show(vm.written_cookies.len())}[${std.text.join(vm.written_cookies, " ; ")}] nav=\"${vm.pending_nav_url}\" err=\"${vm.last_err}\""
-}
-
-pub fn context_set_js_engine(mut eng: BrowserEngine, force_ast: bool) {
-    let cid = eng.active_idx
-    if cid >= eng.contexts.len() { return }
-    let vm = eng.contexts[cid].vm
-    vm_set_force_ast(mut vm, force_ast)
-    eng.contexts[cid].vm = vm
-}
-
-pub fn context_set_js_budget(mut eng: BrowserEngine, max_steps: u64, budget_ms: u64) {
-    let cid = eng.active_idx
-    if cid >= eng.contexts.len() { return }
-    let vm = eng.contexts[cid].vm
-    vm_set_budget(mut vm, max_steps, budget_ms)
-    eng.contexts[cid].vm = vm
+    assert eng.contexts.len() <= 16
+    assert eng.disposed_count >= 5
+    assert eng.contexts[eng.active_idx].cookies.len() == 0
+    loop (j: u64 = 0) {
+        if j >= 80 { break }
+        let _ = context_load_html(mut eng, "https://nav.test/${std.text.show(j)}", 200, "text/html", "<html><title>N</title><body>hi</body></html>")
+        continue(j + 1)
+    }
+    assert eng.contexts[eng.active_idx].network_log.len() <= 64
+    assert eng.contexts[eng.active_idx].history.len() <= 32
 }

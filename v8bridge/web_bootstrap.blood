@@ -24,7 +24,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     logs: [],
     queueImport(specifier) {
       const id = __state.nextHttpId++;
-      const href = __parseUrl(String(specifier || ""), location.href).href;
+      const href = __parseUrl(String(specifier || ""), location.href).href.split("/./").join("/");
       __state.httpReqs.push({ id, method: "__MODULE__", url: href, body: "", contentType: "" });
       return new Promise((resolve, reject) => {
         __state.httpResolvers[id] = { resolve, reject, isModule: true };
@@ -483,8 +483,23 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     querySelectorAll(sel) { return document.querySelectorAll(sel); }
     getElementsByTagName(t) { return document.getElementsByTagName(t); }
     getBoundingClientRect() {
-      const w = this.offsetWidth || 120, h = this.offsetHeight || 24;
-      return { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h };
+      const st = this._attrs && this._attrs.style ? String(this._attrs.style) : "";
+      const parseStyle = (prop) => {
+        if (this.style && this.style[prop] !== undefined && this.style[prop] !== "") return String(this.style[prop]);
+        if (!st) return "";
+        const re = new RegExp("(?:^|;)\\s*" + prop + "\\s*:\\s*([^;]+)", "i");
+        const m = st.match(re);
+        return m ? m[1].trim() : "";
+      };
+      if (parseStyle("display").toLowerCase() === "none" || this.hidden) {
+        return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      }
+      const px = (v, fb) => { const n = parseFloat(v); return isFinite(n) ? n : fb; };
+      const w = px(parseStyle("width"), this.offsetWidth || 120);
+      const h = px(parseStyle("height"), this.offsetHeight || 24);
+      const l = px(parseStyle("left"), 0);
+      const t = px(parseStyle("top"), 0);
+      return { x: l, y: t, left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
     }
     getClientRects() { return [this.getBoundingClientRect()]; }
     canPlayType(t) { return /mp4|webm|ogg|mpeg|wav|aac/.test(String(t)) ? "probably" : ""; }
@@ -517,18 +532,30 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return {
         canvas: self,
         VENDOR: 0x1F00, RENDERER: 0x1F01, VERSION: 0x1F02, SHADING_LANGUAGE_VERSION: 0x8B8C,
+        MAX_TEXTURE_SIZE: 0x0D33, MAX_VIEWPORT_DIMS: 0x0D3A, MAX_RENDERBUFFER_SIZE: 0x84E8,
+        MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8B4D, MAX_VERTEX_ATTRIBS: 0x8869,
         getParameter(p) {
+          const maxTex = __cfg.webglMaxTex || 16384;
           if (p === 0x1F00) return "WebKit";
           if (p === 0x1F01) return "WebKit WebGL";
           if (p === 0x1F02) return "WebGL 1.0 (OpenGL ES 2.0 Chromium)";
           if (p === 0x8B8C) return "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)";
           if (p === 0x9245) return __cfg.webglVendor || "Google Inc. (Google)";
           if (p === 0x9246) return __cfg.webglRenderer || "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)";
-          return 16384;
+          if (p === 0x0D33) return maxTex;
+          if (p === 0x0D3A) return new Int32Array([maxTex, maxTex]);
+          if (p === 0x8824) return 8;
+          if (p === 0x84FF) return 16;
+          if (p === 0x84E8) return maxTex;
+          if (p === 0x8869) return 16;
+          if (p === 0x8B4D) return 32;
+          return maxTex;
         },
-        getSupportedExtensions() { return ["WEBGL_debug_renderer_info", "OES_texture_float", "EXT_texture_filter_anisotropic"]; },
+        getSupportedExtensions() { return ["WEBGL_debug_renderer_info", "WEBGL_draw_buffers", "OES_texture_float", "EXT_texture_filter_anisotropic", "OES_vertex_array_object", "ANGLE_instanced_arrays"]; },
         getExtension(n) {
           if (n === "WEBGL_debug_renderer_info") return { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 };
+          if (n === "WEBGL_draw_buffers") return { MAX_DRAW_BUFFERS_WEBGL: 0x8824, MAX_COLOR_ATTACHMENTS_WEBGL: 0x8CDF };
+          if (n === "EXT_texture_filter_anisotropic" || n === "WEBKIT_EXT_texture_filter_anisotropic") return { MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84FF, TEXTURE_MAX_ANISOTROPY_EXT: 0x84FE };
           return null;
         },
         getShaderPrecisionFormat() { return { rangeMin: 127, rangeMax: 127, precision: 23 }; },
@@ -584,15 +611,46 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (this.tagName !== "IFRAME") return null;
       if (!this._contentWin) {
         const self = this;
-        this._contentWin = new Proxy(globalThis, {
-          get(t, p) {
-            if (p === "document") return self.contentDocument;
-            if (p === "window" || p === "self") return self._contentWin;
-            if (p === "parent" || p === "top") return globalThis;
-            const v = t[p];
-            return typeof v === "function" ? v.bind(t) : v;
-          }
-        });
+        const cw = {
+          get document() { return self.contentDocument; },
+          parent: globalThis,
+          top: globalThis,
+          navigator: navigator,
+          screen: screen,
+          location: location,
+          performance: performance,
+          crypto: crypto,
+          Intl: Intl,
+          console: console,
+          chrome: globalThis.chrome,
+          innerWidth: globalThis.innerWidth,
+          innerHeight: globalThis.innerHeight,
+          outerWidth: globalThis.outerWidth,
+          outerHeight: globalThis.outerHeight,
+          devicePixelRatio: globalThis.devicePixelRatio,
+          visualViewport: globalThis.visualViewport,
+          CSS: globalThis.CSS,
+          matchMedia: globalThis.matchMedia,
+          getComputedStyle: globalThis.getComputedStyle,
+          setTimeout: setTimeout,
+          clearTimeout: clearTimeout,
+          requestAnimationFrame: requestAnimationFrame,
+          addEventListener(t, fn) { self.contentDocument.addEventListener(t, fn); },
+          removeEventListener(t, fn) { self.contentDocument.removeEventListener(t, fn); },
+          postMessage(msg) { globalThis.dispatchEvent(new MessageEvent("message", { data: msg })); }
+        };
+        cw.window = cw;
+        cw.self = cw;
+        cw.frames = cw;
+        cw.Object = Object;
+        cw.Function = Function;
+        cw.Array = Array;
+        cw.HTMLElement = HTMLElement;
+        cw.Element = Element;
+        cw.Node = Node;
+        cw[Symbol.toStringTag] = "Window";
+        if (typeof globalThis.Window === "function") Object.setPrototypeOf(cw, globalThis.Window.prototype);
+        this._contentWin = cw;
       }
       return this._contentWin;
     }
@@ -637,6 +695,23 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         el = new Element(tUpper, item.id || "", item.domId || 0);
         if (item.cls) el.className = item.cls;
         if (item.text) el._text = item.text;
+        if (item.href) el._attrs.href = item.href;
+        if (item.type) { el._attrs.type = item.type; el.type = item.type; }
+        if (item.name) { el._attrs.name = item.name; el.name = item.name; }
+        if (item.value != null) { el._attrs.value = String(item.value); el.value = String(item.value); }
+        if (item.placeholder) el._attrs.placeholder = item.placeholder;
+        if (item.role) el._attrs.role = item.role;
+        if (item.ariaLabel) el._attrs["aria-label"] = item.ariaLabel;
+        if (item.action) el._attrs.action = item.action;
+        if (item.method) el._attrs.method = item.method;
+        if (item.forAttr) el._attrs.for = item.forAttr;
+        if (item.tabindex) el._attrs.tabindex = item.tabindex;
+        if (item.style) { el._attrs.style = item.style; el.style.cssText = item.style; }
+        if (item.checked) { el._attrs.checked = ""; el.checked = true; }
+        if (item.disabled) { el._attrs.disabled = ""; el.disabled = true; }
+        if (item.required) { el._attrs.required = ""; el.required = true; }
+        if (item.selected) { el._attrs.selected = ""; el.selected = true; }
+        if (item.hidden) { el._attrs.hidden = ""; el.hidden = true; }
       }
       if (item.domId) __nodesByDomId[item.domId] = el;
       if (item.scriptIdx != null && item.scriptIdx >= 0) __scriptsByIdx[item.scriptIdx] = el;
@@ -760,7 +835,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     },
     getElementsByClassName(c) { return __allElements.filter(el => el.classList.contains(c)); },
     hasFocus() { return true; },
-    fonts: { ready: Promise.resolve(), check() { return true; }, add() {}, delete() {}, forEach() {}, status: "loaded", size: 0 }
+    fonts: { ready: Promise.resolve(), check() { return true; }, add() {}, delete() {}, forEach() {}, status: "loaded", size: 8 }
   });
   Object.defineProperties(document, {
     cookie: {
@@ -797,7 +872,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     languages: [__cfg.locale || "en-US", "en"],
     hardwareConcurrency: __cfg.cores || 8,
     deviceMemory: __cfg.memGb || 8,
-    maxTouchPoints: 0,
+    maxTouchPoints: __cfg.maxTouchPoints || 0,
     webdriver: false,
     cookieEnabled: true,
     onLine: true,
@@ -805,22 +880,67 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     doNotTrack: null,
     vendor: "Google Inc.",
     vendorSub: "",
-    plugins: [],
-    mimeTypes: [],
-    userAgentData: {
-      brands: [{ brand: "Chromium", version: "134" }, { brand: "Google Chrome", version: "134" }, { brand: "Not:A-Brand", version: "24" }],
-      mobile: false,
-      platform: __cfg.chPlatform || "Linux",
-      getHighEntropyValues(hints) {
-        return Promise.resolve({
-          architecture: "x86", bitness: "64", model: "",
-          platform: __cfg.chPlatform || "Linux", platformVersion: "6.8.0",
-          uaFullVersion: "134.0.0.0",
-          fullVersionList: [{ brand: "Chromium", version: "134.0.0.0" }, { brand: "Google Chrome", version: "134.0.0.0" }]
-        });
-      }
-    },
-    connection: { effectiveType: "4g", rtt: 50, downlink: 10, saveData: false },
+    plugins: (() => {
+      const m1 = { type: "application/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      const m2 = { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      const mkP = (name) => {
+        const p = { name, filename: "internal-pdf-viewer", description: "Portable Document Format", length: 2, 0: m1, 1: m2, item(i) { return this[i] || null; }, namedItem(k) { return k === m1.type ? m1 : (k === m2.type ? m2 : null); } };
+        return p;
+      };
+      const arr = [mkP("PDF Viewer"), mkP("Chrome PDF Viewer"), mkP("Chromium PDF Viewer"), mkP("Microsoft Edge PDF Viewer"), mkP("WebKit built-in PDF")];
+      arr.item = function(i) { return this[i] || null; };
+      arr.namedItem = function(n) { return this.find(x => x.name === n) || null; };
+      arr.refresh = function() {};
+      return arr;
+    })(),
+    mimeTypes: (() => {
+      const m1 = { type: "application/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      const m2 = { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      const arr = [m1, m2];
+      arr.item = function(i) { return this[i] || null; };
+      arr.namedItem = function(t) { return this.find(x => x.type === t) || null; };
+      return arr;
+    })(),
+    userAgentData: (() => {
+      const maj = String(__cfg.chromeMajor || "154");
+      const full = String(__cfg.chromeFullVersion || (maj + ".0.0.0"));
+      const plat = __cfg.chPlatform || "Linux";
+      const platVer = __cfg.chPlatformVersion || "6.8.0";
+      const arch = __cfg.arch || "x86";
+      const bitness = String(__cfg.bitness || "64");
+      const brands = [
+        { brand: "Not:A-Brand", version: "99" },
+        { brand: "Chromium", version: maj },
+        { brand: "Google Chrome", version: maj }
+      ];
+      const fullList = [
+        { brand: "Not:A-Brand", version: "99.0.0.0" },
+        { brand: "Chromium", version: full },
+        { brand: "Google Chrome", version: full }
+      ];
+      return {
+        brands,
+        mobile: false,
+        platform: plat,
+        toJSON() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; },
+        getHighEntropyValues(hints) {
+          return Promise.resolve({
+            brands,
+            mobile: false,
+            platform: plat,
+            platformVersion: platVer,
+            architecture: arch,
+            bitness,
+            model: "",
+            wow64: false,
+            formFactors: ["Desktop"],
+            uaFullVersion: full,
+            fullVersionList: fullList
+          });
+        }
+      };
+    })(),
+    connection: (() => { function NetworkInformation() {} NetworkInformation.prototype = Object.assign(Object.create(EventTarget.prototype), { effectiveType: "4g", rtt: 50, downlink: 10, downlinkMax: Infinity, type: "ethernet", saveData: false, onchange: null }); globalThis.NetworkInformation = NetworkInformation; return new NetworkInformation(); })(),
     permissions: { query() { return Promise.resolve({ state: "prompt", onchange: null }); } },
     storage: { estimate() { return Promise.resolve({ quota: 1073741824, usage: 0 }); } },
     mediaDevices: { enumerateDevices() { return Promise.resolve([]); } },
@@ -828,11 +948,36 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     sendBeacon() { return true; }
   };
 
+  const __sw = __cfg.sw || 1920;
+  const __sh = __cfg.sh || 1080;
+  const __availW = __cfg.availW || __sw;
+  const __availH = __cfg.availH || (__sh - 32);
+  const __outerW = __cfg.outerW || __availW;
+  const __outerH = __cfg.outerH || __availH;
+  const __innerW = __cfg.innerW || __sw;
+  const __innerH = __cfg.innerH || (__sh - 117);
+  const __dpr = __cfg.dpr || 1;
   const screen = {
-    width: __cfg.vw || 1920, height: __cfg.vh || 1080,
-    availWidth: __cfg.vw || 1920, availHeight: (__cfg.vh || 1080) - 40,
-    availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
-    orientation: { type: "landscape-primary", angle: 0 }
+    width: __sw, height: __sh,
+    availWidth: __availW, availHeight: __availH,
+    availLeft: 0, availTop: 0,
+    colorDepth: __cfg.colorDepth || 24, pixelDepth: __cfg.colorDepth || 24,
+    isExtended: false,
+    orientation: { type: "landscape-primary", angle: 0, onchange: null, addEventListener() {}, removeEventListener() {} }
+  };
+  const visualViewport = {
+    width: __innerW, height: __innerH,
+    offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1,
+    onresize: null, onscroll: null, addEventListener() {}, removeEventListener() {}
+  };
+  if (typeof __cfg.tzOffset === "number") {
+    Date.prototype.getTimezoneOffset = function() { return __cfg.tzOffset; };
+  }
+  const chrome = {
+    app: { isInstalled: false, InstallState: { DISABLED: "disabled", INSTALLED: "installed", NOT_INSTALLED: "not_installed" }, RunningState: { CANNOT_RUN: "cannot_run", READY_TO_RUN: "ready_to_run", RUNNING: "running" }, getDetails() { return null; }, getIsInstalled() { return false; } },
+    runtime: { OnInstalledReason: { CHROME_UPDATE: "chrome_update", INSTALL: "install", SHARED_MODULE_UPDATE: "shared_module_update", UPDATE: "update" }, PlatformOs: { LINUX: "linux", MAC: "mac", WIN: "win" }, connect() {}, sendMessage() {} },
+    csi() { return { startE: Date.now(), onloadT: Date.now(), pageT: 120.5, tran: 15 }; },
+    loadTimes() { return { requestTime: Date.now() / 1000, startLoadTime: Date.now() / 1000, commitLoadTime: Date.now() / 1000, finishDocumentLoadTime: Date.now() / 1000, finishLoadTime: Date.now() / 1000, firstPaintTime: Date.now() / 1000, firstPaintAfterLoadTime: 0, navigationType: "Other", wasFetchedViaSpdy: true, wasNpnNegotiated: true, npnNegotiatedProtocol: "h2", wasAlternateProtocolAvailable: false, connectionInfo: "h2" }; }
   };
 
   function __makeStorage() {
@@ -1164,9 +1309,44 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   }
 
   class Worker extends EventTarget {
-    constructor(url) { super(); this._url = String(url); }
-    postMessage(d) {}
-    terminate() {}
+    constructor(url) {
+      super();
+      this._url = String(url);
+      this._terminated = false;
+      const selfRef = this;
+      const scope = {
+        onmessage: null,
+        postMessage(d) {
+          if (selfRef._terminated) return;
+          setTimeout(() => {
+            if (selfRef._terminated) return;
+            const ev = { type: "message", data: d, target: selfRef };
+            if (typeof selfRef.onmessage === "function") selfRef.onmessage(ev);
+            selfRef.dispatchEvent(ev);
+          }, 0);
+        },
+        close() { selfRef._terminated = true; }
+      };
+      scope.self = scope;
+      this._scope = scope;
+      const blob = __blobUrls.get(this._url);
+      if (blob) {
+        const src = (blob._bytes ? new TextDecoder().decode(blob._bytes) : String(blob._text || ""));
+        try {
+          const fn = new Function("self", "postMessage", src);
+          fn(scope, scope.postMessage);
+        } catch (e) {}
+      }
+    }
+    postMessage(d) {
+      if (this._terminated) return;
+      const sc = this._scope;
+      setTimeout(() => {
+        if (this._terminated) return;
+        if (sc && typeof sc.onmessage === "function") sc.onmessage({ type: "message", data: d });
+      }, 0);
+    }
+    terminate() { this._terminated = true; }
   }
 
   function __notifyMutation(target, rec) {
@@ -1350,15 +1530,459 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     return out.join(" ").replace(/<style[\\s\\S]*?<\\/style>/gi, " ").replace(/<script[\\s\\S]*?<\\/script>/gi, " ");
   };
 
+
+  // ---- BloodX v0.14.0 Muse-Style Structured Snapshot & Ref-Based Agentic Engine ----
+  __state.dialogs = [];
+  __state.transpileModule = function(src) {
+    let mid = 0;
+    let code = String(src || "");
+    const bindSpec = (spec) => {
+      return spec.split(",").map(p => p.trim()).filter(Boolean).map(p => {
+        const asM = p.match(/^([A-Za-z_$][\\w$]*)\\s+as\\s+([A-Za-z_$][\\w$]*)$/);
+        return asM ? [asM[1], asM[2]] : [p, p];
+      });
+    };
+    code = code.replace(/export\\s*\\{([^}]+)\\}\\s*from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, list, mod) => {
+      const m = "__bxm_" + (++mid);
+      const assigns = bindSpec(list).map(([k, v]) => "exports." + v + " = " + m + "." + k + ";").join(" ");
+      return "const " + m + " = await __bx_import(" + JSON.stringify(mod) + "); " + assigns;
+    });
+    code = code.replace(/import\\s+([A-Za-z_$][\\w$]*)\\s*,\\s*\\{([^}]+)\\}\\s*from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, def, list, mod) => {
+      const m = "__bxm_" + (++mid);
+      const binds = bindSpec(list).map(([k, v]) => "const " + v + " = " + m + "." + k + ";").join(" ");
+      return "const " + m + " = await __bx_import(" + JSON.stringify(mod) + "); const " + def + " = " + m + ".default; " + binds;
+    });
+    code = code.replace(/import\\s*\\*\\s*as\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, ns, mod) => {
+      return "const " + ns + " = await __bx_import(" + JSON.stringify(mod) + ");";
+    });
+    code = code.replace(/import\\s*\\{([^}]+)\\}\\s*from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, list, mod) => {
+      const m = "__bxm_" + (++mid);
+      const binds = bindSpec(list).map(([k, v]) => "const " + v + " = " + m + "." + k + ";").join(" ");
+      return "const " + m + " = await __bx_import(" + JSON.stringify(mod) + "); " + binds;
+    });
+    code = code.replace(/import\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*['"]([^'"]+)['"]\\s*;?/g, (_, def, mod) => {
+      return "const " + def + " = (await __bx_import(" + JSON.stringify(mod) + ")).default;";
+    });
+    code = code.replace(/export\\s+default\\s+/g, "exports.default = ");
+    code = code.replace(/export\\s+(const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*([^;\\n]+);?/g, (_, kw, name, expr) => {
+      return kw + " " + name + " = " + expr + "; exports." + name + " = " + name + ";";
+    });
+    code = code.replace(/export\\s+function\\s+([A-Za-z_$][\\w$]*)/g, (_, name) => {
+      return "exports." + name + " = " + name + "; function " + name;
+    });
+    code = code.replace(/export\\s*\\{([^}]+)\\}\\s*;?/g, (_, list) => {
+      return bindSpec(list).map(([k, v]) => "exports." + v + " = " + k + ";").join(" ");
+    });
+    code = code.replace(/\\bimport\\s*\\(/g, "__bx_import(");
+    return code;
+  };
+  __state.dialogAccept = true;
+  __state.dialogPromptText = "";
+  __state.domVersion = 1;
+  __state.refMap = Object.create(null);
+  __state.elToRef = new WeakMap();
+  __state.activeElement = null;
+  __state.scrollY = 0;
+
+  function __bumpDomVersion() { __state.domVersion++; __state.mutated = true; }
+
+  function __isHiddenEl(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el._attrs.hidden != null) return true;
+    if (el._attrs["aria-hidden"] === "true") return true;
+    const st = String((el.style && el.style.cssText) || el._attrs.style || "").toLowerCase();
+    if (st.includes("display:none") || st.includes("display: none") || st.includes("visibility:hidden") || st.includes("visibility: hidden")) return true;
+    if (el.tagName === "INPUT" && String(el._attrs.type || el.type || "").toLowerCase() === "hidden") return true;
+    return false;
+  }
+
+  function __labelFor(el) {
+    if (el._attrs["aria-label"]) return el._attrs["aria-label"].trim();
+    if (el._attrs.id) {
+      const targetId = el._attrs.id;
+      let found = "";
+      (function scanLbl(n) {
+        if (!n || found) return;
+        if (n.tagName === "LABEL" && n._attrs.for === targetId) { found = (n.textContent || "").trim(); return; }
+        for (const c of (n.childNodes || [])) scanLbl(c);
+      })(__body);
+      if (found) return found;
+    }
+    let p = el.parentNode;
+    while (p) {
+      if (p.tagName === "LABEL") return (p.textContent || "").trim();
+      p = p.parentNode;
+    }
+    if (el._attrs.placeholder) return el._attrs.placeholder.trim();
+    if (el._attrs.title) return el._attrs.title.trim();
+    if (el._attrs.name) return el._attrs.name.trim();
+    return (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 100);
+  }
+
+  function __roleOf(el) {
+    if (el._attrs.role) return el._attrs.role.toLowerCase();
+    const t = el.tagName;
+    if (t === "A") return "link";
+    if (t === "BUTTON") return "button";
+    if (t === "SELECT") return "combobox";
+    if (t === "TEXTAREA") return "textbox";
+    if (t === "INPUT") {
+      const ty = String(el._attrs.type || el.type || "text").toLowerCase();
+      if (ty === "checkbox") return "checkbox";
+      if (ty === "radio") return "radio";
+      if (ty === "submit" || ty === "button" || ty === "reset") return "button";
+      return "textbox";
+    }
+    return t.toLowerCase();
+  }
+
+  function __isInteractiveEl(el) {
+    if (!el || el.nodeType !== 1 || __isHiddenEl(el)) return false;
+    const t = el.tagName;
+    if (t === "A" || t === "BUTTON" || t === "INPUT" || t === "SELECT" || t === "TEXTAREA") return true;
+    if (el._attrs.role) {
+      const r = el._attrs.role.toLowerCase();
+      if (r === "button" || r === "link" || r === "textbox" || r === "checkbox" || r === "radio" || r === "combobox" || r === "tab" || r === "menuitem" || r === "switch") return true;
+    }
+    if (el._attrs.tabindex != null && el._attrs.tabindex !== "-1") return true;
+    return false;
+  }
+
+  function __isPasswordInput(el) {
+    return el && el.tagName === "INPUT" && String(el._attrs.type || el.type || "").toLowerCase() === "password";
+  }
+
+  __state.agentSnapshot = function(maxChars) {
+    const cap = maxChars || 40000;
+    const newRefMap = Object.create(null);
+    const items = [];
+    let seq = 1;
+    const visited = new Set();
+    function walk(node, inFrame) {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      if (node.nodeType === 1) {
+        if (__isHiddenEl(node)) return;
+        if (__isInteractiveEl(node) && items.length < 220) {
+          const ref = "e" + (seq++);
+          newRefMap[ref] = { el: node, version: __state.domVersion };
+          __state.elToRef.set(node, ref);
+          const tag = node.tagName.toLowerCase();
+          const role = __roleOf(node);
+          const name = __labelFor(node);
+          const item = { ref, role, tag, name };
+          if (node._attrs.type || node.type) item.type = String(node._attrs.type || node.type).toLowerCase();
+          if (node._attrs.name) item.field_name = node._attrs.name;
+          if (node._attrs.placeholder) item.placeholder = node._attrs.placeholder;
+          if (node._attrs.href) item.href = node._attrs.href;
+          if (tag === "input" || tag === "textarea" || tag === "select") {
+            const rawVal = node.value != null ? String(node.value) : (node._attrs.value || "");
+            item.value = __isPasswordInput(node) ? (rawVal ? "[masked]" : "") : rawVal;
+          }
+          if (role === "checkbox" || role === "radio") item.checked = Boolean(node.checked);
+          if (node.disabled) item.disabled = true;
+          if (node.required || node._attrs.required != null) item.required = true;
+          if (tag === "select") {
+            const opts = [];
+            for (const c of (node.childNodes || [])) {
+              if (c.tagName === "OPTION") {
+                opts.push({ value: c._attrs.value != null ? c._attrs.value : (c.textContent || "").trim(), label: (c.textContent || "").trim(), selected: Boolean(c.selected) });
+              }
+            }
+            if (opts.length) item.options = opts;
+          }
+          if (inFrame) item.frame = true;
+          items.push(item);
+        }
+        if (node.shadowRoot) walk(node.shadowRoot, inFrame);
+        if (node.tagName === "IFRAME" && node._contentDoc && node._contentDoc.body) walk(node._contentDoc.body, true);
+      }
+      for (const c of (node.childNodes || [])) walk(c, inFrame);
+    }
+    walk(__body, false);
+    __state.refMap = newRefMap;
+    let visText = (__body.textContent || "").replace(/\\s+/g, " ").trim();
+    if (visText.length > 4000) visText = visText.slice(0, 4000);
+    const snap = {
+      ok: true,
+      url: location.href,
+      title: document.title || "",
+      dom_version: __state.domVersion,
+      scroll_y: __state.scrollY,
+      element_count: items.length,
+      elements: items,
+      visible_text: visText,
+      dialogs: __state.dialogs.slice()
+    };
+    const jsonStr = JSON.stringify(snap);
+    if (jsonStr.length > cap && snap.visible_text.length > 400) {
+      snap.visible_text = snap.visible_text.slice(0, 400);
+    }
+    return snap;
+  };
+
+  function __resolveRefOrSelector(sel) {
+    const s = String(sel || "").trim();
+    if (!s) return { err: "MISSING_REF", detail: "selector/ref is required" };
+    let normRef = "";
+    if (/^e\\d+$$/.test(s)) normRef = s;
+    else if (/^@\\d+$$/.test(s)) normRef = "e" + s.slice(1);
+    else if (/^\\[e\\d+\\]$$/.test(s)) normRef = s.slice(1, -1);
+    if (normRef) {
+      if (Object.keys(__state.refMap).length === 0) __state.agentSnapshot(40000);
+      const rec = __state.refMap[normRef];
+      if (!rec || !rec.el) return { err: "STALE_REF", detail: "ref " + normRef + " not found; call snapshot to refresh refs" };
+      if (rec.version !== __state.domVersion) {
+        // Verify element is still connected to document/shadow/iframe
+        let cur = rec.el, connected = false;
+        while (cur) { if (cur === __body || cur === __docEl || cur.nodeType === 11) { connected = true; break; } cur = cur.parentNode; }
+        if (!connected) return { err: "STALE_REF", detail: "ref " + normRef + " is detached after DOM mutation; call snapshot" };
+      }
+      return { el: rec.el, ref: normRef };
+    }
+    const found = document.querySelector(s);
+    if (!found) return { err: "ELEMENT_NOT_FOUND", detail: "no element matches selector: " + s };
+    return { el: found, ref: __state.elToRef.get(found) || s };
+  }
+
+  function __fire(el, type, EvCtor, init) {
+    const ev = new (EvCtor || Event)(type, Object.assign({ bubbles: true, cancelable: true }, init || {}));
+    ev.target = el;
+    el.dispatchEvent(ev);
+    let p = el.parentNode;
+    while (p && ev.bubbles && !ev._stopped) {
+      p.dispatchEvent(ev);
+      p = p.parentNode;
+    }
+    const h = el["on" + type];
+    if (typeof h === "function") { try { h.call(el, ev); } catch (_) {} }
+    return !ev.defaultPrevented;
+  }
+
+  function __findForm(el) {
+    let cur = el;
+    while (cur) { if (cur.tagName === "FORM") return cur; cur = cur.parentNode; }
+    return null;
+  }
+
+  function __validateAndSubmitForm(form) {
+    const errs = [];
+    const pairs = [];
+    (function collect(n) {
+      if (!n) return;
+      if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA") && !n.disabled) {
+        const ty = String(n._attrs.type || n.type || "text").toLowerCase();
+        const nm = n._attrs.name || n.name || "";
+        const val = n.value != null ? String(n.value) : "";
+        const req = Boolean(n.required || n._attrs.required != null);
+        if (req) {
+          if ((ty === "checkbox" || ty === "radio") && !n.checked) {
+            errs.push({ field: nm || n.id || ty, message: "Please check this box if you want to proceed." });
+          } else if (ty !== "checkbox" && ty !== "radio" && !val.trim()) {
+            errs.push({ field: nm || n.id || ty, message: "Please fill out this field." });
+          }
+        }
+        if (ty === "email" && val.trim() && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$$/.test(val.trim())) {
+          errs.push({ field: nm || "email", message: "Please include an '@' in the email address." });
+        }
+        if (nm) {
+          if (ty === "checkbox" || ty === "radio") {
+            if (n.checked) pairs.push([nm, val || "on"]);
+          } else if (ty !== "submit" && ty !== "button" && ty !== "reset") {
+            pairs.push([nm, val]);
+          }
+        }
+      }
+      for (const c of (n.childNodes || [])) collect(c);
+    })(form);
+    if (errs.length > 0) return { submitted: false, validation_errors: errs };
+    const allow = __fire(form, "submit", Event, { bubbles: true, cancelable: true });
+    if (!allow) return { submitted: true, prevented: true, validation_errors: [] };
+    const method = String(form._attrs.method || "GET").toUpperCase();
+    const action = form._attrs.action || location.href;
+    const qs = pairs.map(p => encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1])).join("&");
+    const targetUrl = __parseUrl(action, location.href).href;
+    if (method === "POST") {
+      return { submitted: true, form_post: { url: targetUrl, body: qs, content_type: "application/x-www-form-urlencoded" }, validation_errors: [] };
+    }
+    const sep = targetUrl.includes("?") ? "&" : "?";
+    const navUrl = qs ? (targetUrl + sep + qs) : targetUrl;
+    return { submitted: true, nav_url: navUrl, validation_errors: [] };
+  }
+
+  __state.agentAction = function(op) {
+    const action = String(op.action || "");
+    const beforeVer = __state.domVersion;
+    const beforeUrl = location.href;
+    if (action === "dialog_config") {
+      if (op.accept != null) __state.dialogAccept = Boolean(op.accept);
+      if (op.prompt_text != null) __state.dialogPromptText = String(op.prompt_text);
+      return { ok: true, action, accept: __state.dialogAccept, dialogs: __state.dialogs.slice() };
+    }
+    if (action === "scroll") {
+      const dy = Number(op.delta_y || 360);
+      __state.scrollY = Math.max(0, __state.scrollY + dy);
+      __fire(document, "scroll", Event, { bubbles: false });
+      return { ok: true, action, scroll_y: __state.scrollY, dom_changed: false, navigated: false, url: location.href, title: document.title || "" };
+    }
+    if (action === "press_key") {
+      const key = String(op.key || "");
+      const target = op.selector ? __resolveRefOrSelector(op.selector).el : (__state.activeElement || __body);
+      if (!target) return { ok: false, error: "ELEMENT_NOT_FOUND", detail: "no target for press_key" };
+      const mods = op.modifiers || {};
+      const evInit = { key, code: key, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta };
+      __fire(target, "keydown", KeyboardEvent, evInit);
+      __fire(target, "keypress", KeyboardEvent, evInit);
+      __fire(target, "keyup", KeyboardEvent, evInit);
+      let formRes = null;
+      if (key === "Enter") {
+        const frm = __findForm(target);
+        if (frm) formRes = __validateAndSubmitForm(frm);
+      }
+      return {
+        ok: true, action, key,
+        dom_changed: __state.domVersion !== beforeVer,
+        navigated: location.href !== beforeUrl,
+        nav_url: (formRes && formRes.nav_url) || __state.navUrl || "",
+        form_post: (formRes && formRes.form_post) || null,
+        validation_errors: (formRes && formRes.validation_errors) || [],
+        url: location.href, title: document.title || ""
+      };
+    }
+    const r = __resolveRefOrSelector(op.selector || op.ref);
+    if (r.err) return { ok: false, error: r.err, detail: r.detail };
+    const el = r.el;
+    if (el.disabled) return { ok: false, error: "ELEMENT_DISABLED", detail: "element " + r.ref + " is disabled" };
+    if (action === "hover") {
+      __fire(el, "pointerover", PointerEvent);
+      __fire(el, "mouseover", MouseEvent);
+      __fire(el, "pointerenter", PointerEvent, { bubbles: false });
+      __fire(el, "mouseenter", MouseEvent, { bubbles: false });
+      __fire(el, "mousemove", MouseEvent);
+      return { ok: true, action, ref: r.ref, dom_changed: __state.domVersion !== beforeVer, navigated: false, url: location.href, title: document.title || "" };
+    }
+    if (action === "click" || action === "dblclick") {
+      if (__state.activeElement && __state.activeElement !== el) __fire(__state.activeElement, "blur", FocusEvent, { bubbles: false });
+      __state.activeElement = el;
+      __fire(el, "pointerover", PointerEvent);
+      __fire(el, "mouseover", MouseEvent);
+      __fire(el, "pointerdown", PointerEvent);
+      __fire(el, "mousedown", MouseEvent);
+      __fire(el, "focus", FocusEvent, { bubbles: false });
+      __fire(el, "pointerup", PointerEvent);
+      __fire(el, "mouseup", MouseEvent);
+      const allowClick = __fire(el, "click", MouseEvent);
+      if (action === "dblclick") __fire(el, "dblclick", MouseEvent);
+      let navUrl = __state.navUrl || "";
+      let formRes = null;
+      if (allowClick) {
+        const ty = String(el._attrs.type || el.type || "").toLowerCase();
+        if (el.tagName === "INPUT" && (ty === "checkbox" || ty === "radio")) {
+          el.checked = !el.checked;
+          __bumpDomVersion();
+          __fire(el, "input", InputEvent);
+          __fire(el, "change", Event);
+        } else if (el.tagName === "A" && el._attrs.href && !el._attrs.href.startsWith("javascript:")) {
+          if (el._attrs.href.startsWith("#")) {
+            location.hash = el._attrs.href;
+          } else {
+            navUrl = __parseUrl(el._attrs.href, location.href).href;
+          }
+        } else if ((el.tagName === "BUTTON" && ty !== "button" && ty !== "reset") || (el.tagName === "INPUT" && ty === "submit")) {
+          const frm = __findForm(el);
+          if (frm) {
+            formRes = __validateAndSubmitForm(frm);
+            if (formRes.nav_url) navUrl = formRes.nav_url;
+          }
+        }
+      }
+      return {
+        ok: true, action, ref: r.ref,
+        dom_changed: __state.domVersion !== beforeVer,
+        navigated: location.href !== beforeUrl || Boolean(navUrl),
+        nav_url: navUrl,
+        form_post: (formRes && formRes.form_post) || null,
+        validation_errors: (formRes && formRes.validation_errors) || [],
+        dialogs: __state.dialogs.slice(),
+        url: location.href, title: document.title || ""
+      };
+    }
+    if (action === "fill" || action === "type") {
+      if (__state.activeElement && __state.activeElement !== el) __fire(__state.activeElement, "blur", FocusEvent, { bubbles: false });
+      __state.activeElement = el;
+      __fire(el, "focus", FocusEvent, { bubbles: false });
+      const textVal = String(op.value != null ? op.value : (op.text != null ? op.text : ""));
+      if (action === "type") {
+        let cur = op.replace ? "" : String(el.value || "");
+        for (let i = 0; i < textVal.length; i++) {
+          const ch = textVal[i];
+          __fire(el, "keydown", KeyboardEvent, { key: ch });
+          __fire(el, "keypress", KeyboardEvent, { key: ch });
+          cur += ch;
+          el.value = cur;
+          __fire(el, "input", InputEvent, { data: ch });
+          __fire(el, "keyup", KeyboardEvent, { key: ch });
+        }
+        __fire(el, "change", Event);
+      } else {
+        el.value = op.append ? (String(el.value || "") + textVal) : textVal;
+        __fire(el, "input", InputEvent, { data: textVal });
+        __fire(el, "change", Event);
+      }
+      __bumpDomVersion();
+      const safeEcho = __isPasswordInput(el) ? "[masked]" : String(el.value);
+      return {
+        ok: true, action, ref: r.ref, value: safeEcho, masked: __isPasswordInput(el),
+        dom_changed: true, navigated: false, url: location.href, title: document.title || ""
+      };
+    }
+    if (action === "select") {
+      const targetVal = String(op.value != null ? op.value : "");
+      el.value = targetVal;
+      let matched = false;
+      for (const c of (el.childNodes || [])) {
+        if (c.tagName === "OPTION") {
+          const ov = c._attrs.value != null ? c._attrs.value : (c.textContent || "").trim();
+          const ol = (c.textContent || "").trim();
+          const isMatch = (ov === targetVal || ol === targetVal);
+          c.selected = isMatch;
+          if (isMatch) { el.value = ov; matched = true; }
+        }
+      }
+      __bumpDomVersion();
+      __fire(el, "input", InputEvent);
+      __fire(el, "change", Event);
+      return { ok: true, action, ref: r.ref, value: el.value, matched, dom_changed: true, navigated: false, url: location.href, title: document.title || "" };
+    }
+    if (action === "check" || action === "uncheck") {
+      const next = action === "uncheck" ? false : (op.checked != null ? Boolean(op.checked) : !el.checked);
+      el.checked = next;
+      __bumpDomVersion();
+      __fire(el, "input", InputEvent);
+      __fire(el, "change", Event);
+      return { ok: true, action, ref: r.ref, checked: Boolean(el.checked), dom_changed: true, navigated: false, url: location.href, title: document.title || "" };
+    }
+    return { ok: false, error: "UNKNOWN_ACTION", detail: "unsupported action: " + action };
+  };
+
   const w = globalThis;
   Object.assign(w, {
     window: w, self: w, top: w, parent: w, frames: w,
     document, location, navigator, screen, crypto, performance, console, Intl,
-    history: { length: 1, state: null, pushState(s, t, u) { this.state = s; this.length++; }, replaceState(s, t, u) { this.state = s; }, back() {}, forward() {}, go() {} },
+    chrome, visualViewport,
+    alert(m) { __state.dialogs.push({ type: "alert", message: String(m == null ? "" : m), handled: "accept" }); },
+    confirm(m) { const a = __state.dialogAccept; __state.dialogs.push({ type: "confirm", message: String(m == null ? "" : m), handled: a ? "accept" : "dismiss" }); return a; },
+    prompt(m, d) { const a = __state.dialogAccept; const v = a ? (__state.dialogPromptText || String(d == null ? "" : d)) : null; __state.dialogs.push({ type: "prompt", message: String(m == null ? "" : m), handled: a ? "accept" : "dismiss", result: v }); return v; },
+    history: {
+      length: 1, state: null,
+      pushState(s, t, u) { this.state = s; this.length++; if (u != null) { Object.assign(__locParsed, __parseUrl(String(u), __locParsed.href)); __bumpDomVersion(); } },
+      replaceState(s, t, u) { this.state = s; if (u != null) { Object.assign(__locParsed, __parseUrl(String(u), __locParsed.href)); __bumpDomVersion(); } },
+      back() {}, forward() {}, go() {}
+    },
     localStorage: __makeStorage(), sessionStorage: __makeStorage(),
-    innerWidth: __cfg.vw || 1920, innerHeight: __cfg.vh || 1080,
-    outerWidth: __cfg.vw || 1920, outerHeight: __cfg.vh || 1080,
-    screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: 1,
+    innerWidth: __innerW, innerHeight: __innerH,
+    outerWidth: __outerW, outerHeight: __outerH,
+    screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: __dpr,
     setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame,
     fetch, XMLHttpRequest, Worker, SharedWorker: Worker,
     Event, CustomEvent, MessageEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, TouchEvent, EventTarget, Node, Element, HTMLElement, DocumentFragment, FontFace,

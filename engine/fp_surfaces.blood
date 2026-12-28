@@ -1,5 +1,12 @@
 namespace engine
 
+fn js_hex_val(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { (b - 48).to_u64() }
+    else if b >= 65 && b <= 70 { (b - 55).to_u64() }
+    else if b >= 97 && b <= 102 { (b - 87).to_u64() }
+    else { 0 }
+}
+
 // BloodX Deterministic Fingerprint Surfaces (pure Blood, caps: []).
 // Internally consistent with the sealed IdentityProfile; zero random per-call noise.
 // 1. Canvas 2D software rasterizer (RGBA pixel buffer + deterministic 5x7 glyph

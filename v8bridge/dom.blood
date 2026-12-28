@@ -146,30 +146,100 @@ fn utf8_prefix(s: str, max_bytes: u64) -> str {
 
 fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
     let elems: Vec<str> = []
-    let limit = if doc.nodes.len() > 600 { 600 } else { doc.nodes.len() }
+    let limit = if doc.nodes.len() > 1400 { 1400 } else { doc.nodes.len() }
     let script_seq: i64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
         if nd.tag.is_empty() || nd.tag.starts_with("#") { continue }
         let id_val = ""
         let cls_val = ""
+        let href_val = ""
+        let type_val = ""
+        let name_val = ""
+        let val_attr = nd.value.clone()
+        let ph_val = ""
+        let role_val = ""
+        let aria_val = ""
+        let action_val = ""
+        let method_val = ""
+        let for_val = ""
+        let tabindex_val = ""
+        let has_checked = nd.checked
+        let has_disabled = false
+        let has_required = false
+        let has_selected = false
+        let has_hidden = false
+        let style_val = ""
         for a in nd.attrs {
-            if a.name == "id" { id_val = a.value.clone() }
-            else if a.name == "class" { cls_val = a.value.clone() }
+            let ak = engine.ascii_lower(a.name)
+            if ak == "id" { id_val = a.value.clone() }
+            else if ak == "class" { cls_val = a.value.clone() }
+            else if ak == "href" { href_val = a.value.clone() }
+            else if ak == "type" { type_val = a.value.clone() }
+            else if ak == "name" { name_val = a.value.clone() }
+            else if ak == "value" && val_attr.is_empty() { val_attr = a.value.clone() }
+            else if ak == "placeholder" { ph_val = a.value.clone() }
+            else if ak == "role" { role_val = a.value.clone() }
+            else if ak == "aria-label" { aria_val = a.value.clone() }
+            else if ak == "action" { action_val = a.value.clone() }
+            else if ak == "method" { method_val = a.value.clone() }
+            else if ak == "for" { for_val = a.value.clone() }
+            else if ak == "tabindex" { tabindex_val = a.value.clone() }
+            else if ak == "checked" { has_checked = true }
+            else if ak == "disabled" { has_disabled = true }
+            else if ak == "required" { has_required = true }
+            else if ak == "selected" { has_selected = true }
+            else if ak == "hidden" { has_hidden = true }
+            else if ak == "style" { style_val = a.value.clone() }
         }
         let s_idx: i64 = -1
         if nd.tag == "script" {
             s_idx = script_seq
             script_seq += 1
         }
+        let is_interactive = nd.tag == "a" || nd.tag == "button" || nd.tag == "input" || nd.tag == "select" || nd.tag == "textarea" || nd.tag == "option" || nd.tag == "form" || nd.tag == "label" || nd.tag == "iframe" || !role_val.is_empty() || !tabindex_val.is_empty()
         let keep = nd.tag != "style" && nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
-        if keep && (nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || !id_val.is_empty() || elems.len() < 160) {
-            let txt = utf8_prefix(nd.text, 120)
-            elems.push("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\",\"id\":\"${json_esc(id_val)}\",\"cls\":\"${json_esc(cls_val)}\",\"text\":\"${json_esc(txt)}\",\"scriptIdx\":${std.text.show(s_idx)}}")
+        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || !id_val.is_empty() || elems.len() < 260) {
+            let txt_raw = nd.text.clone()
+            if txt_raw.is_empty() && !nd.children.is_empty() {
+                let parts: Vec<str> = []
+                for cid in nd.children {
+                    if cid < doc.nodes.len() && doc.nodes[cid].tag == "#text" && !doc.nodes[cid].text.trim().is_empty() {
+                        parts.push(doc.nodes[cid].text.trim())
+                    }
+                }
+                if !parts.is_empty() { txt_raw = std.text.join(parts, " ") }
+            }
+            let txt = utf8_prefix(txt_raw, 160)
+            let obj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\""
+            if !id_val.is_empty() { obj = "${obj},\"id\":\"${json_esc(id_val)}\"" }
+            if !cls_val.is_empty() { obj = "${obj},\"cls\":\"${json_esc(cls_val)}\"" }
+            if !txt.is_empty() { obj = "${obj},\"text\":\"${json_esc(txt)}\"" }
+            if s_idx >= 0 { obj = "${obj},\"scriptIdx\":${std.text.show(s_idx)}" }
+            if !href_val.is_empty() { obj = "${obj},\"href\":\"${json_esc(href_val)}\"" }
+            if !type_val.is_empty() { obj = "${obj},\"type\":\"${json_esc(type_val)}\"" }
+            if !name_val.is_empty() { obj = "${obj},\"name\":\"${json_esc(name_val)}\"" }
+            if !val_attr.is_empty() { obj = "${obj},\"value\":\"${json_esc(val_attr)}\"" }
+            if !ph_val.is_empty() { obj = "${obj},\"placeholder\":\"${json_esc(ph_val)}\"" }
+            if !role_val.is_empty() { obj = "${obj},\"role\":\"${json_esc(role_val)}\"" }
+            if !aria_val.is_empty() { obj = "${obj},\"ariaLabel\":\"${json_esc(aria_val)}\"" }
+            if !action_val.is_empty() { obj = "${obj},\"action\":\"${json_esc(action_val)}\"" }
+            if !method_val.is_empty() { obj = "${obj},\"method\":\"${json_esc(method_val)}\"" }
+            if !for_val.is_empty() { obj = "${obj},\"forAttr\":\"${json_esc(for_val)}\"" }
+            if !tabindex_val.is_empty() { obj = "${obj},\"tabindex\":\"${json_esc(tabindex_val)}\"" }
+            if !style_val.is_empty() { obj = "${obj},\"style\":\"${json_esc(utf8_prefix(style_val, 120))}\"" }
+            if has_checked { obj = "${obj},\"checked\":true" }
+            if has_disabled { obj = "${obj},\"disabled\":true" }
+            if has_required { obj = "${obj},\"required\":true" }
+            if has_selected { obj = "${obj},\"selected\":true" }
+            if has_hidden { obj = "${obj},\"hidden\":true" }
+            obj = "${obj}}"
+            elems.push(obj)
         }
     }
     let el_arr = "[${std.text.join(elems, ",")}]"
-    "{\"url\":\"${json_esc(doc.url)}\",\"title\":\"${json_esc(doc.title)}\",\"cookie\":\"${json_esc(cookie_str)}\",\"ua\":\"${json_esc(profile.user_agent)}\",\"platform\":\"${json_esc(profile.navigator_platform)}\",\"chPlatform\":\"${json_esc(profile.sec_ch_ua_platform)}\",\"locale\":\"${json_esc(profile.locale)}\",\"tz\":\"${json_esc(profile.timezone)}\",\"cores\":${std.text.show(profile.hardware_concurrency)},\"memGb\":${std.text.show(profile.device_memory_gb)},\"vw\":${std.text.show(profile.screen.width)},\"vh\":${std.text.show(profile.screen.height)},\"webglVendor\":\"${json_esc(profile.webgl.unmasked_vendor)}\",\"webglRenderer\":\"${json_esc(profile.webgl.unmasked_renderer)}\",\"elements\":${el_arr}}"
+    let dpr_str = if profile.screen.device_pixel_ratio_x100 == 200 { "2" } else { "1" }
+    "{\"url\":\"${json_esc(doc.url)}\",\"title\":\"${json_esc(doc.title)}\",\"cookie\":\"${json_esc(cookie_str)}\",\"ua\":\"${json_esc(profile.user_agent)}\",\"chromeMajor\":\"${std.text.show(profile.chrome_major)}\",\"chromeFullVersion\":\"${json_esc(profile.chrome_full_version)}\",\"platform\":\"${json_esc(profile.navigator_platform)}\",\"chPlatform\":\"${json_esc(profile.sec_ch_ua_platform)}\",\"chPlatformVersion\":\"${json_esc(profile.sec_ch_ua_platform_version)}\",\"arch\":\"${json_esc(profile.architecture)}\",\"bitness\":\"${std.text.show(profile.bitness)}\",\"locale\":\"${json_esc(profile.locale)}\",\"acceptLang\":\"${json_esc(profile.accept_language)}\",\"tz\":\"${json_esc(profile.timezone)}\",\"tzOffset\":${std.text.show(profile.timezone_offset_min)},\"cores\":${std.text.show(profile.hardware_concurrency)},\"memGb\":${std.text.show(profile.device_memory_gb)},\"maxTouchPoints\":${std.text.show(profile.max_touch_points)},\"sw\":${std.text.show(profile.screen.width)},\"sh\":${std.text.show(profile.screen.height)},\"availW\":${std.text.show(profile.screen.avail_width)},\"availH\":${std.text.show(profile.screen.avail_height)},\"outerW\":${std.text.show(profile.screen.outer_width)},\"outerH\":${std.text.show(profile.screen.outer_height)},\"innerW\":${std.text.show(profile.screen.inner_width)},\"innerH\":${std.text.show(profile.screen.inner_height)},\"colorDepth\":${std.text.show(profile.screen.color_depth)},\"dpr\":${dpr_str},\"vw\":${std.text.show(profile.screen.inner_width)},\"vh\":${std.text.show(profile.screen.inner_height)},\"webglVendor\":\"${json_esc(profile.webgl.unmasked_vendor)}\",\"webglRenderer\":\"${json_esc(profile.webgl.unmasked_renderer)}\",\"webglMaxTex\":${std.text.show(profile.webgl.max_texture_size)},\"elements\":${el_arr}}"
 }
 
 /// Create a new v8-blood page session bound to `doc` and sealed `profile` (--jitless by default).
@@ -291,7 +361,7 @@ pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url
     let g = v8_context_global(sess.ctx)
     let v = v8_str_from_utf8(sess.iso, code)
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_mod_src"), v, v8.NONE)
-    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const fn = new Function('exports', src); fn(ns); } catch(_) {} r.resolve(ns); })()"
+    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const body = globalThis.__bx_internal_state.transpileModule(src); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', body); Promise.resolve(fn(ns, (s) => import(s))).then(() => r.resolve(ns), () => r.resolve(ns)); } catch(_) { r.resolve(ns); } })()"
     let _ = v8_eval_script_budgeted(sess.iso, sess.ctx, js, url, sess.budget_ms)
     let _ = v8_run_microtasks(sess.iso)
 }
@@ -387,4 +457,28 @@ pub fn v8_session_take_logs(sess: V8PageSession) -> str needs { v8.Rt } {
 /// Dispose the underlying v8-blood isolate (must be called on every navigation to prevent leaks).
 pub fn v8_session_dispose(sess: V8PageSession) needs { v8.Rt } {
     v8_dispose_isolate(sess.iso)
+}
+
+/// Build structured Muse-style accessibility/DOM snapshot with stable e1..eN refs.
+pub fn v8_session_agent_snapshot(sess: V8PageSession, max_chars: u64) -> str needs { v8.Rt } {
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => JSON.stringify(globalThis.__bx_internal_state.agentSnapshot(${std.text.show(max_chars)})))()",
+        "bloodx:agent_snapshot.js")
+    if r.ok && !r.value.is_empty() { r.value } else { "{\"ok\":false,\"error\":\"SNAPSHOT_FAILED\"}" }
+}
+
+/// Execute a ref-based agentic action (click, dblclick, hover, fill, type, press_key, select, check, uncheck, scroll, dialog) in one round trip.
+pub fn v8_session_agent_action(sess: V8PageSession, op_json: str) -> str needs { v8.Rt } {
+    let r = v8_eval_script_budgeted(sess.iso, sess.ctx,
+        "(() => JSON.stringify(globalThis.__bx_internal_state.agentAction(${op_json})))()",
+        "bloodx:agent_action.js", sess.budget_ms)
+    if r.ok && !r.value.is_empty() { r.value } else { "{\"ok\":false,\"error\":\"${json_esc(r.error)}\"}" }
+}
+
+/// Pop recorded alert/confirm/prompt dialogs from the live v8-blood session.
+pub fn v8_session_take_dialogs(sess: V8PageSession) -> str needs { v8.Rt } {
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => JSON.stringify(globalThis.__bx_internal_state.dialogs.splice(0)))()",
+        "bloodx:dialogs.js")
+    if r.ok && !r.value.is_empty() { r.value } else { "[]" }
 }

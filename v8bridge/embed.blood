@@ -259,6 +259,9 @@ pub fn v8_eval_script(iso: v8.Iso, ctx: v8.Val, code: str, filename: str) -> V8E
 
 /// Compile and run an ES module body in `ctx` (wraps top-level await / module scope cleanly).
 pub fn v8_eval_module(iso: v8.Iso, ctx: v8.Val, code: str, filename: str, budget_ms: u64) -> V8EvalResult needs { v8.Rt } {
-    let wrapped = "(async function(){\n${code}\n})();"
-    v8_eval_script_budgeted(iso, ctx, wrapped, filename, budget_ms)
+    let g = v8_context_global(ctx)
+    let v = v8_str_from_utf8(iso, code)
+    v8.add_property(iso, g, v8.intern(iso, "__bx_tmp_entry_mod"), v, v8.NONE)
+    let runner = "(() => { const src = globalThis.__bx_tmp_entry_mod || ''; delete globalThis.__bx_tmp_entry_mod; const body = globalThis.__bx_internal_state.transpileModule(src); const exports = Object.create(null); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', body); return fn(exports, (s) => import(s)); })()"
+    v8_eval_script_budgeted(iso, ctx, runner, filename, budget_ms)
 }

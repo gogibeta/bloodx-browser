@@ -56,7 +56,10 @@ pub fn jar_delete_cookie(mut jar: CookieJar, name: str, domain: str, path: str) 
 
 fn path_matches(cookie_path: str, req_path: str) -> bool {
     if cookie_path.is_empty() || cookie_path == "/" { return true }
-    req_path.starts_with(cookie_path)
+    if req_path == cookie_path { return true }
+    if !req_path.starts_with(cookie_path) { return false }
+    if cookie_path.ends_with("/") { return true }
+    req_path.len() > cookie_path.len() && req_path.byte(cookie_path.len()) == 47
 }
 
 pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str) {
@@ -135,6 +138,9 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
         }
         continue(i + 1)
     }
+    if !host_only && !domain_matches(domain, req_host, false) {
+        return
+    }
     if expired {
         jar_delete_cookie(mut jar, name, domain, path)
         return
@@ -153,6 +159,35 @@ pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https:
         continue(i + 1)
     }
     std.text.join(pairs, "; ")
+}
+
+
+// Document.cookie view: excludes HttpOnly cookies per RFC 6265 §5.4.
+pub fn jar_document_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
+    let pairs: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        let c = jar.cookies[i]
+        if !c.http_only && (!c.secure || is_https) && domain_matches(c.domain, req_host, c.host_only) && path_matches(c.path, req_path) {
+            pairs.push("${c.name}=${c.value}")
+        }
+        continue(i + 1)
+    }
+    std.text.join(pairs, "; ")
+}
+
+// Redacted cookie names list for network trace logs (never logs cookie values).
+pub fn jar_cookie_names_redacted(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
+    let names: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        let c = jar.cookies[i]
+        if (!c.secure || is_https) && domain_matches(c.domain, req_host, c.host_only) && path_matches(c.path, req_path) {
+            names.push(c.name.clone())
+        }
+        continue(i + 1)
+    }
+    std.text.join(names, ",")
 }
 
 pub fn jar_clear(mut jar: CookieJar) {
@@ -198,4 +233,25 @@ test "native cookie jar ingests Set-Cookie, matches domain/path, and round-trips
     let encoded = jar_to_json(jar)
     let jar2 = jar_from_json(encoded)
     assert jar2.cookies.len() == 2
+}
+
+test "RFC 6265 HttpOnly hidden from document.cookie, path boundary, cross-origin domain rejected, max-age=0 expires" {
+    let jar = cookie_jar_new()
+    jar_ingest_set_cookie(mut jar, "NID=secret_http; Path=/; Domain=.google.com; Secure; HttpOnly", "www.google.com")
+    jar_ingest_set_cookie(mut jar, "SG_SS=signed_js; Path=/search; Domain=.google.com; Secure", "www.google.com")
+    jar_ingest_set_cookie(mut jar, "EVIL=nope; Path=/; Domain=other.com", "www.google.com")
+    assert jar.cookies.len() == 2
+    let http_hdr = jar_cookie_header(jar, "www.google.com", "/search", true)
+    assert http_hdr.contains("NID=secret_http")
+    assert http_hdr.contains("SG_SS=signed_js")
+    let doc_hdr = jar_document_cookie_header(jar, "www.google.com", "/search", true)
+    assert !doc_hdr.contains("NID=")
+    assert doc_hdr.contains("SG_SS=signed_js")
+    // Path boundary: /search must NOT match /searchbar
+    let bad_path = jar_cookie_header(jar, "www.google.com", "/searchbar", true)
+    assert bad_path.contains("NID=")
+    assert !bad_path.contains("SG_SS=")
+    // Max-Age=0 deletes cookie
+    jar_ingest_set_cookie(mut jar, "SG_SS=gone; Path=/search; Domain=.google.com; Max-Age=0", "www.google.com")
+    assert jar.cookies.len() == 1
 }

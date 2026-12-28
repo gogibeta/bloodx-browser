@@ -479,7 +479,7 @@ fn chrome_tls12_complete(
     host_header: str,
     method_up: str,
     path: str,
-    headers: Vec<engine.JsProp>,
+    headers: Vec<engine.NavHeader>,
     body: str,
     verify_certs: bool,
     cipher: u64,
@@ -700,9 +700,9 @@ fn chrome_tls12_complete(
         let h2_has_cl = false
         loop (hi: u64 = 0) {
             if hi >= headers.len() { break }
-            let hk = headers[hi].key.trim()
+            let hk = headers[hi].name.trim()
             let hlow = engine.ascii_lower(hk)
-            let hv = match headers[hi].val { .Str { v } => v, .Num { v } => std.text.show(v), .Bool { v } => if v { "true" } else { "false" }, _ => "" }
+            let hv = headers[hi].value.clone()
             if !hk.is_empty() && hlow != "host" {
                 if hlow == "content-length" { h2_has_cl = true }
                 h2_hdrs.push(engine.H2Header { name: hk.clone(), value: hv.clone() })
@@ -811,8 +811,8 @@ Host: ${host_header}
     let has_conn = false; let has_cl = false
     loop (hi: u64 = 0) {
         if hi >= headers.len() { break }
-        let hk = headers[hi].key.trim(); let hlow = engine.ascii_lower(hk)
-        let hv = match headers[hi].val { .Str { v } => v, .Num { v } => std.text.show(v), .Bool { v } => if v { "true" } else { "false" }, _ => "" }
+        let hk = headers[hi].name.trim(); let hlow = engine.ascii_lower(hk)
+        let hv = headers[hi].value.clone()
         if !hk.is_empty() && hlow != "host" {
             if hlow == "connection" { has_conn = true }
             if hlow == "content-length" { has_cl = true }
@@ -902,7 +902,7 @@ pub fn chrome_https_request(
     host_header: str,
     method_up: str,
     path: str,
-    headers: Vec<engine.JsProp>,
+    headers: Vec<engine.NavHeader>,
     body: str,
     verify_certs: bool,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
@@ -1308,14 +1308,9 @@ pub fn chrome_https_request(
         let h2_has_cl = false
         loop (hi: u64 = 0) {
             if hi >= headers.len() { break }
-            let hk = headers[hi].key.trim()
+            let hk = headers[hi].name.trim()
             let hlow = engine.ascii_lower(hk)
-            let hv = match headers[hi].val {
-                .Str { v } => v,
-                .Num { v } => std.text.show(v),
-                .Bool { v } => if v { "true" } else { "false" },
-                _ => "",
-            }
+            let hv = headers[hi].value.clone()
             if !hk.is_empty() && hlow != "host" {
                 if hlow == "content-length" { h2_has_cl = true }
                 h2_hdrs.push(engine.H2Header { name: hk.clone(), value: hv.clone() })
@@ -1535,14 +1530,9 @@ ${hdr_lines}"
     let has_cl = false
     loop (hi: u64 = 0) {
         if hi >= headers.len() { break }
-        let hk = headers[hi].key.trim()
+        let hk = headers[hi].name.trim()
         let hlow = engine.ascii_lower(hk)
-        let hv = match headers[hi].val {
-            .Str { v } => v,
-            .Num { v } => std.text.show(v),
-            .Bool { v } => if v { "true" } else { "false" },
-            _ => "",
-        }
+        let hv = headers[hi].value.clone()
         if !hk.is_empty() && hlow != "host" {
             if hlow == "connection" { has_conn = true }
             if hlow == "content-length" { has_cl = true }

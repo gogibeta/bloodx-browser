@@ -175,10 +175,21 @@ fn decode_http_body(body: std.bytes.Bytes, ce_raw: str) -> str {
     }
 }
 
+fn net_trace_enabled() -> bool needs { std.sys.Env } {
+    let v = match std.sys.Env.var("BLOODX_NET_TRACE") { .Some(s) => s, .None => "" }
+    v.trim() == "1" || engine.ascii_lower(v.trim()) == "true"
+}
+
 fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
+    if net_trace_enabled() {
+        let hnames: Vec<str> = []
+        loop (hi: u64 = 0) { if hi >= hdrs.len() { break }; hnames.push(hdrs[hi].name.clone()); continue(hi + 1) }
+        let ck_names = engine.jar_cookie_names_redacted(s.cookie_jar, parts.host, parts.path, is_https)
+        std.sys.Stdio.eprintln("[net-trace] GET ${url} sfs=${sec_fetch_site} ref=${referer} cookies=[${ck_names}] hdr_order=[${std.text.join(hnames, ",")}]")
+    }
     // Default live HTTPS transport: BloodX Chrome-cohort TLS 1.3 (GREASE, Chrome ciphers/extensions,
     // real X25519 key share, honest http/1.1 ALPN, full X.509 + CertificateVerify + Finished MAC).
     // Opt-out via BLOODX_TLS_BACKEND=legacy; automatic fallback only on TLS 1.2-only/IPv6-only servers.
@@ -186,10 +197,10 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
     let chrome_html = ""
     let chrome_loc = ""
     if is_https && !tls_use_legacy() {
-        let req_props: Vec<engine.JsProp> = []
+        let req_props: Vec<engine.NavHeader> = []
         loop (hi: u64 = 0) {
             if hi >= hdrs.len() { break }
-            req_props.push(engine.JsProp { key: hdrs[hi].name.clone(), val: engine.JsVal.Str { v: hdrs[hi].value.clone() } })
+            req_props.push(hdrs[hi].clone())
             continue(hi + 1)
         }
         let verify = !tls_allow_insecure_localhost(parts.host)
@@ -292,9 +303,13 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
 // - http:// IP-literal/localhost via fast direct socket native_http_once
 // - data: (percent-encoded and base64) and about: natively
 pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+    native_fetch_with_ref(mut s, url, "", "none")
+}
+
+pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str, init_sfs: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let current = normalize_nav_url(url)
-    let referer = ""
-    let sec_fetch_site = "none"
+    let referer = init_referer.clone()
+    let sec_fetch_site = if init_sfs.is_empty() { "none" } else { init_sfs.clone() }
     loop (hop: u64 = 0) {
         if hop > 5 {
             return fetch_fail(current, "NATIVE_TOO_MANY_REDIRECTS", "native fetch exceeded 5 redirects", true)
@@ -374,7 +389,7 @@ pub fn native_http_request(
     mut s: BrowserSession,
     method: str,
     url: str,
-    custom_headers: Vec<engine.JsProp>,
+    custom_headers: Vec<engine.NavHeader>,
     body: str,
     referer: str,
 ) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
@@ -389,13 +404,13 @@ pub fn native_http_request(
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     if is_https && !tls_use_legacy() {
         let m_up = if m == "post" { "POST" } else if m == "put" { "PUT" } else if m == "patch" { "PATCH" } else if m == "delete" { "DELETE" } else if m == "head" { "HEAD" } else { "GET" }
-        let req_props: Vec<engine.JsProp> = [
-            engine.JsProp { key: "User-Agent", val: engine.JsVal.Str { v: s.profile.user_agent.clone() } },
-            engine.JsProp { key: "Accept", val: engine.JsVal.Str { v: "*/*" } },
-            engine.JsProp { key: "Accept-Encoding", val: engine.JsVal.Str { v: "gzip, br" } },
+        let req_props: Vec<engine.NavHeader> = [
+            engine.NavHeader { name: "User-Agent", value: s.profile.user_agent.clone() },
+            engine.NavHeader { name: "Accept", value: "*/*" },
+            engine.NavHeader { name: "Accept-Encoding", value: "gzip, br" },
         ]
-        if !referer.is_empty() { req_props.push(engine.JsProp { key: "Referer", val: engine.JsVal.Str { v: referer.clone() } }) }
-        if !ck.is_empty() { req_props.push(engine.JsProp { key: "Cookie", val: engine.JsVal.Str { v: ck.clone() } }) }
+        if !referer.is_empty() { req_props.push(engine.NavHeader { name: "Referer", value: referer.clone() }) }
+        if !ck.is_empty() { req_props.push(engine.NavHeader { name: "Cookie", value: ck.clone() }) }
         loop (hi: u64 = 0) {
             if hi >= custom_headers.len() { break }
             req_props.push(custom_headers[hi].clone())
@@ -437,13 +452,8 @@ pub fn native_http_request(
         if !ck.is_empty() { raw_req = "${raw_req}Cookie: ${ck}\r\n" }
         loop (hi: u64 = 0) {
             if hi >= custom_headers.len() { break }
-            let hk = custom_headers[hi].key.trim()
-            let hv = match custom_headers[hi].val {
-                .Str { v } => v,
-                .Num { v } => std.text.show(v),
-                .Bool { v } => if v { "true" } else { "false" },
-                _ => "",
-            }
+            let hk = custom_headers[hi].name.trim()
+            let hv = custom_headers[hi].value.clone()
             if !hk.is_empty() { raw_req = "${raw_req}${hk}: ${hv}\r\n" }
             continue(hi + 1)
         }
@@ -536,13 +546,8 @@ pub fn native_http_request(
     }
     loop (hi: u64 = 0) {
         if hi >= custom_headers.len() { break }
-        let hk = custom_headers[hi].key.trim()
-        let hv = match custom_headers[hi].val {
-            .Str { v } => v,
-            .Num { v } => std.text.show(v),
-            .Bool { v } => if v { "true" } else { "false" },
-            _ => "",
-        }
+        let hk = custom_headers[hi].name.trim()
+            let hv = custom_headers[hi].value.clone()
         if !hk.is_empty() {
             req = try { req.clone().with_header(hk, hv)? } catch { _ => req }
         }
@@ -658,56 +663,191 @@ fn extract_module_specifiers(code: str) -> Vec<str> {
     out
 }
 
-fn native_fetch_module_deps(mut s: BrowserSession, base_url: str, code: str, depth: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
-    if depth >= 4 { return }
-    let specs = extract_module_specifiers(code)
-    loop (si: u64 = 0) {
-        if si >= specs.len() || si >= 12 { break }
-        let spec = specs[si]
-        let dep_url = engine.resolve_url(base_url, spec)
-        if !dep_url.is_empty() {
-            let res = native_http_request(mut s, "GET", dep_url, [], "", base_url)
-            if res.ok && res.status >= 200 && res.status < 300 && res.html.len() <= 2097152 {
-                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, "application/javascript", res.html.len())
-                engine.context_register_module(mut s.native_ctx, dep_url, res.html)
-                if res.final_url != dep_url {
-                    engine.context_register_module(mut s.native_ctx, res.final_url, res.html)
-                }
-                native_fetch_module_deps(mut s, res.final_url, res.html, depth + 1)
-            }
-        }
-        continue(si + 1)
+
+
+fn cur_bool(c: std.json.Cursor, field: str, def: bool) -> bool {
+    try { c.field(field)?.as_bool()? } catch { _ => def }
+}
+
+fn extract_tag_attr(tag: str, attr: str) -> str {
+    let low = engine.ascii_lower(tag)
+    let needle = "${attr}="
+    let pos = try { low.find(needle)? } catch { _ => return "" }
+    let rest = tag[pos + needle.len()..tag.len()].trim()
+    if rest.is_empty() { return "" }
+    let q = rest.byte(0)
+    if q == 34 || q == 39 {
+        let qstr = if q == 34 { "\"" } else { "'" }
+        let end = try { rest.find_from(qstr, 1)? } catch { _ => rest.len() }
+        return rest[1..end].trim()
+    }
+    let sp = try { rest.find(" ")? } catch { _ => rest.len() }
+    rest[0..sp].trim()
+}
+
+fn etag_lookup(cache: Vec<engine.NavHeader>, url: str) -> str {
+    loop (i: u64 = 0) {
+        if i >= cache.len() { break }
+        if cache[i].name == url { return cache[i].value.clone() }
+        continue(i + 1)
+    }
+    ""
+}
+
+fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
+    if etag.is_empty() { return }
+    loop (i: u64 = 0) {
+        if i >= cache.len() { break }
+        if cache[i].name == url { cache[i].value = etag.clone(); return }
+        continue(i + 1)
+    }
+    if cache.len() < 128 {
+        cache.push(engine.NavHeader { name: url.clone(), value: etag.clone() })
     }
 }
 
-fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+    let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "auto" }
+    if sub_env == "0" || sub_env == "false" || sub_env == "off" { return }
+    let low = engine.ascii_lower(html)
+    let fetched: u64 = 0
+    let pos: u64 = 0
+    let n = html.len()
+    let trace = net_trace_enabled()
+    loop () {
+        if pos >= n || fetched >= 6 || (std.perf.now_ns() - t0) / 1_000_000 > 2000 { break }
+        let lt = try { low.find_from("<", pos)? } catch { _ => break }
+        let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
+        let tag_raw = html[lt + 1..gt].trim()
+        let tag_low = low[lt + 1..gt].trim()
+        pos = gt + 1
+        let dest = ""
+        let mode = "no-cors"
+        let res_href = ""
+        if tag_low.starts_with("link ") || tag_low.starts_with("link\t") {
+            let is_style = tag_low.contains("rel=\"stylesheet\"") || tag_low.contains("rel='stylesheet'") || tag_low.contains("rel=stylesheet")
+            let is_icon = tag_low.contains("rel=\"icon\"") || tag_low.contains("rel='icon'") || tag_low.contains("shortcut icon")
+            let is_preload = tag_low.contains("rel=\"preload\"") || tag_low.contains("rel='preload'")
+            if is_style { dest = "style" }
+            else if is_icon { dest = "image" }
+            else if is_preload {
+                dest = if tag_low.contains("as=\"script\"") { "script" } else if tag_low.contains("as=\"style\"") { "style" } else if tag_low.contains("as=\"font\"") { "font" } else { "empty" }
+            }
+            if !dest.is_empty() {
+                res_href = extract_tag_attr(tag_raw, "href")
+            }
+        } else if tag_low.starts_with("img ") || tag_low.starts_with("img\t") {
+            dest = "image"
+            res_href = extract_tag_attr(tag_raw, "src")
+        }
+        if dest.is_empty() || res_href.is_empty() || res_href.starts_with("data:") { continue }
+        let abs_u = engine.resolve_url(page_url, res_href)
+        if abs_u.is_empty() { continue }
+        let rp = engine.parse_url(abs_u)
+        if rp.scheme != "http" && rp.scheme != "https" { continue }
+        let sfs = if rp.host == page_host { "same-origin" } else { "cross-site" }
+        let ck = engine.jar_cookie_header(s.cookie_jar, rp.host, rp.path, rp.scheme == "https")
+        let inm = etag_lookup(s.etag_cache, abs_u)
+        let shdrs = engine.subresource_headers(s.profile, ck, page_url, dest, mode, sfs, inm)
+        fetched += 1
+        let r = native_http_request(mut s, "GET", abs_u, shdrs, "", page_url)
+        engine.context_record_network(mut s.native_ctx, r.final_url, r.status, dest, r.html.len())
+        if trace {
+            std.sys.Stdio.eprintln("[net-trace] subresource dest=${dest} mode=${mode} sfs=${sfs} status=${std.text.show(r.status)} bytes=${std.text.show(r.html.len())} url=${abs_u}")
+        }
+    }
+}
+
+fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
+    match s.v8_sess {
+        .Some(old) => {
+            v8bridge.v8_session_dispose(old)
+            s.v8_sess = .None
+        }
+        .None => ()
+    }
+}
+
+fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 3 || total_reqs >= 8 { break }
-        let pending = engine.context_pending_http(s.native_ctx)
-        if pending.is_empty() { break }
+        if round >= 12 || total_reqs >= 24 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        let reqs = v8bridge.v8_session_take_http_reqs(sess)
+        if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= pending.len() || total_reqs >= 8 { break }
-            let req = pending[pi]
+            if pi >= reqs.len() || total_reqs >= 24 { break }
+            let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
             let target_u = if resolved.is_empty() { req.url.clone() } else { resolved }
-            let http_method = if req.method == "__MODULE__" || req.method == "__WORKER__" { "GET" } else { req.method.clone() }
-            let res = native_http_request(mut s, http_method, target_u, req.headers, req.body, page_url)
-            if req.method == "__MODULE__" && res.ok && res.status >= 200 && res.status < 300 {
-                native_fetch_module_deps(mut s, res.final_url, res.html, 0)
+            let req_hdrs: Vec<engine.NavHeader> = []
+            if !req.content_type.is_empty() {
+                req_hdrs.push(engine.NavHeader { name: "Content-Type", value: req.content_type.clone() })
             }
-            let hdrs: Vec<engine.JsProp> = []
-            if !res.error_code.is_empty() {
-                hdrs.push(engine.JsProp { key: "content-type", val: engine.JsVal.Str { v: res.error_code.clone() } })
+            if req.method == "__MODULE__" {
+                let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
+                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+                v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
+            } else {
+                let res = native_http_request(mut s, req.method, target_u, req_hdrs, req.body, page_url)
+                if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] http ${req.method} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
+                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+                v8bridge.v8_session_resolve_http(sess, req.id, res.ok, res.status, res.html)
             }
-            engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
-            engine.context_resolve_http(mut s.native_ctx, req.req_id, res.ok, res.status, res.final_url, res.html, hdrs, res.error_detail)
             continue(pi + 1)
         }
-        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 100)
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
         continue(round + 1)
     }
+}
+
+pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+    let t0 = std.perf.now_ns()
+    let has_sess = match s.v8_sess { .Some(_) => true, .None => false }
+    if !has_sess {
+        let doc = if !s.native_ctx.contexts.is_empty() {
+            s.native_ctx.contexts[s.native_ctx.active_idx].doc.clone()
+        } else {
+            engine.dom_empty(if s.current_url.is_empty() { "about:blank" } else { s.current_url.clone() })
+        }
+        let nav_parts = engine.parse_url(doc.url)
+        let ck = engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+        match v8bridge.v8_session_new(doc, s.profile, ck, false, 5000) {
+            .Ok(ns) => { s.v8_sess = .Some(ns) }
+            .Err(e) => return v8bridge.V8EvalResult { ok: false, value: "", error: e, terminated: false }
+        }
+    }
+    let sess = match s.v8_sess {
+        .Some(v) => v.clone(),
+        .None => return v8bridge.V8EvalResult { ok: false, value: "", error: "NO_V8_SESSION", terminated: false }
+    }
+    s.v8_sess = .None
+    let wrapped_expr = "(0, eval)(${cdp.json_quote(expr)})"
+    let r = v8bridge.v8_session_run_script(mut sess, wrapped_expr, "eval.js", false)
+    let page_url = if s.current_url.is_empty() { "about:blank" } else { s.current_url.clone() }
+    native_v8_drain_network(mut s, mut sess, page_url, false, t0)
+    v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+    let nav_parts = engine.parse_url(page_url)
+    let js_cookies = v8bridge.v8_session_take_cookies(sess)
+    loop (jci: u64 = 0) {
+        if jci >= js_cookies.len() { break }
+        engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], nav_parts.host)
+        continue(jci + 1)
+    }
+    if !s.native_ctx.contexts.is_empty() {
+        let active_idx = s.native_ctx.active_idx
+        let doc = s.native_ctx.contexts[active_idx].doc.clone()
+        let _ = v8bridge.v8_session_sync_to_doc(sess, mut doc)
+        s.native_ctx.contexts[active_idx].doc = doc
+    }
+    let logs_str = v8bridge.v8_session_take_logs(sess)
+    if !logs_str.is_empty() {
+        engine.context_push_console_log(mut s.native_ctx, logs_str)
+    }
+    s.v8_sess = .Some(sess)
+    r
 }
 
 fn native_run_v8blood_page(
@@ -724,6 +864,7 @@ fn native_run_v8blood_page(
     if s.native_ctx.contexts.is_empty() { return "" }
     let active_idx = s.native_ctx.active_idx
     let doc = s.native_ctx.contexts[active_idx].doc.clone()
+    native_dispose_v8_session(mut s)
     let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, cookie_str, enable_jit, 5000)
     let sess = match sess_res {
         .Ok(v) => v,
@@ -802,19 +943,19 @@ fn native_run_v8blood_page(
     v8bridge.v8_session_drain_event_loop(mut sess, true, 64)
     let total_reqs: u64 = 0
     loop (round: u64 = 0) {
-        if round >= 4 || total_reqs >= 12 { break }
+        if round >= 12 || total_reqs >= 24 { break }
         if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 12 { break }
+            if pi >= reqs.len() || total_reqs >= 24 { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
             let target_u = if resolved.is_empty() { req.url.clone() } else { resolved }
-            let req_hdrs: Vec<engine.JsProp> = []
+            let req_hdrs: Vec<engine.NavHeader> = []
             if !req.content_type.is_empty() {
-                req_hdrs.push(engine.JsProp { key: "Content-Type", val: engine.JsVal.Str { v: req.content_type.clone() } })
+                req_hdrs.push(engine.NavHeader { name: "Content-Type", value: req.content_type.clone() })
             }
             if req.method == "__MODULE__" {
                 let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
@@ -845,7 +986,10 @@ fn native_run_v8blood_page(
     let muts = v8bridge.v8_session_sync_to_doc(sess, mut doc)
     s.native_ctx.contexts[active_idx].doc = doc
     if js_trace { let logs = v8bridge.v8_session_take_logs(sess); std.sys.Stdio.eprintln("[v8blood-trace] post-drain muts=${std.text.show(muts)} cookies=${std.text.show(js_cookies.len())} nav=${js_nav} logs=${logs}") }
-    v8bridge.v8_session_dispose(sess)
+    let logs_str = v8bridge.v8_session_take_logs(sess)
+    if !logs_str.is_empty() { engine.context_push_console_log(mut s.native_ctx, logs_str) }
+    engine.context_add_scripts_executed(mut s.native_ctx, sess.scripts_run)
+    s.v8_sess = .Some(sess)
     js_nav
 }
 
@@ -860,12 +1004,14 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     }
     let t0 = std.perf.now_ns()
     let cur_target = target.clone()
+    let cur_ref = ""
+    let cur_sfs = "none"
     let out = FetchOutcome { ok: false, status: 0, final_url: cur_target.clone(), html: "", error_code: "", error_detail: "", needs_fallback: false }
     let ctx_rep = engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" }
     let pre_js_dom_text = ""
     loop (js_hop: u64 = 0) {
         if js_hop >= 3 { break }
-        out = native_fetch(mut s, cur_target)
+        out = native_fetch_with_ref(mut s, cur_target, cur_ref, cur_sfs)
         if !out.ok {
             let detail = "${out.error_code}: ${out.error_detail}"
             if smart && out.needs_fallback && s.router.mode == engine.EngineMode.Auto {
@@ -878,117 +1024,25 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let nav_parts = engine.parse_url(out.final_url)
         engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https"))
 
-        // Parse HTML into DOM + reset JsVm with sealed profile
+        // Parse HTML into DOM and run page scripts in single v8bridge (v8-blood --jitless) engine
         let script_tags = engine.context_parse_html(mut s.native_ctx, out.final_url, out.html)
-        loop (si: u64 = 0) {
-            if si >= s.init_scripts.len() { break }
-            let _ = engine.context_evaluate(mut s.native_ctx, s.init_scripts[si])
-            continue(si + 1)
-        }
         let init_text = engine.context_document_text(s.native_ctx)
         pre_js_dom_text = init_text.clone()
         let html_low = engine.ascii_lower(out.html)
         let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
-        let deferred_codes: Vec<str> = []
-        let async_codes: Vec<str> = []
-        let ext_fetched: u64 = 0
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
-        let js_engine_env = match std.sys.Env.var("BLOODX_JS_ENGINE") { .Some(v) => engine.ascii_lower(v.trim()), .None => "" }
-        let use_v8blood = js_engine_env == "v8blood" || js_engine_env == "v8" || js_engine_env == "v8-blood"
-        if use_v8blood {
-            let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
-            let ck_v8 = engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
-            let js_nav = native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, t0)
-            if !js_nav.is_empty() && js_hop < 2 {
-                let next_u = engine.resolve_url(out.final_url, js_nav)
-                if !next_u.is_empty() && next_u != out.final_url {
-                    cur_target = next_u
-                    continue(js_hop + 1)
-                }
-            }
-            ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
-            break
+        let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
+        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+        if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
+            native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, t0)
         }
-        let force_ast = js_engine_env == "ast"
-        engine.context_set_js_engine(mut s.native_ctx, force_ast)
-
-        // Execute scripts in document order: blocking inline/external first, then defer, then async
-        loop (ti: u64 = 0) {
-            if ti >= script_tags.len() { break }
-            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
-            let tag = script_tags[ti]
-            if !is_js_script_type(tag.script_type) {
-                continue(ti + 1)
-            }
-            let is_mod = engine.ascii_lower(tag.script_type.trim()) == "module"
-            if tag.src.is_empty() {
-                let code_len = tag.code.len()
-                let allow_inline = !tag.code.trim().is_empty() && (fetch_ext || code_len <= 131072)
-                if allow_inline {
-                    if is_mod {
-                        native_fetch_module_deps(mut s, out.final_url, tag.code, 0)
-                        let _ = engine.context_run_module(mut s.native_ctx, out.final_url, tag.code)
-                    } else {
-                        let _ = engine.context_run_script(mut s.native_ctx, tag.code)
-                        if js_trace { std.sys.Stdio.eprintln("[js-trace] inline[${std.text.show(ti)}] len=${std.text.show(tag.code.len())} ${engine.context_trace_summary(s.native_ctx)}") }
-                    }
-                }
-            } else if fetch_ext && ext_fetched < 12 && !is_skippable_script_url(tag.src) {
-                let s_url = engine.resolve_url(out.final_url, tag.src)
-                if !s_url.is_empty() {
-                    ext_fetched += 1
-                    let s_res = native_http_request(mut s, "GET", s_url, [], "", out.final_url)
-                    if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 2097152 {
-                        engine.context_record_network(mut s.native_ctx, s_res.final_url, s_res.status, "application/javascript", s_res.html.len())
-                        if is_mod {
-                            native_fetch_module_deps(mut s, s_res.final_url, s_res.html, 0)
-                            let _ = engine.context_run_module(mut s.native_ctx, s_res.final_url, s_res.html)
-                        } else if tag.is_defer {
-                            deferred_codes.push(s_res.html)
-                        } else if tag.is_async {
-                            async_codes.push(s_res.html)
-                        } else {
-                            let _ = engine.context_run_script(mut s.native_ctx, s_res.html)
-                        }
-                    }
-                }
-            }
-            continue(ti + 1)
-        }
-        // Run defer scripts in document order before DOMContentLoaded
-        loop (di: u64 = 0) {
-            if di >= deferred_codes.len() { break }
-            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
-            let _ = engine.context_run_script(mut s.native_ctx, deferred_codes[di])
-            if js_trace { std.sys.Stdio.eprintln("[js-trace] defer[${std.text.show(di)}] len=${std.text.show(deferred_codes[di].len())} ${engine.context_trace_summary(s.native_ctx)}") }
-            continue(di + 1)
-        }
-        // Run async scripts
-        loop (ai: u64 = 0) {
-            if ai >= async_codes.len() { break }
-            if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
-            let _ = engine.context_run_script(mut s.native_ctx, async_codes[ai])
-            continue(ai + 1)
-        }
-
-        // Fire DOMContentLoaded + load + timers (250ms) and drain any fetch/XHR network requests
-        let _ = engine.context_drain_event_loop(mut s.native_ctx, true, 250)
-        native_drain_js_network(mut s, out.final_url)
-        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 250)
-        if js_trace { std.sys.Stdio.eprintln("[js-trace] post-drain ${engine.context_trace_summary(s.native_ctx)}") }
-
-        // Sync any JS-written document.cookie values into s.cookie_jar before redirects
-        let js_cookies = engine.context_take_written_cookies(mut s.native_ctx)
-        loop (jci: u64 = 0) {
-            if jci >= js_cookies.len() { break }
-            engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], nav_parts.host)
-            continue(jci + 1)
-        }
-        // Check if JS triggered a location.href / location.replace navigation
-        let js_nav = engine.context_take_nav_url(mut s.native_ctx)
+        let js_nav = native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, t0)
         if !js_nav.is_empty() && js_hop < 2 {
             let next_u = engine.resolve_url(out.final_url, js_nav)
             if !next_u.is_empty() && next_u != out.final_url {
+                let np2 = engine.parse_url(next_u)
+                cur_ref = out.final_url.clone()
+                cur_sfs = if np2.host == nav_parts.host { "same-origin" } else { "cross-site" }
                 cur_target = next_u
                 continue(js_hop + 1)
             }
@@ -1034,7 +1088,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.13.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.14.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
@@ -1078,7 +1132,14 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         return s.current_html.clone()
     }
     if name == "snapshot" {
-        let max_c = cur_u64(args, "max_chars", 8000)
+        let max_c = cur_u64(args, "max_chars", 32000)
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let snap_json = v8bridge.v8_session_agent_snapshot(sess, max_c)
+            s.last_snapshot = snap_json.clone()
+            return snap_json
+        }
         let snap = engine.compact_snapshot(engine.native_snapshot(s.native_page), max_c)
         s.last_snapshot = snap.clone()
         return snap
@@ -1117,14 +1178,15 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let expr = cur_str(args, "expression")
         if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
-        let val = engine.context_evaluate(mut s.native_ctx, expr)
-        native_drain_js_network(mut s, s.current_url)
-        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 100)
+        let er = native_v8_eval(mut s, expr)
         let dt = engine.context_document_text(s.native_ctx)
         let dti = engine.context_document_title(s.native_ctx)
         if !dt.is_empty() { s.current_text = dt }
         if !dti.is_empty() { s.current_title = dti }
-        return "{\"ok\":true,\"value\":${cdp.json_quote(val)},\"path\":\"native\",\"engine\":\"bloodx-js-vm\"}"
+        if !er.ok {
+            return "{\"ok\":false,\"error\":${cdp.json_quote(er.error)},\"value\":\"\",\"path\":\"native\",\"engine\":\"v8-blood\"}"
+        }
+        return "{\"ok\":true,\"value\":${cdp.json_quote(er.value)},\"path\":\"native\",\"engine\":\"v8-blood\"}"
     }
     if name == "tabs" {
         return std.json.encode(s.router.tabs)
@@ -1169,11 +1231,62 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let b64 = engine.render_page_png_base64_gl(s.current_url, s.current_title, s.current_text, s.native_page, engine.context_webgl(s.native_ctx))
         return "{\"ok\":true,\"format\":\"png\",\"width\":480,\"height\":300,\"data\":${cdp.json_quote(b64)},\"path\":\"native\",\"engine\":\"bloodx-native-png\"}"
     }
-    if name == "click" {
+    if name == "click" || name == "dblclick" || name == "hover" {
         let raw_sel = cur_str(args, "selector")
-        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
-        let path = engine.generate_mouse_path(s.seed, 100, 100, 320, 220, 120)
-        s.seed += 1
+        if raw_sel.is_empty() { raw_sel = cur_str(args, "ref") }
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
+        let dbl = name == "dblclick" || cur_bool(args, "double", false)
+        let op_act = if name == "hover" { "hover" } else if dbl { "dblclick" } else { "click" }
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            s.v8_sess = .None
+            let op_json = "{\"action\":\"${op_act}\",\"selector\":${cdp.json_quote(raw_sel)}}"
+            let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let t0 = std.perf.now_ns()
+            native_v8_drain_network(mut s, mut sess, s.current_url, false, t0)
+            v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
+            let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
+            let post_url = try { cur.field("form_post")?.field("url")?.as_str()? } catch { _ => "" }
+            let post_body = try { cur.field("form_post")?.field("body")?.as_str()? } catch { _ => "" }
+            let post_ct = try { cur.field("form_post")?.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
+            let dlgs = v8bridge.v8_session_take_dialogs(sess)
+            if dlgs != "[]" { engine.context_push_dialog(mut s.native_ctx, dlgs) }
+            s.v8_sess = .Some(sess)
+            if !ok_flag { return res_json }
+            let navigated = false
+            if !post_url.is_empty() {
+                let hdrs: Vec<engine.NavHeader> = [engine.NavHeader { name: "Content-Type", value: post_ct }]
+                let pr = native_http_request(mut s, "POST", post_url, hdrs, post_body, s.current_url)
+                if pr.ok {
+                    if !pr.error_detail.is_empty() {
+                        let redir = engine.resolve_url(post_url, pr.error_detail)
+                        if !redir.is_empty() { let _ = native_navigate(mut s, redir, false, true, "{}") }
+                    } else {
+                        let _ = engine.context_parse_html(mut s.native_ctx, pr.final_url, pr.html)
+                        let _ = engine.context_finish_load(mut s.native_ctx, pr.final_url, pr.status, "text/html", pr.html)
+                        let np = engine.native_extract(pr.final_url, pr.status, pr.html)
+                        s.current_url = pr.final_url.clone()
+                        s.current_title = np.page.title.clone()
+                        s.current_text = np.page.text.clone()
+                        s.current_html = pr.html.clone()
+                        s.native_page = np.page
+                        let nav_p = engine.parse_url(pr.final_url)
+                        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_p.host, nav_p.path, nav_p.scheme == "https")
+                        let _ = native_run_v8blood_page(mut s, pr.final_url, nav_p.host, ck_v8, [], false, false, false, std.perf.now_ns())
+                    }
+                    navigated = true
+                }
+            } else if !nav_url.is_empty() && nav_url != s.current_url {
+                let _ = native_navigate(mut s, nav_url, false, true, "{\"url\":${cdp.json_quote(nav_url)}}")
+                navigated = true
+            }
+            let snap_now = match s.v8_sess { .Some(v2) => v8bridge.v8_session_agent_snapshot(v2, 16000), .None => "{}" }
+            s.last_snapshot = snap_now.clone()
+            return "{\"ok\":true,\"action\":\"${op_act}\",\"selector\":${cdp.json_quote(raw_sel)},\"navigated\":${if navigated { "true" } else { "false" }},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"outcome\":${res_json},\"snapshot\":${snap_now},\"path\":\"native\"}"
+        }
         let (found, href) = engine.context_click_selector(mut s.native_ctx, raw_sel)
         if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
         let navigated = false
@@ -1184,29 +1297,68 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                 navigated = true
             }
         }
-        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"mouse_moves\":${std.text.show(path.len())},\"navigated\":${if navigated { "true" } else { "false" }},\"url\":${cdp.json_quote(s.current_url)},\"path\":\"native\"}"
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"navigated\":${if navigated { "true" } else { "false" }},\"url\":${cdp.json_quote(s.current_url)},\"path\":\"native\"}"
     }
     if name == "type" {
         let raw_sel = cur_str(args, "selector")
+        if raw_sel.is_empty() { raw_sel = cur_str(args, "ref") }
         let txt = cur_str(args, "text")
-        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
-        let plan = engine.generate_typing_plan(s.seed, txt, 0)
-        s.seed += 1
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let op_json = "{\"action\":\"type\",\"selector\":${cdp.json_quote(raw_sel)},\"text\":${cdp.json_quote(txt)}}"
+            let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
+            s.last_snapshot = snap_now.clone()
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
+            if !ok_flag { return res_json }
+            return "{\"ok\":true,\"action\":\"type\",\"selector\":${cdp.json_quote(raw_sel)},\"keystrokes\":${std.text.show(txt.len())},\"outcome\":${res_json},\"snapshot\":${snap_now},\"path\":\"native\"}"
+        }
         let found = engine.context_fill_selector(mut s.native_ctx, raw_sel, txt)
         if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
-        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"keystrokes\":${std.text.show(plan.len())},\"path\":\"native\"}"
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"keystrokes\":${std.text.show(txt.len())},\"path\":\"native\"}"
     }
     if name == "fill" || name == "select" {
         let raw_sel = cur_str(args, "selector")
+        if raw_sel.is_empty() { raw_sel = cur_str(args, "ref") }
         let val = cur_str(args, "value")
-        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        let append_flag = cur_bool(args, "append", false)
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let op_json = "{\"action\":\"${name}\",\"selector\":${cdp.json_quote(raw_sel)},\"value\":${cdp.json_quote(val)},\"append\":${if append_flag { "true" } else { "false" }}}"
+            let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
+            s.last_snapshot = snap_now.clone()
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
+            if !ok_flag { return res_json }
+            return "{\"ok\":true,\"action\":\"${name}\",\"selector\":${cdp.json_quote(raw_sel)},\"filled\":true,\"outcome\":${res_json},\"snapshot\":${snap_now},\"path\":\"native\"}"
+        }
         let found = engine.context_fill_selector(mut s.native_ctx, raw_sel, val)
         if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
-        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"value\":${cdp.json_quote(val)},\"filled\":true,\"path\":\"native\"}"
+        return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"filled\":true,\"path\":\"native\"}"
     }
-    if name == "check" {
+    if name == "check" || name == "uncheck" {
         let raw_sel = cur_str(args, "selector")
-        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector is required") }
+        if raw_sel.is_empty() { raw_sel = cur_str(args, "ref") }
+        if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let op_json = "{\"action\":\"${name}\",\"selector\":${cdp.json_quote(raw_sel)}}"
+            let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
+            s.last_snapshot = snap_now.clone()
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
+            let chk_flag = try { cur.field("checked")?.as_bool()? } catch { _ => false }
+            if !ok_flag { return res_json }
+            return "{\"ok\":true,\"action\":\"${name}\",\"selector\":${cdp.json_quote(raw_sel)},\"checked\":${if chk_flag { "true" } else { "false" }},\"outcome\":${res_json},\"snapshot\":${snap_now},\"path\":\"native\"}"
+        }
         let (found, checked) = engine.context_check_selector(mut s.native_ctx, raw_sel)
         if !found { return err_json("ELEMENT_NOT_FOUND", "native selector not found: $raw_sel") }
         return "{\"ok\":true,\"selector\":${cdp.json_quote(raw_sel)},\"checked\":${if checked { "true" } else { "false" }},\"path\":\"native\"}"
@@ -1220,7 +1372,24 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     }
     if name == "press_key" {
         let k = cur_str(args, "key")
+        let raw_sel = cur_str(args, "selector")
         if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let op_json = "{\"action\":\"press_key\",\"key\":${cdp.json_quote(k)},\"selector\":${cdp.json_quote(raw_sel)}}"
+            let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
+            let navigated = false
+            if !nav_url.is_empty() && nav_url != s.current_url {
+                let _ = native_navigate(mut s, nav_url, false, true, "{\"url\":${cdp.json_quote(nav_url)}}")
+                navigated = true
+            }
+            let snap_now = match s.v8_sess { .Some(v2) => v8bridge.v8_session_agent_snapshot(v2, 16000), .None => "{}" }
+            s.last_snapshot = snap_now.clone()
+            return "{\"ok\":true,\"action\":\"press_key\",\"key\":${cdp.json_quote(k)},\"navigated\":${if navigated { "true" } else { "false" }},\"url\":${cdp.json_quote(s.current_url)},\"outcome\":${res_json},\"snapshot\":${snap_now},\"path\":\"native\"}"
+        }
         return "{\"ok\":true,\"key\":${cdp.json_quote(k)},\"path\":\"native\"}"
     }
     if name == "scroll" || name == "mouse_wheel" {
@@ -1228,6 +1397,11 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let burst = engine.generate_wheel_burst(s.seed, dy)
         s.seed += 1
         let ny = engine.context_scroll_by(mut s.native_ctx, dy)
+        let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_v8 {
+            let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            let _ = v8bridge.v8_session_agent_action(sess, "{\"action\":\"scroll\",\"delta_y\":${std.text.show(dy)}}")
+        }
         return "{\"ok\":true,\"notches\":${std.text.show(burst.len())},\"delta_y\":${std.text.show(dy)},\"scroll_y\":${std.text.show(ny)},\"path\":\"native\"}"
     }
     if name == "drag" {
@@ -1243,7 +1417,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let sc = cur_str(args, "script")
         if sc.is_empty() { return err_json("MISSING_ARG", "script is required") }
         s.init_scripts.push(sc.clone())
-        let _ = engine.context_evaluate(mut s.native_ctx, sc)
+        let _ = native_v8_eval(mut s, sc)
         return "{\"ok\":true,\"registered\":true,\"count\":${std.text.show(s.init_scripts.len())},\"path\":\"native\"}"
     }
     if name == "new_tab" {
@@ -1283,14 +1457,14 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         return "{\"ok\":true,\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"path\":\"native\"}"
     }
     if name == "export_storage_state" {
-        let ls = engine.context_evaluate(mut s.native_ctx, "JSON.stringify(localStorage)")
+        let ls_r = native_v8_eval(mut s, "JSON.stringify(localStorage)"); let ls = if ls_r.ok && !ls_r.value.is_empty() { ls_r.value } else { "{}" }
         return "{\"ok\":true,\"cookies\":${engine.jar_to_json(s.cookie_jar)},\"localStorage\":$ls,\"path\":\"native\"}"
     }
     if name == "import_local_storage" {
         let k = cur_str(args, "key")
         let v = cur_str(args, "value")
         if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
-        let _ = engine.context_evaluate(mut s.native_ctx, "localStorage.setItem(${cdp.json_quote(k)}, ${cdp.json_quote(v)})")
+        let _ = native_v8_eval(mut s, "localStorage.setItem(${cdp.json_quote(k)}, ${cdp.json_quote(v)})")
         return "{\"ok\":true,\"key\":${cdp.json_quote(k)},\"path\":\"native\"}"
     }
     if name == "network_log" {
@@ -1354,6 +1528,19 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     if name == "wait_for_challenge_clear" {
         let cleared = s.last_challenge.kind == engine.ChallengeKind.None
         return "{\"ok\":true,\"cleared\":${if cleared { "true" } else { "false" }},\"waited_ms\":0,\"solver_used\":false,\"challenge\":${std.json.encode(s.last_challenge)},\"path\":\"native\"}"
+    }
+    if name == "scrape_batch" {
+        let urls_cur = try { args.field("urls")? } catch { _ => args }
+        let items: Vec<str> = []
+        loop (ui: u64 = 0) {
+            if ui >= 100 { break }
+            let u = try { urls_cur.index(ui)?.as_str()? } catch { _ => break }
+            if u.is_empty() { break }
+            let _ = native_navigate(mut s, u, false, false, "{}")
+            items.push("{\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"status\":${std.text.show(s.current_status)},\"markdown\":${cdp.json_quote(engine.cap_str(s.current_markdown, 8000))}}")
+            continue(ui + 1)
+        }
+        return "{\"ok\":true,\"count\":${std.text.show(items.len())},\"results\":[${std.text.join(items, ",")}],\"path\":\"native\"}"
     }
     if name == "scrape_structured" || name == "scrape" || name == "scrape_markdown" || name == "scrape_html" || name == "scrape_screenshot" || name == "scrape_images" || name == "scrape_bytes" || name == "scrape_json" || name == "scrape_parse" || name == "scrape_network" {
         let url = cur_str(args, "url")

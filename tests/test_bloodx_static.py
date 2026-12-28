@@ -31,11 +31,11 @@ all_blood = "\n".join(p.read_text() for p in blood_files)
 # Rename: binary, MCP server, usage, bench, doctor/health
 check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
-check("mcp serverInfo bloodx 0.13.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.13.0\\"' in read("controller/mcp.blood"))
+check("mcp serverInfo bloodx 0.14.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.14.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
       all_blood.count("molipanda-blood") == 1 and 'contains("molipanda-blood")' in all_blood)
-check("usage bloodx", "bloodx 0.13.0" in read("controller/main.blood"))
-check("bench bloodx", "bloodx-0.13.0" in read("controller/suite.blood"))
+check("usage bloodx", "bloodx 0.14.0" in read("controller/main.blood"))
+check("bench bloodx", "bloodx-0.14.0" in read("controller/suite.blood"))
 
 # Env: BLOODX_* primary, MOLIPANDA_* fallback
 for primary, legacy in [
@@ -87,7 +87,7 @@ for field in ["host_cores", "profile_cores", "live_cores", "cores_match",
 
 # Versions aligned
 for pkg in ["engine/package.blood", "cdp/package.blood", "controller/package.blood"]:
-    check(f"{pkg} 0.13.0", 'version: "0.13.0"' in read(pkg))
+    check(f"{pkg} 0.14.0", 'version: "0.14.0"' in read(pkg))
 
 # Docs/scripts/harness rename
 readme = read("README.md")
@@ -101,7 +101,7 @@ check("harness bin bloodx", '"bin" / "bloodx"' in read("tests/run_1000_tests.py"
 
 # Gemini v0.4 cherry-picks folded onto local structure (dom/js/context,
 # identity catalogs+audit, package.lock); runtime/ NOT imported.
-for mod in ["engine/dom.blood", "engine/js.blood", "engine/context.blood"]:
+for mod in ["engine/dom.blood", "engine/context.blood"]:
     check(f"{mod} exists", (ROOT / mod).is_file())
     src = read(mod)
     check(f"{mod} pure (no Net cap)", "std.sys.Net" not in src and "needs {" not in src)
@@ -111,8 +111,6 @@ for sym in ["parse_html_dom", "query_selector_id", "dom_compact_snapshot",
 check("dom no duplicate wildcard_match", "fn wildcard_match(" not in read("engine/dom.blood")
       and "pub fn wildcard_match(" in read("engine/router.blood"))
 check("snapshot keeps compact_snapshot", "pub fn compact_snapshot(" in read("engine/snapshot.blood"))
-for sym in ["js_eval", "js_run_document_scripts", "js_realm_new"]:
-    check(f"js {sym}", f"pub fn {sym}(" in read("engine/js.blood"))
 check("js no fake canvas/audio hashes", "canvas_hash" not in all_blood and "audio_hash" not in all_blood)
 for sym in ["engine_new", "create_isolated_context", "dispose_context",
             "context_load_html", "context_set_cookie", "compact_background_contexts"]:

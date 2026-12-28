@@ -5,8 +5,8 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-10.2%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.2%20MB-brightgreen)](#numbers)
+[![Binary](https://img.shields.io/badge/binary-9.5%20MB-orange)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.5%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,7 +26,7 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 10.2 MB Linux x86-64 binary, ~4.2 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.5 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction in
   ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
@@ -214,12 +214,10 @@ BloodX is a native-first browser engine with an optional external CDP fallback:
      `engine/snapshot.blood`):** arena-allocated HTML5 parser, compact `@N` /
      `[eN]` snapshots, `snapshot_diff`, embedded SSR state (`__NEXT_DATA__`,
      `__NUXT_DATA__`, JSON-LD, OpenGraph), and table/form/link extraction.
-   - **JS Micro-VM (`engine/js.blood`):** bounded pure-Blood JavaScript subset
-     supporting `let`/`const`/`var` bindings, DOM hydration (`getElementById`,
-     `querySelector`, `innerHTML`, `textContent`), `localStorage`,
-     `document.cookie`, `window.scrollBy`/`scrollTo`/`scrollY`, `console.*`,
-     auto-dismissed `alert`/`confirm`/`prompt` dialogs, Shadow DOM markers,
-     and sealed identity reads.
+   - **JavaScript (`v8bridge/`):** in-process v8-blood (`--jitless`) behind
+     the BloodX DOM/Web API layer: closures, Promise, async/await, ES
+     modules, Workers, timers, fetch/XHR, external scripts, structured
+     snapshots with stable element refs for screenshot-free agent control.
    - **Native PNG Screenshots (`engine/render.blood`):** pure-Blood RGB
      software rasterizer and spec-compliant PNG encoder (`IHDR`, zlib-stored
      `IDAT` with Adler-32, IEEE CRC-32, `IEND`) producing base64 PNGs with no
@@ -250,24 +248,21 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 10.2 MB |
-| Idle RAM (PSS) | ~4.2 MB |
+| Binary | 9.5 MB |
+| Idle RAM (PSS) | ~4.5 MB |
 | MCP tools | 78 |
-| Native 40-site suite (`BLOODX_JS_ENGINE=v8blood`) | 30 PASS / 1 PARTIAL / 9 FAIL, median 160 ms (p95 8,020 ms), suite-end PSS ~41.8 MB |
-| Google Search | 0/3 SERP (SearchGuard enablejs cleared 3/3, then /sorry IP gate, ~1.1k chars) |
-| CreepJS | FP ID + Fuzzy hash rendered in extracted text (~24.5k chars; headless-card percentages 44/0/20 in order) |
+| Native 40-site suite (`BLOODX_JS_ENGINE=v8blood`) | 27 PASS / 2 PARTIAL / 11 FAIL, median 550 ms (p95 5,959 ms), suite-end PSS ~52.2 MB |
+| Google Search | 0/3 SERP (/sorry or enablejs shell; stock Moli same IP 2/3 SERP) |
+| CreepJS | FP ID rendered in extracted text (~25.8k chars; 13% like headless / 0% headless / 20% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 165 Blood unit + 976 integration (1,141 executed, 0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic (0 failed) |
 
 ## Current limits
 
-- **JavaScript scope:** the default native bytecode VM implements closures,
-  prototypes, Promise, async/await, ES modules, generators, Workers, timers,
-  fetch/XHR and external scripts in Blood. An opt-in in-process
-  [`v8-blood`](https://github.com/yvescomputer/v8-blood) backend
-  (`BLOODX_JS_ENGINE=v8blood`, `--jitless`; see `V8BRIDGE.md` and `NOTICE`)
-  runs a fuller V8-class engine behind the same DOM/Web API layer. Heavy
-  bundled apps may still need the optional CDP fallback.
+- **JavaScript scope:** page JS runs on the in-process
+  [`v8-blood`](https://github.com/yvescomputer/v8-blood) backend (`--jitless`;
+  see `V8BRIDGE.md`) behind the BloodX DOM/Web API layer. Heavy bundled
+  apps may still need the optional CDP fallback.
 - **TLS & HTTP/2:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
   transport with native RFC 9113 HTTP/2 framing + RFC 7541 HPACK (`engine/http2.blood`,
   GREASE, 15 cipher suites, X.509 validation, honest `h2,http/1.1` ALPN;
@@ -342,10 +337,12 @@ bloodx-browser/
 
 ```bash
 BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood test          # 161 pure-Blood tests
+BLOOD_CC=clang-19 blood test          # 86 pure-Blood tests
 ./scripts/run_all_tests.sh            # + 976 native integration tests
 ```
 
 ## License
 
 MIT
+
+

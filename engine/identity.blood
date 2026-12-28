@@ -385,7 +385,7 @@ pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site
         NavHeader { name: "Sec-Fetch-Mode", value: "navigate" },
         NavHeader { name: "Sec-Fetch-User", value: "?1" },
         NavHeader { name: "Sec-Fetch-Dest", value: "document" },
-        NavHeader { name: "Accept-Encoding", value: "gzip" },
+        NavHeader { name: "Accept-Encoding", value: "gzip, br" },
         NavHeader { name: "Accept-Language", value: p.accept_language.clone() },
         NavHeader { name: "Priority", value: "u=0, i" },
     ]
@@ -400,6 +400,77 @@ pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site
 
 // Coherent worker/service-worker sync payload so Dedicated/Shared/Service Workers
 // never desync platform, timezone, or concurrency from the main realm.
+
+pub fn format_sec_ch_ua_full_version_list(p: IdentityProfile) -> str {
+    "\"Not:A-Brand\";v=\"99.0.0.0\", \"Chromium\";v=\"${p.chrome_full_version}\", \"Google Chrome\";v=\"${p.chrome_full_version}\""
+}
+
+// Chrome subresource request headers with accurate Sec-Fetch-Dest/Mode/Site,
+// Accept per destination, Referer, and optional If-None-Match cache revalidation.
+pub fn subresource_headers(
+    p: IdentityProfile,
+    cookie: str,
+    referer: str,
+    dest: str,
+    mode: str,
+    sec_fetch_site: str,
+    if_none_match: str,
+) -> Vec<NavHeader> {
+    let accept_val = if dest == "style" {
+        "text/css,*/*;q=0.1"
+    } else if dest == "image" {
+        "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+    } else {
+        "*/*"
+    }
+    let out: Vec<NavHeader> = [
+        NavHeader { name: "sec-ch-ua", value: format_sec_ch_ua(p) },
+        NavHeader { name: "sec-ch-ua-mobile", value: "?0" },
+        NavHeader { name: "sec-ch-ua-platform", value: "\"${p.sec_ch_ua_platform}\"" },
+        NavHeader { name: "User-Agent", value: p.user_agent.clone() },
+        NavHeader { name: "Accept", value: accept_val },
+        NavHeader { name: "Sec-Fetch-Site", value: sec_fetch_site.clone() },
+        NavHeader { name: "Sec-Fetch-Mode", value: mode.clone() },
+        NavHeader { name: "Sec-Fetch-Dest", value: dest.clone() },
+        NavHeader { name: "Accept-Encoding", value: "gzip, br" },
+        NavHeader { name: "Accept-Language", value: p.accept_language.clone() },
+    ]
+    if !referer.is_empty() {
+        out.push(NavHeader { name: "Referer", value: referer.clone() })
+    }
+    if !if_none_match.is_empty() {
+        out.push(NavHeader { name: "If-None-Match", value: if_none_match.clone() })
+    }
+    if !cookie.is_empty() {
+        out.push(NavHeader { name: "Cookie", value: cookie.clone() })
+    }
+    out
+}
+
+// Cross-surface coherence audit verifying ONE Chrome version, platform, cores, and TZ across HTTP & JS.
+pub fn coherence_audit_surfaces(
+    p: IdentityProfile,
+    host_cores: u64,
+    js_ua: str,
+    js_brand_major: str,
+    js_tz: str,
+    js_tz_offset: i64,
+    js_cores: u64,
+) -> Vec<str> {
+    let gaps: Vec<str> = []
+    let expected_major = std.text.show(p.chrome_major)
+    if js_ua != p.user_agent { gaps.push("ua_mismatch") }
+    if js_brand_major != expected_major { gaps.push("chrome_major_mismatch:${js_brand_major}!=${expected_major}") }
+    if !format_sec_ch_ua(p).contains("v=\"${expected_major}\"") { gaps.push("sec_ch_ua_mismatch") }
+    if !p.user_agent.contains("Chrome/${expected_major}.") { gaps.push("ua_version_mismatch") }
+    if js_tz != p.timezone { gaps.push("tz_mismatch:${js_tz}!=${p.timezone}") }
+    if js_tz_offset != p.timezone_offset_min { gaps.push("tz_offset_mismatch") }
+    let exp_cores = coherent_cores(host_cores)
+    if js_cores != exp_cores || p.hardware_concurrency != exp_cores { gaps.push("cores_mismatch") }
+    if p.screen.inner_height >= p.screen.height { gaps.push("screen_inner_ge_height") }
+    gaps
+}
+
 pub fn worker_sync_json(p: IdentityProfile) -> str {
     std.json.encode(p)
 }
@@ -547,4 +618,14 @@ test "zero fonts or zero voices fails closed" {
     b2.voice_count = 0
     let f2 = try { validate_identity(b2)?; false } catch { CoherenceError { code, .. } => code == "ZERO_OR_LOW_VOICES" }
     assert f2 == true
+}
+
+test "v0.14 coherence audit catches version/tz/cores drift and passes on coherent profile" {
+    let p = seal_identity(with_host_cores(linux_desktop_profile("America/Los_Angeles", 480), 8))?
+    let ok_gaps = coherence_audit_surfaces(p, 8, p.user_agent, std.text.show(p.chrome_major), "America/Los_Angeles", 480, 8)
+    assert ok_gaps.is_empty()
+    let bad_gaps = coherence_audit_surfaces(p, 8, p.user_agent, "134", "UTC", 0, 4)
+    assert bad_gaps.len() >= 4
+    let sub = subresource_headers(p, "sid=1", "https://example.com/", "style", "no-cors", "same-origin", "\"etag-1\"")
+    assert sub.len() == 13
 }
