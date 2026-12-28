@@ -267,25 +267,41 @@ pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64
 
 pub fn webgl_get_parameter(gl: WebGlContext, pname: str) -> str {
     let p = ascii_lower(pname)
-    if p == "vendor" || p == "7936" || p == "37445" {
-        "BloodX Native WebGL"
-    } else if p == "renderer" || p == "7937" || p == "37446" {
-        "BloodX Software Rasterizer (Pure Blood)"
+    // Page-visible strings must match the sealed identity profile
+    // (Intel UHD 630 ANGLE), never self-identify the engine.
+    if p == "vendor" || p == "7936" {
+        "WebKit"
+    } else if p == "37445" {
+        "Google Inc. (Intel)"
+    } else if p == "renderer" || p == "7937" {
+        "WebKit WebGL"
+    } else if p == "37446" {
+        "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)"
     } else if p == "version" || p == "7938" {
-        if gl.context_type == "webgl2" { "WebGL 2.0 (BloodX Native Software)" } else { "WebGL 1.0 (BloodX Native Software)" }
+        if gl.context_type == "webgl2" { "WebGL 2.0 (OpenGL ES 3.0 Chromium)" } else { "WebGL 1.0 (OpenGL ES 2.0 Chromium)" }
     } else if p == "shading_language_version" || p == "35724" {
-        if gl.context_type == "webgl2" { "WebGL GLSL ES 3.00 (BloodX Subset)" } else { "WebGL GLSL ES 1.00 (BloodX Subset)" }
+        if gl.context_type == "webgl2" { "WebGL GLSL ES 3.00" } else { "WebGL GLSL ES 1.00" }
     } else if p == "max_texture_size" || p == "3379" {
-        "4096"
+        "16384"
     } else if p == "max_viewport_dims" || p == "3386" {
-        "[4096, 4096]"
+        "[16384, 16384]"
+    } else if p == "max_renderbuffer_size" || p == "34024" {
+        "16384"
+    } else if p == "max_cube_map_texture_size" || p == "34076" {
+        "16384"
+    } else if p == "max_vertex_attribs" || p == "34921" {
+        "16"
+    } else if p == "max_texture_image_units" || p == "34930" || p == "max_combined_texture_image_units" || p == "35661" {
+        "32"
+    } else if p == "aliased_line_width_range" || p == "33902" || p == "aliased_point_size_range" || p == "33901" {
+        "[1, 1]"
     } else {
         "0"
     }
 }
 
 pub fn webgl_get_supported_extensions() -> str {
-    "[\"WEBGL_debug_renderer_info\",\"OES_element_index_uint\",\"EXT_blend_minmax\"]"
+    "[\"ANGLE_instanced_arrays\",\"EXT_blend_minmax\",\"EXT_color_buffer_half_float\",\"EXT_disjoint_timer_query\",\"EXT_float_blend\",\"EXT_frag_depth\",\"EXT_shader_texture_lod\",\"EXT_texture_compression_bptc\",\"EXT_texture_compression_rgtc\",\"EXT_texture_filter_anisotropic\",\"EXT_sRGB\",\"KHR_parallel_shader_compile\",\"OES_element_index_uint\",\"OES_fbo_render_mipmap\",\"OES_standard_derivatives\",\"OES_texture_float\",\"OES_texture_float_linear\",\"OES_texture_half_float\",\"OES_texture_half_float_linear\",\"OES_vertex_array_object\",\"WEBGL_color_buffer_float\",\"WEBGL_compressed_texture_s3tc\",\"WEBGL_compressed_texture_s3tc_srgb\",\"WEBGL_debug_renderer_info\",\"WEBGL_debug_shaders\",\"WEBGL_depth_texture\",\"WEBGL_draw_buffers\",\"WEBGL_lose_context\",\"WEBGL_multi_draw\"]"
 }
 
 pub fn webgl_read_pixel_json(gl: WebGlContext, px: u64, py: u64) -> str {
@@ -315,5 +331,7 @@ test "webgl software rasterizer draws RGB triangle and reads center pixel" {
     // Corner pixel (2, 2) must remain black
     let cidx = (2 * 100 + 2) * 4
     assert(gl.rgba[cidx] == 0 && gl.rgba[cidx + 1] == 0 && gl.rgba[cidx + 2] == 0)
-    assert(webgl_get_parameter(gl, "RENDERER").contains("BloodX Software Rasterizer"))
+    assert(webgl_get_parameter(gl, "37446").contains("ANGLE (Intel"))
+    assert(!webgl_get_parameter(gl, "RENDERER").contains("BloodX"))
+    assert(webgl_get_parameter(gl, "MAX_TEXTURE_SIZE") == "16384")
 }

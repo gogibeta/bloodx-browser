@@ -164,19 +164,32 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
     if e == "navigator.language" { return profile.locale.clone() }
     if e == "navigator.languages" || e == "JSON.stringify(navigator.languages)" { let langs: Vec<str> = [profile.locale.clone(), "en"]; return std.json.encode(langs) }
     if e == "navigator.plugins.length" { return std.text.show(chrome_standard_plugins().len()) }
-    if e == "navigator.mimeTypes.length" { return std.text.show(chrome_standard_plugins().len()) }
+    if e == "navigator.mimeTypes.length" { return "2" }
+    if e == "navigator.vendor" { return "Google Inc." }
+    if e == "navigator.pdfViewerEnabled" { return "true" }
+    if e == "navigator.userAgentData.mobile" { return "false" }
+    if e == "navigator.userAgentData.platform" { return profile.sec_ch_ua_platform.clone() }
+    if e == "JSON.stringify(navigator.userAgentData.brands)" { let m = std.text.show(profile.chrome_major); return "[{\"brand\":\"Not:A-Brand\",\"version\":\"99\"},{\"brand\":\"Chromium\",\"version\":\"$m\"},{\"brand\":\"Google Chrome\",\"version\":\"$m\"}]" }
     if e == "speechSynthesis.getVoices().length" || e == "window.speechSynthesis.getVoices().length" {
         return std.text.show(profile.voice_count)
     }
     if e == "document.fonts.size" { return std.text.show(profile.font_count) }
-    if e == "JSON.stringify(Array.from(document.fonts))" { return std.json.encode(linux_desktop_fonts()) }
+    if e == "JSON.stringify(Array.from(document.fonts))" { let all = linux_desktop_fonts(); let some: Vec<str> = []; loop (i: u64 = 0) { if i >= profile.font_count || i >= all.len() { break } some.push(all[i].clone()); continue(i + 1) } return std.json.encode(some) }
+    if e == "JSON.stringify(speechSynthesis.getVoices().map(v=>v.name))" { let allv = linux_desktop_voices(); let names: Vec<str> = []; loop (i: u64 = 0) { if i >= profile.voice_count || i >= allv.len() { break } names.push(allv[i].name.clone()); continue(i + 1) } return std.json.encode(names) }
     if e == "Intl.DateTimeFormat().resolvedOptions().timeZone" { return profile.timezone.clone() }
     if e == "new Date().getTimezoneOffset()" { return std.text.show(profile.timezone_offset_min) }
     if e == "screen.width" { return std.text.show(profile.screen.width) }
     if e == "screen.height" { return std.text.show(profile.screen.height) }
     if e == "window.innerWidth" { return std.text.show(profile.screen.inner_width) }
     if e == "window.innerHeight" { return std.text.show(profile.screen.inner_height) }
-    if e == "window.devicePixelRatio" { return std.text.show(profile.screen.device_pixel_ratio_x100 / 100) }
+    if e == "window.devicePixelRatio" { return if profile.screen.device_pixel_ratio_x100 % 100 == 0 { std.text.show(profile.screen.device_pixel_ratio_x100 / 100) } else { "${std.text.show(profile.screen.device_pixel_ratio_x100 / 100)}.${std.text.show(profile.screen.device_pixel_ratio_x100 % 100)}" } }
+    if e == "screen.availWidth" { return std.text.show(profile.screen.avail_width) }
+    if e == "screen.availHeight" { return std.text.show(profile.screen.avail_height) }
+    if e == "screen.colorDepth" || e == "screen.pixelDepth" { return std.text.show(profile.screen.color_depth) }
+    if e == "window.outerWidth" { return std.text.show(profile.screen.outer_width) }
+    if e == "window.outerHeight" { return std.text.show(profile.screen.outer_height) }
+    if e == "window.visualViewport.width" { return std.text.show(profile.screen.inner_width) }
+    if e == "window.visualViewport.height" { return std.text.show(profile.screen.inner_height) }
     if e == "webgl.vendor" { return profile.webgl.unmasked_vendor.clone() }
     if e == "webgl.renderer" { return profile.webgl.unmasked_renderer.clone() }
     if e == "bloodx.identity_audit()" {
@@ -617,7 +630,7 @@ test "js_eval executes native WebGL pipeline and exports valid PNG data URL" {
     let _ = js_eval(mut r, mut d, p, "gl.clearColor(0.05, 0.08, 0.15, 1.0); gl.clear(16384); gl.bufferData([0,0.8,0,1,0,0, -0.8,-0.8,0,0,1,0, 0.8,-0.8,0,0,0,1]); gl.drawArrays('TRIANGLES', 0, 3)")
     assert(r.webgl.draw_calls == 1)
     let rend = js_eval(mut r, mut d, p, "gl.getParameter('RENDERER')")
-    assert(rend.contains("BloodX Software Rasterizer"))
+    assert(rend.contains("ANGLE (Intel"))
     let url = js_eval(mut r, mut d, p, "canvas.toDataURL()")
     assert(url.starts_with("data:image/png;base64,iVBORw0KGgo"))
     assert(js_eval(mut r, mut d, p, "Math.abs(-42)") == "42" || js_eval(mut r, mut d, p, "Math.abs(-42)") == "42.0")

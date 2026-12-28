@@ -40,13 +40,14 @@ fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOu
     }
 }
 
-fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) -> FetchOutcome needs { std.sys.Net } {
+fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str) -> FetchOutcome needs { std.sys.Net } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
     let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
         _ => return fetch_fail(parts.path, "NATIVE_CONNECT_FAILED", "native tcp connect failed to ${parts.host_header}", true)
     }
-    let req = engine.build_http_request(parts, s.profile)
+    let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, false)
+    let req = engine.build_http_request_cookie(parts, s.profile, ck, referer, sec_fetch_site)
     let sent = try {
         std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
         true
@@ -141,24 +142,29 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64) 
 // Native pure-Blood HTTPS/TLS + DNS fetch using Blood's first-party http.Client
 // (pure-Blood TLS + DNS, zero Chromium, zero curl). Sends sealed identity headers
 // and Cookie jar header; ingests Set-Cookie responses into s.cookie_jar.
-fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts) -> FetchOutcome needs { http.Client } {
-    let req = http.ClientRequest.get(url)
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
-    let r1 = try { req.with_header("User-Agent", s.profile.user_agent)? } catch { _ => http.ClientRequest.get(url) }
-    let r2 = try { r1.with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")? } catch { _ => http.ClientRequest.get(url) }
-    let r3 = try { r2.with_header("Accept-Language", s.profile.accept_language)? } catch { _ => http.ClientRequest.get(url) }
-    let r4 = try { r3.with_header("Accept-Encoding", "gzip, identity")? } catch { _ => http.ClientRequest.get(url) }
-    let r5 = if !ck.is_empty() {
-        try { r4.with_header("Cookie", ck)? } catch { _ => http.ClientRequest.get(url) }
-    } else {
-        r4
+    // Full Chrome navigation header set from the sealed profile, in wire
+    // order. A rejected header keeps the headers already applied (never
+    // reset to a bare request, which silently dropped identity).
+    let req = http.ClientRequest.get(url)
+    let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
+    loop (hi: u64 = 0) {
+        if hi >= hdrs.len() { break }
+        req = try { req.with_header(hdrs[hi].name, hdrs[hi].value)? } catch { _ => req }
+        continue(hi + 1)
     }
-    let resp = try { http.Client.execute(r5)? } catch {
+    let resp = try { http.Client.execute(req)? } catch {
         _ => return fetch_fail(url, "NATIVE_TLS_CERT_OR_HANDSHAKE_ERROR", "native blood tls/cert/http request failed for $url", true)
     }
-    if resp.header("set-cookie") is .Some(sc) {
-        engine.jar_ingest_set_cookie(mut s.cookie_jar, sc, parts.host)
+    // Ingest EVERY Set-Cookie (Google sends NID/AEC/ENID together);
+    // header() alone kept only the first.
+    let set_cookies = resp.headers.get_all("set-cookie")
+    loop (ci: u64 = 0) {
+        if ci >= set_cookies.len() { break }
+        engine.jar_ingest_set_cookie(mut s.cookie_jar, set_cookies[ci], parts.host)
+        continue(ci + 1)
     }
     let loc = match resp.header("location") {
         .Some(l) => l,
@@ -193,6 +199,8 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts)
 // - data: (percent-encoded and base64) and about: natively
 pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net } {
     let current = normalize_nav_url(url)
+    let referer = ""
+    let sec_fetch_site = "none"
     loop (hop: u64 = 0) {
         if hop > 5 {
             return fetch_fail(current, "NATIVE_TOO_MANY_REDIRECTS", "native fetch exceeded 5 redirects", true)
@@ -220,9 +228,9 @@ pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { htt
         }
         let ip = if parts.scheme == "http" { engine.ipv4_to_u32(parts.host) } else { 0 }
         let out = if parts.scheme == "http" && ip != 0 {
-            native_http_once(mut s, parts, ip)
+            native_http_once(mut s, parts, ip, referer, sec_fetch_site)
         } else {
-            native_tls_http_once(mut s, current, parts)
+            native_tls_http_once(mut s, current, parts, referer, sec_fetch_site)
         }
         if !out.ok {
             out.final_url = current.clone()
@@ -236,6 +244,9 @@ pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { htt
                 out.error_detail = ""
                 return out
             }
+            let next_parts = engine.parse_url(next)
+            sec_fetch_site = if next_parts.host == parts.host { "same-origin" } else { "cross-site" }
+            referer = current.clone()
             current = next
             continue(hop + 1)
         }

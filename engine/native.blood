@@ -115,8 +115,20 @@ pub fn percent_decode(s: str) -> str {
 // sealed IdentityProfile (UA, language, client hints), identity encoding
 // only (no gzip/br claim BloodX cannot decode natively yet).
 pub fn build_http_request(parts: UrlParts, p: IdentityProfile) -> str {
-    let sec_ch = format_sec_ch_ua(p)
-    "GET ${parts.path} HTTP/1.1\r\nHost: ${parts.host_header}\r\nUser-Agent: ${p.user_agent}\r\nAccept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8\r\nAccept-Language: ${p.accept_language}\r\nAccept-Encoding: identity\r\nSec-CH-UA: $sec_ch\r\nSec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"${p.sec_ch_ua_platform}\"\r\nUpgrade-Insecure-Requests: 1\r\nConnection: close\r\n\r\n"
+    build_http_request_cookie(parts, p, "", "", "none")
+}
+
+pub fn build_http_request_cookie(parts: UrlParts, p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("GET ${parts.path} HTTP/1.1\r\nHost: ${parts.host_header}\r\n")
+    let hdrs = nav_headers(p, cookie, referer, sec_fetch_site)
+    loop (i: u64 = 0) {
+        if i >= hdrs.len() { break }
+        out.push_str("${hdrs[i].name}: ${hdrs[i].value}\r\n")
+        continue(i + 1)
+    }
+    out.push_str("Connection: close\r\n\r\n")
+    try { out.to_str()? } catch { _ => "" }
 }
 
 pub fn decode_chunked(body: str) -> str {
@@ -443,7 +455,9 @@ test "http response parse decodes chunked and redirect" {
     assert resp.body == "hello world"
     let req = build_http_request(parse_url("http://127.0.0.1/ok"), linux_desktop_profile("America/New_York", 300))
     assert req.contains("User-Agent: Mozilla/5.0")
-    assert req.contains("Sec-CH-UA-Platform: \"Linux\"")
+    assert req.contains("sec-ch-ua-platform: \"Linux\"")
+    assert req.contains("Sec-Fetch-Dest: document")
+    assert req.contains("sec-ch-ua:")
     assert !req.contains("bloodx")
 }
 

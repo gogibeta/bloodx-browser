@@ -259,13 +259,13 @@ pub fn cdp_set_timezone(mut client: CdpClient, tz: str) -> str needs { std.sys.N
 // extra headers seal both. userAgentMetadata keeps Client Hints coherent.
 fn parse_chrome_versions_from_ua(ua: str) -> (str, str) {
     let pos = try { ua.find("Chrome/")? } catch { _ => ua.len() }
-    if pos >= ua.len() { return ("145", "145.0.7632.117") }
+    if pos >= ua.len() { return ("154", "154.0.0.0") }
     let start = pos + 7
     let end_sp = try { ua.find_from(" ", start)? } catch { _ => ua.len() }
     let full = ua[start..end_sp].trim()
     let dot = try { full.find(".")? } catch { _ => full.len() }
     let major = if dot < full.len() { full[0..dot].clone() } else { full.clone() }
-    if major.is_empty() { ("145", "145.0.7632.117") } else { (major, full.clone()) }
+    if major.is_empty() { ("154", "154.0.0.0") } else { (major, full.clone()) }
 }
 
 pub fn cdp_set_network_identity(

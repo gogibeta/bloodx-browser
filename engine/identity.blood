@@ -154,12 +154,12 @@ pub fn chrome_standard_plugins() -> Vec<BrowserPlugin> {
 pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
     IdentityProfile {
         os: TargetOs.Linux,
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
         navigator_platform: "Linux x86_64",
         sec_ch_ua_platform: "Linux",
-        sec_ch_ua_platform_version: "6.12.0",
-        chrome_major: 145,
-        chrome_full_version: "145.0.7632.117",
+        sec_ch_ua_platform_version: "6.8.0",
+        chrome_major: 154,
+        chrome_full_version: "154.0.0.0",
         architecture: "x86",
         bitness: 64,
         accept_language: "en-US,en;q=0.9",
@@ -360,7 +360,42 @@ pub fn coherence_gaps(
 // GREASE Sec-CH-UA header derived coherently from chrome_major.
 pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
     let major = std.text.show(p.chrome_major)
-    "\"Not:A-Brand\";v=\"99\", \"Google Chrome\";v=\"$major\", \"Chromium\";v=\"$major\""
+    "\"Not:A-Brand\";v=\"99\", \"Chromium\";v=\"$major\", \"Google Chrome\";v=\"$major\""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NavHeader {
+    pub name: str,
+    pub value: str,
+}
+
+// Chrome navigation header set in Chrome wire order (measured MoliPanda /
+// stock Chrome order), every value derived from the sealed profile.
+// Accept-Encoding claims gzip only: the one encoding BloodX decodes
+// natively. Claiming br/zstd without a decoder would garble bodies.
+pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> Vec<NavHeader> {
+    let out: Vec<NavHeader> = [
+        NavHeader { name: "sec-ch-ua", value: format_sec_ch_ua(p) },
+        NavHeader { name: "sec-ch-ua-mobile", value: "?0" },
+        NavHeader { name: "sec-ch-ua-platform", value: "\"${p.sec_ch_ua_platform}\"" },
+        NavHeader { name: "Upgrade-Insecure-Requests", value: "1" },
+        NavHeader { name: "User-Agent", value: p.user_agent.clone() },
+        NavHeader { name: "Accept", value: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7" },
+        NavHeader { name: "Sec-Fetch-Site", value: sec_fetch_site.clone() },
+        NavHeader { name: "Sec-Fetch-Mode", value: "navigate" },
+        NavHeader { name: "Sec-Fetch-User", value: "?1" },
+        NavHeader { name: "Sec-Fetch-Dest", value: "document" },
+        NavHeader { name: "Accept-Encoding", value: "gzip" },
+        NavHeader { name: "Accept-Language", value: p.accept_language.clone() },
+        NavHeader { name: "Priority", value: "u=0, i" },
+    ]
+    if !referer.is_empty() {
+        out.push(NavHeader { name: "Referer", value: referer.clone() })
+    }
+    if !cookie.is_empty() {
+        out.push(NavHeader { name: "Cookie", value: cookie.clone() })
+    }
+    out
 }
 
 // Coherent worker/service-worker sync payload so Dedicated/Shared/Service Workers
@@ -414,7 +449,7 @@ test "linux profile validates and seals cleanly" {
     let sealed = seal_identity(move p)?
     assert sealed.sealed == true
     assert sealed.webdriver == false
-    assert format_sec_ch_ua(sealed).contains("145")
+    assert format_sec_ch_ua(sealed).contains("154")
 }
 
 test "inconsistent os and platform fails closed" {
