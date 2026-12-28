@@ -68,3 +68,9 @@ Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven
 - Conditional `serializeDom()` sync: only runs when `__bx_internal_state.mutated === true` (resets `mutated = false` after initial DOM hydration so unmodified static pages never truncate).
 - Full Web Components prototype chains (`CustomElementRegistry`, `HTMLTemplateElement`, `CDATASection`, `ProcessingInstruction`, `Window instanceof EventTarget`, `HTMLDocument instanceof Node`).
 - Base-URL-aware ESM graph loader with RFC 3986 `../` normalization, `import.meta.url`, compact no-space `import`/`export` syntax, and module namespace caching.
+
+## v0.17.0 Updates
+- Unified zero-env default path across CLI `fetch`/`goto`, `suite 40`, MCP stdio/HTTP, and headed `serve`: `EngineMode.NativeOnly` when `BLOODX_CDP_FALLBACK` is unset, critical subresources ON by default (bounded 3 / 350ms, opt-out `BLOODX_SUBRESOURCES=0`), and persistent cookie jar at `$HOME/.cache/bloodx/profile/cookies.json` (opt-out `BLOODX_PROFILE_DIR=none`).
+- Deleted duplicate V8 network drain loop in `controller/native.blood` (`native_run_v8blood_page`), routing all page fetches through `native_v8_drain_network` so `document.cookie` writes sync into `s.cookie_jar` before every `fetch()`/`XHR`/module round.
+- Added standard `ChildNode` methods (`before`, `after`, `remove`, `replaceWith`) on `Node.prototype` plus `Element.prototype.focus()`/`blur()` in `v8bridge/web_bootstrap.blood`, unblocking Svelte 5 `#text` mount anchors (`crates.io` hydrated from `73` chars -> `6,736` chars in clean env).
+- Enabled safe `http.Client` fallback on non-certificate TLS 1.2 framing/empty-response errors in `controller/tls_chrome.blood` while keeping TLS 1.3 JA4 `t13d1516h2_8daaf6152771_a66db7f775f8` byte-for-byte unchanged.

@@ -163,7 +163,16 @@ test "parse_smaps_kb extracts exact pss and rss" {
 }
 
 pub fn env_bloodx_profile_dir() -> str needs { std.sys.Env } {
-    env_bloodx("BLOODX_PROFILE_DIR", "MOLIPANDA_PROFILE_DIR")
+    let raw = env_bloodx("BLOODX_PROFILE_DIR", "MOLIPANDA_PROFILE_DIR").trim()
+    if !raw.is_empty() {
+        let low = engine.ascii_lower(raw.clone())
+        if low == "none" || low == "off" || low == "0" || low == "false" {
+            return ""
+        }
+        return raw
+    }
+    let home = match std.sys.Env.var("HOME") { .Some(v) => v.trim(), .None => "" }
+    if !home.is_empty() { "${home}/.cache/bloodx/profile" } else { "" }
 }
 
 pub fn env_bloodx_proxy() -> str needs { std.sys.Env } {

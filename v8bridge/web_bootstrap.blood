@@ -311,6 +311,35 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       return child;
     }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    before(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      for (const n of nodes) {
+        const child = (typeof n === "string" || typeof n === "number") ? document.createTextNode(String(n)) : n;
+        if (child) p.insertBefore(child, this);
+      }
+    }
+    after(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      const ref = this.nextSibling;
+      for (const n of nodes) {
+        const child = (typeof n === "string" || typeof n === "number") ? document.createTextNode(String(n)) : n;
+        if (child) p.insertBefore(child, ref);
+      }
+    }
+    replaceWith(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      for (const n of nodes) {
+        const child = (typeof n === "string" || typeof n === "number") ? document.createTextNode(String(n)) : n;
+        if (child) p.insertBefore(child, this);
+      }
+      p.removeChild(this);
+    }
     get firstElementChild() { return this.childNodes.find(c => c.nodeType === 1) || null; }
     get lastElementChild() { for (let i = this.childNodes.length - 1; i >= 0; i--) if (this.childNodes[i].nodeType === 1) return this.childNodes[i]; return null; }
     get childElementCount() { return this.childNodes.filter(c => c.nodeType === 1).length; }
@@ -553,6 +582,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
     }
     scroll(xOrOpts, y) { this.scrollTo(xOrOpts, y); }
+    focus() { if (typeof document !== "undefined") document.activeElement = this; }
+    blur() { if (typeof document !== "undefined" && document.activeElement === this) document.activeElement = __body; }
     scrollBy(xOrOpts, y) {
       if (xOrOpts && typeof xOrOpts === "object") {
         const dl = xOrOpts.left != null && !isNaN(Number(xOrOpts.left)) ? Number(xOrOpts.left) : 0;
@@ -2324,6 +2355,19 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
     HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
     HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
+    HTMLLinkElement: HTMLElement, HTMLAnchorElement: HTMLElement, HTMLInputElement: HTMLElement, HTMLButtonElement: HTMLElement,
+    HTMLFormElement: HTMLElement, HTMLSelectElement: HTMLElement, HTMLTextAreaElement: HTMLElement, HTMLOptionElement: HTMLElement,
+    HTMLLabelElement: HTMLElement, HTMLHeadElement: HTMLElement, HTMLBodyElement: HTMLElement, HTMLHtmlElement: HTMLElement,
+    HTMLTitleElement: HTMLElement, HTMLMetaElement: HTMLElement, HTMLStyleElement: HTMLElement, HTMLBaseElement: HTMLElement,
+    HTMLTableElement: HTMLElement, HTMLTableRowElement: HTMLElement, HTMLTableCellElement: HTMLElement, HTMLTableCaptionElement: HTMLElement,
+    HTMLTableColElement: HTMLElement, HTMLTableSectionElement: HTMLElement, HTMLUListElement: HTMLElement, HTMLOListElement: HTMLElement,
+    HTMLLIElement: HTMLElement, HTMLParagraphElement: HTMLElement, HTMLHeadingElement: HTMLElement, HTMLPreElement: HTMLElement,
+    HTMLQuoteElement: HTMLElement, HTMLBRElement: HTMLElement, HTMLHRElement: HTMLElement, HTMLUnknownElement: HTMLElement,
+    HTMLSlotElement: HTMLElement, HTMLDetailsElement: HTMLElement, HTMLDialogElement: HTMLElement, HTMLProgressElement: HTMLElement,
+    HTMLMeterElement: HTMLElement, HTMLOutputElement: HTMLElement, HTMLFieldSetElement: HTMLElement, HTMLLegendElement: HTMLElement,
+    HTMLDataListElement: HTMLElement, HTMLObjectElement: HTMLElement, HTMLEmbedElement: HTMLElement, HTMLSourceElement: HTMLElement,
+    HTMLTrackElement: HTMLElement, HTMLPictureElement: HTMLElement, HTMLMapElement: HTMLElement, HTMLAreaElement: HTMLElement,
+    HTMLModElement: HTMLElement, HTMLTimeElement: HTMLElement, HTMLDataElement: HTMLElement, HTMLMenuElement: HTMLElement,
     SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; return HTMLDocument; })(), Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
     URL, URLSearchParams, atob, btoa,
     OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,

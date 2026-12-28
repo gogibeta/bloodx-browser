@@ -358,18 +358,32 @@ pub fn tls12_prf(is_sha384: bool, secret: [u8], label: str, seed: [u8], out_len:
 fn verify_tls12_ske_sig(key: tls.PublicKey, leaf_der: [u8], scheme: u64, sig: [u8], signed_msg: [u8]) -> bool {
     match key {
         .P256 { point } => {
-            if scheme != 0x0403 { return false }
-            let d = std.crypto.sha256(signed_msg)
             let p0 = point.off.to_u64(); let p1 = p0 + point.len.to_u64()
             if p1 > leaf_der.len() { return false }
-            try { tls.ecdsa_verify(tls.Curve.P256, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            if scheme == 0x0403 {
+                let d = std.crypto.sha256(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P256, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0503 {
+                let d = std.crypto.sha384(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P256, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0603 {
+                let d = std.crypto.sha512(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P256, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else { false }
         }
         .P384 { point } => {
-            if scheme != 0x0503 { return false }
-            let d = std.crypto.sha384(signed_msg)
             let p0 = point.off.to_u64(); let p1 = p0 + point.len.to_u64()
             if p1 > leaf_der.len() { return false }
-            try { tls.ecdsa_verify(tls.Curve.P384, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            if scheme == 0x0403 {
+                let d = std.crypto.sha256(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P384, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0503 {
+                let d = std.crypto.sha384(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P384, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else if scheme == 0x0603 {
+                let d = std.crypto.sha512(signed_msg)
+                try { tls.ecdsa_verify(tls.Curve.P384, leaf_der[p0..p1], d, sig)?; true } catch { _ => false }
+            } else { false }
         }
         .Rsa { n, e, form: _ } => {
             let n0 = n.off.to_u64(); let n1 = n0 + n.len.to_u64()
@@ -617,7 +631,7 @@ fn chrome_tls12_complete(
 
     if !hs_err.is_empty() || !got_cert || !got_ske || !got_shd {
         std.sys.Net.close_quiet(move fd)
-        let allow_fb = hs_err == "unsupported TLS 1.2 ECDHE curve/params"
+        let allow_fb = hs_err != "TLS 1.2 certificate verification failed" && hs_err != "TLS 1.2 ServerKeyExchange ECDSA/RSA signature invalid"
         return tls_fail("CHROME_TLS12_HS", if hs_err.is_empty() { "incomplete TLS 1.2 server flight" } else { hs_err }, allow_fb)
     }
 
@@ -697,7 +711,7 @@ fn chrome_tls12_complete(
     }
     if !got_sfin {
         std.sys.Net.close_quiet(move fd)
-        return tls_fail("CHROME_TLS12_SFIN", "TLS 1.2 server Finished verification failed", false)
+        return tls_fail("CHROME_TLS12_SFIN", "TLS 1.2 server Finished verification failed", true)
     }
 
     // 6. Send HTTP/2 or HTTP/1.1 request over TLS 1.2 AEAD record layer
@@ -728,7 +742,7 @@ fn chrome_tls12_complete(
             let ch = if tv.len() - toff > 16000 { 16000 } else { tv.len() - toff }
             if !send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, tv[toff..toff + ch]) {
                 std.sys.Net.close_quiet(move fd)
-                return tls_fail("CHROME_TLS12_H2_SEND", "failed sending H2 over TLS 1.2", false)
+                return tls_fail("CHROME_TLS12_H2_SEND", "failed sending H2 over TLS 1.2", true)
             }
             toff += ch
         }
@@ -822,7 +836,7 @@ ${hl}"; h2_hdr_parsed = true }
             continue(it + 1)
         }
         std.sys.Net.close_quiet(move fd)
-        if !h2_hdr_parsed || h2_status == 0 { return tls_fail("CHROME_TLS12_H2_EMPTY", "no HTTP/2 response over TLS 1.2", false) }
+        if !h2_hdr_parsed || h2_status == 0 { return tls_fail("CHROME_TLS12_H2_EMPTY", "no HTTP/2 response over TLS 1.2", true) }
         return ChromeTlsHttpResult {
             ok: true, fallback_to_legacy: false, status: h2_status, headers_raw: h2_hs, body: h2_body,
             content_type: h2_ct, content_encoding: h2_ce, location: h2_loc, set_cookies: h2_cookies,
@@ -860,7 +874,7 @@ ${body}"
         let ch = if rv.len() - roff > 16000 { 16000 } else { rv.len() - roff }
         if !send_tls12_record(fd, alg, is_chacha, c_key.view_of(), c_iv.view_of(), mut c_seq, 0x17, rv[roff..roff + ch]) {
             std.sys.Net.close_quiet(move fd)
-            return tls_fail("CHROME_TLS12_SEND_HTTP", "failed sending HTTP/1.1 over TLS 1.2", false)
+            return tls_fail("CHROME_TLS12_SEND_HTTP", "failed sending HTTP/1.1 over TLS 1.2", true)
         }
         roff += ch
     }
@@ -910,7 +924,7 @@ ${body}"
         continue(it + 1)
     }
     std.sys.Net.close_quiet(move fd)
-    if !hdr_parsed || status_code == 0 { return tls_fail("CHROME_TLS12_EMPTY_RESP", "no HTTP response over TLS 1.2", false) }
+    if !hdr_parsed || status_code == 0 { return tls_fail("CHROME_TLS12_EMPTY_RESP", "no HTTP response over TLS 1.2", true) }
     let pv = resp_raw.view_of()
     let raw_body = std.bytes.Bytes.with_capacity(if pv.len() > hdr_end { pv.len() - hdr_end } else { 0 })
     loop (i: u64 = hdr_end) { if i >= pv.len() { break }; raw_body.push_byte(pv[i]); continue(i + 1) }

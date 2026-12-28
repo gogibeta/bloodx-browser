@@ -6,7 +6,7 @@
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
 [![Binary](https://img.shields.io/badge/binary-9.5%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.5%20MB-brightgreen)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.1%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -29,7 +29,7 @@ server with 78 tools over stdio or multi-session HTTP.
 - **Standalone native engine:** 9.5 MB Linux x86-64 binary, ~4.1 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  221 ms median across the 40-site suite; local extraction of 12,000 rows in ~4 ms.
+  329 ms median across the 40-site suite (33 PASS / 1 PARTIAL / 6 FAIL, zero environment variables); local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -233,9 +233,12 @@ BloodX is a native-first browser engine with an optional external CDP fallback:
    is required. Every fallback response is explicitly labeled `cdp_fallback`
    and uses isolated `BrowserContext` teardown to release RAM.
 
-Three modes control routing via `BLOODX_MODE` or `switch_engine`: `auto`
-(native-first, default), `native` (native engine only, never touches CDP),
-and `fallback` (external CDP only).
+Three modes control routing via `BLOODX_MODE` or `switch_engine`: `native`
+(native engine only, never touches CDP; the default when no CDP fallback is
+configured), `auto` (native-first with CDP escalation; the default when
+`BLOODX_CDP_FALLBACK` is set), and `fallback` (external CDP only). With zero
+environment variables BloodX runs natively, persists cookies under
+`$HOME/.cache/bloodx/profile`, and fetches bounded critical subresources.
 
 Challenge pages (Cloudflare, DataDome, Akamai, PerimeterX, AWS WAF, Google
 `/sorry`, HTTP 429, GeoSplash) are classified and reported through
@@ -248,14 +251,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,529,752 B (9.5 MB) |
-| Idle RAM (PSS) | 4,061 KB (~4.1 MB); suite peak sampled PSS ~84.9 MB, suite-end ~50.9 MB |
+| Binary | 9,525,656 B (9.5 MB) |
+| Idle RAM (PSS) | 4,099 KB (~4.1 MB) clean-env `doctor`; 6,249 KB after 12k-row `bench`; 40-site suite-end 63,175 KB, peak sampled 112,643 KB |
 | MCP tools | 78 |
-| Native 40-site suite (`BLOODX_MODE=native`, no CDP fallback) | 31 PASS / 1 PARTIAL / 8 FAIL, median 221 ms (p95 4,098 ms), suite-end PSS ~50.9 MB |
-| Google Search | 0/3 SERP (enablejs shell, 133 chars; stock Moli same IP 3/3 SERP) |
-| CreepJS | FP ID rendered in extracted text (~47.2k chars; 13% like headless / 0% headless / 20% stealth) |
+| Native 40-site suite (zero env vars, clean env) | 33 PASS / 1 PARTIAL / 6 FAIL, median 329 ms (p95 4,185 ms), 40/40 native, 0 CDP fallback |
+| Google Search | SearchGuard hop-1 + hop-2 complete with 5 cookies incl. `SG_SS`, then Google returns `302 /sorry/index` (HTTP 429) from datacenter IPs; no SERP and no CAPTCHA solving |
+| CreepJS | FP ID rendered in extracted text (48,208 chars clean-env; 13% like headless / 0% headless / 20% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 + 5/5 regressions (0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 zero-env regressions (1,158 + 10 agentic + headless/headed + static, 0 failed) |
 
 ## Current limits
 
@@ -281,13 +284,13 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `BLOODX_MODE` | `auto`, `native`, or `fallback` | `auto` |
-| `BLOODX_SUBRESOURCES` | `1` enables bounded critical CSS/script subresource fetching | unset (off) |
+| `BLOODX_MODE` | `auto`, `native`, or `fallback` | `native` (or `auto` when `BLOODX_CDP_FALLBACK` is set) |
+| `BLOODX_SUBRESOURCES` | Bounded critical CSS/script subresource fetching (`0`/`off` disables) | `1` (on, capped 3 / 350ms) |
 | `BLOODX_TLS_BACKEND` | `chrome` (default) or `legacy` | `chrome` |
 | `BLOODX_CDP_FALLBACK` | Optional CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
 | `BLOODX_CORES` | Profile core-count override | host core count |
-| `BLOODX_PROFILE_DIR` | Persistent profile & default cookie directory | unset |
+| `BLOODX_PROFILE_DIR` | Persistent profile & default cookie directory (`none`/`off` disables) | `$HOME/.cache/bloodx/profile` |
 | `BLOODX_PROXY` | Optional HTTP/SOCKS proxy for CDP fallback | unset |
 | `BLOODX_HEADED_PORT` | Live-view HTTP port metadata | unset (`8765` on `serve`) |
 | `BLOODX_LLM_URL` | Optional OpenAI-compatible endpoint for `decide` | unset (offline heuristic) |
@@ -337,7 +340,7 @@ bloodx-browser/
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 86 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 8 regression tests
+./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 18 regression tests
 ```
 
 ## License

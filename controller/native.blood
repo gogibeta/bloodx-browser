@@ -730,11 +730,11 @@ fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
     }
 }
 
-// Lean critical-subresource fetcher: opt-in (BLOODX_SUBRESOURCES=1), capped to 3 critical
-// stylesheets/preloads within 350ms; never blocks DOM extraction on favicons/images.
+// Lean critical-subresource fetcher: ON by default (opt-out via BLOODX_SUBRESOURCES=0),
+// capped to 3 critical stylesheets/preloads within 350ms; never blocks DOM extraction.
 fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
-    let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "0" }
-    if sub_env != "1" && sub_env != "true" && sub_env != "on" { return }
+    let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "1" }
+    if sub_env == "0" || sub_env == "false" || sub_env == "off" || sub_env == "none" { return }
     let low = engine.ascii_lower(html)
     let fetched: u64 = 0
     let pos: u64 = 0
@@ -963,40 +963,9 @@ fn native_run_v8blood_page(
         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] async[${std.text.show(ai)}] len=${std.text.show(async_codes[ai].len())} ok=${if r.ok { "1" } else { "0" }} err=${r.error}") }
         continue(ai + 1)
     }
-    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR
+    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
     v8bridge.v8_session_drain_event_loop(mut sess, true, 64)
-    let total_reqs: u64 = 0
-    loop (round: u64 = 0) {
-        if round >= 48 || total_reqs >= 96 { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
-        let reqs = v8bridge.v8_session_take_http_reqs(sess)
-        if reqs.is_empty() { break }
-        loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 96 { break }
-            let req = reqs[pi]
-            total_reqs += 1
-            let resolved = engine.resolve_url(page_url, req.url)
-            let target_u = if resolved.is_empty() { req.url.clone() } else { resolved }
-            let req_hdrs: Vec<engine.NavHeader> = []
-            if !req.content_type.is_empty() {
-                req_hdrs.push(engine.NavHeader { name: "Content-Type", value: req.content_type.clone() })
-            }
-            if req.method == "__MODULE__" {
-                let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
-                if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
-                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
-                v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
-            } else {
-                let res = native_http_request(mut s, req.method, target_u, req_hdrs, req.body, page_url)
-                if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] http ${req.method} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
-                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
-                v8bridge.v8_session_resolve_http(sess, req.id, res.ok, res.status, res.html)
-            }
-            continue(pi + 1)
-        }
-        v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
-        continue(round + 1)
-    }
+    native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0)
     v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
 
     // Sync document.cookie writes into s.cookie_jar
@@ -1124,7 +1093,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.16.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.17.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"cdp_connected\":false,\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":null,\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":null,\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":null,\"identity_gaps\":\"not_measured_native_path\",\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${cdp.json_quote(s.current_url)},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
