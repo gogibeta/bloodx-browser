@@ -4,7 +4,7 @@
 
 BloodX Browser, BloodX Engine, and BloodX MCP are one project: a standalone
 native Blood browser engine (HTTPS/TLS with certificate validation, RFC 1952
-gzip/DEFLATE, HTML5 DOM, JS micro-VM with native WebGL 1/2 software
+gzip/DEFLATE, HTML5 DOM, JS engine (closures, Promise, timers, fetch/XHR, external scripts) with native WebGL 1/2 software
 rasterization, composited PNG screenshots, RFC 6265 cookie jar, and live DOM
 interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
@@ -232,16 +232,23 @@ does not include or use a CAPTCHA solver.
 
 Measured on Linux x86-64 (native engine, zero Chromium):
 
-- **Binary & RAM:** 2.7 MB binary; 1.6–1.7 MB idle controller `PSS` (~4.9 MB
-  after 12,000-row extraction).
-- **Native speed:** 9 ms for 12,000-row extraction; 144–432 ms end-to-end
-  native HTTPS fetch; 0.46 ms median across 1,250 local simulation runs.
+- **Binary & RAM:** 3.8 MB binary; ~2.5 MB idle controller `PSS`.
+- **Native 40-site suite (v0.7.1, native only):** 29 PASS / 1 PARTIAL /
+  10 FAIL, median 116 ms, p95 1,610 ms. Google Search 0/3 (enablejs gate);
+  CreepJS does not finish computing. No CAPTCHA solver is included.
 
 Honest limitations of the native engine:
 
-- **JavaScript scope:** `engine/js.blood` is a bounded DOM micro-VM, not a
-  full V8/SpiderMonkey engine. Heavy bundled React/Vue/Webpack apps and
-  WASM-based bot challenges require the optional CDP fallback.
+- **JavaScript scope:** `engine/js_ast.blood` + `engine/js_vm.blood` +
+  `engine/js_builtins.blood` implement closures, prototypes, Promise,
+  timers, fetch/XHR and external scripts, but are not a full
+  V8/SpiderMonkey engine (no ES modules, async/await syntax, Workers or
+  WebRTC). Heavy bundled apps may require the optional CDP fallback.
+- **TLS fingerprint:** live native HTTPS uses Blood `pkg/tls` (TLS 1.3,
+  3 ciphers, HTTP/1.1; JA4 `t13d36h1_...`). A Chrome-cohort ClientHello
+  builder/probe exists in `engine/tls_fp.blood` /
+  `controller/tls_chrome.blood` but is not wired into live fetching, and
+  HTTP/2 framing is not implemented.
 - **Native PNG screenshots:** `engine/render.blood` renders a structural
   software-rasterized viewport (header, title, wrapped text, interactive
   pills) rather than full CSS/Flexbox/WebGL pixel layout.
@@ -275,7 +282,7 @@ bloodx-browser/
 ├── engine/             # BloodX Engine — pure Blood, zero I/O (caps: [])
 │   ├── native.blood    # HTTP parsing, page model, base64, embedded-state extraction
 │   ├── dom.blood       # HTML5 parser, selectors, snapshot, table extraction
-│   ├── js.blood        # Bounded JS micro-VM (vars, DOM, dialogs, scroll, cookies)
+│   ├── js*.blood       # JS parser/VM/builtins (closures, Promise, timers, DOM)
 │   ├── render.blood    # Pure-Blood RGB software rasterizer & PNG encoder
 │   ├── cookies.blood   # Pure-Blood RFC 6265 cookie jar & JSON persistence
 │   ├── identity.blood  # Sealed identity profile and coherence checks
@@ -306,10 +313,9 @@ bloodx-browser/
 ## Testing
 
 ```bash
-BLOOD_CC=clang-19 blood check --all-errors
-BLOOD_CC=clang-19 blood test
-python3 tests/test_bloodx_static.py
-python3 tests/run_simulations.py
+BLOOD_CC=clang-19 blood check
+BLOOD_CC=clang-19 blood test          # 100 pure-Blood tests
+./scripts/run_all_tests.sh            # + 930 native integration tests
 ```
 
 ## License

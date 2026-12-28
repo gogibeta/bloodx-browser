@@ -12,6 +12,8 @@ pub struct JarCookie {
     pub path: str,
     pub secure: bool,
     pub http_only: bool,
+    pub host_only: bool,
+    pub same_site: str,
 }
 
 @derive(Eq, Show, std.Json)
@@ -28,12 +30,28 @@ fn normalize_domain(d: str) -> str {
     if low.starts_with(".") { low[1..low.len()].clone() } else { low }
 }
 
-fn domain_matches(cookie_domain: str, req_host: str) -> bool {
+fn domain_matches(cookie_domain: str, req_host: str, host_only: bool) -> bool {
     let cd = normalize_domain(cookie_domain)
     let rh = normalize_domain(req_host)
     if cd.is_empty() || rh.is_empty() { return false }
     if cd == rh { return true }
+    if host_only { return false }
     rh.ends_with(".$cd")
+}
+
+pub fn jar_delete_cookie(mut jar: CookieJar, name: str, domain: str, path: str) {
+    let n = name.trim()
+    let d = normalize_domain(domain)
+    let p = if path.trim().is_empty() { "/" } else { path.trim() }
+    let kept: Vec<JarCookie> = []
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        if !(jar.cookies[i].name == n && jar.cookies[i].domain == d && jar.cookies[i].path == p) {
+            kept.push(jar.cookies[i].clone())
+        }
+        continue(i + 1)
+    }
+    jar.cookies = kept
 }
 
 fn path_matches(cookie_path: str, req_path: str) -> bool {
@@ -41,7 +59,7 @@ fn path_matches(cookie_path: str, req_path: str) -> bool {
     req_path.starts_with(cookie_path)
 }
 
-pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool) {
+pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str) {
     let n = name.trim()
     if n.is_empty() { return }
     let d = normalize_domain(domain)
@@ -52,6 +70,8 @@ pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, pa
             jar.cookies[i].value = value.clone()
             jar.cookies[i].secure = secure
             jar.cookies[i].http_only = http_only
+            jar.cookies[i].host_only = host_only
+            jar.cookies[i].same_site = same_site.clone()
             return
         }
         continue(i + 1)
@@ -66,7 +86,13 @@ pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, pa
         path: p.clone(),
         secure: secure,
         http_only: http_only,
+        host_only: host_only,
+        same_site: same_site.clone(),
     })
+}
+
+pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool) {
+    jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, false, "Lax")
 }
 
 pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str) {
@@ -81,6 +107,9 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
     let path = "/"
     let secure = false
     let http_only = false
+    let host_only = true
+    let same_site = "Lax"
+    let expired = false
     loop (i: u64 = 1) {
         if i >= parts.len() { break }
         let attr = parts[i].trim()
@@ -91,12 +120,26 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
             http_only = true
         } else if low.starts_with("domain=") {
             domain = attr[7..attr.len()].trim()
+            host_only = false
         } else if low.starts_with("path=") {
             path = attr[5..attr.len()].trim()
+        } else if low.starts_with("samesite=") {
+            same_site = attr[9..attr.len()].trim()
+        } else if low.starts_with("max-age=") {
+            let ma = try { std.num.parse_i64(attr[8..attr.len()].trim())? } catch { _ => 1 }
+            if ma <= 0 { expired = true }
+        } else if low.starts_with("expires=") {
+            if low.contains("1970") || low.contains("1990") || low.contains("1999") || low.contains("2000") {
+                expired = true
+            }
         }
         continue(i + 1)
     }
-    jar_set_cookie(mut jar, name, value, domain, path, secure, http_only)
+    if expired {
+        jar_delete_cookie(mut jar, name, domain, path)
+        return
+    }
+    jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, host_only, same_site)
 }
 
 pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
@@ -104,7 +147,7 @@ pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https:
     loop (i: u64 = 0) {
         if i >= jar.cookies.len() { break }
         let c = jar.cookies[i]
-        if (!c.secure || is_https) && domain_matches(c.domain, req_host) && path_matches(c.path, req_path) {
+        if (!c.secure || is_https) && domain_matches(c.domain, req_host, c.host_only) && path_matches(c.path, req_path) {
             pairs.push("${c.name}=${c.value}")
         }
         continue(i + 1)

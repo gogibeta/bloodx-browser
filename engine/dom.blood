@@ -14,6 +14,14 @@ pub struct DomAttr {
     pub value: str,
 }
 
+pub struct DomScript {
+    pub src: str,
+    pub code: str,
+    pub is_async: bool,
+    pub is_defer: bool,
+    pub script_type: str,
+}
+
 pub struct DomNode {
     pub id: u64,
     pub parent: i64,
@@ -33,6 +41,7 @@ pub struct DomDocument {
     pub nodes: Vec<DomNode>,
     pub interactive_ids: Vec<u64>,
     pub scripts: Vec<str>,
+    pub script_tags: Vec<DomScript>,
     pub ready_state: str,
 }
 
@@ -50,6 +59,7 @@ pub fn dom_empty(url: str) -> DomDocument {
         nodes: [],
         interactive_ids: [],
         scripts: [],
+        script_tags: [],
         ready_state: "complete",
     }
 }
@@ -116,6 +126,24 @@ pub fn node_attr(node: DomNode, name: str) -> str {
 }
 
 // Parses HTML into BloodX's flat arena-allocated DOM tree (zero pointer chasing, O(N) single pass).
+fn find_tag_end(raw: str, start: u64) -> u64 {
+    let n = raw.len()
+    let i = start
+    let in_q: u8 = 0
+    loop () {
+        if i >= n { break }
+        let b = raw.byte(i)
+        if in_q != 0 {
+            if b == in_q { in_q = 0 }
+        } else {
+            if b == 34 || b == 39 { in_q = b }
+            else if b == 62 { return i }
+        }
+        i += 1
+    }
+    n
+}
+
 pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let doc = DomDocument {
         url: url.clone(),
@@ -124,6 +152,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
         nodes: [],
         interactive_ids: [],
         scripts: [],
+        script_tags: [],
         ready_state: "complete",
     }
     // Root node 0: document
@@ -136,6 +165,10 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let in_script = false
     let in_style = false
     let in_title = false
+    let cur_script_src = ""
+    let cur_script_async = false
+    let cur_script_defer = false
+    let cur_script_type = ""
     let script_buf = std.bytes.Bytes.new()
     let title_buf = std.bytes.Bytes.new()
 
@@ -155,7 +188,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 i = if end_d < n { end_d + 1 } else { n }
                 continue
             }
-            let gt = try { raw_html.find_from(">", i + 1)? } catch { _ => n }
+            let gt = if in_script { try { raw_html.find_from(">", i + 1)? } catch { _ => n } } else { find_tag_end(raw_html, i + 1) }
             if gt >= n { break }
             let inside = raw_html[i + 1..gt].trim()
             i = gt + 1
@@ -167,7 +200,20 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 if ctag == "script" && in_script {
                     in_script = false
                     let sc = try { script_buf.to_str()? } catch { _ => "" }
-                    if !sc.trim().is_empty() { doc.scripts.push(sc) }
+                    if !sc.trim().is_empty() { doc.scripts.push(sc.clone()) }
+                    if !cur_script_src.is_empty() || !sc.trim().is_empty() {
+                        doc.script_tags.push(DomScript {
+                            src: cur_script_src.clone(),
+                            code: sc,
+                            is_async: cur_script_async,
+                            is_defer: cur_script_defer,
+                            script_type: cur_script_type.clone(),
+                        })
+                    }
+                    cur_script_src = ""
+                    cur_script_async = false
+                    cur_script_defer = false
+                    cur_script_type = ""
                     script_buf.clear()
                 } else if ctag == "style" && in_style {
                     in_style = false
@@ -232,7 +278,30 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             })
             doc.nodes[parent_id].children.push(nid)
 
-            if tag_clean == "script" && !self_close { in_script = true; script_buf.clear() }
+            if tag_clean == "script" {
+                let s_src = node_attr(doc.nodes[nid], "src")
+                let s_type = node_attr(doc.nodes[nid], "type").lower()
+                let s_async = false
+                let s_defer = false
+                loop (sai: u64 = 0) {
+                    if sai >= doc.nodes[nid].attrs.len() { break }
+                    if doc.nodes[nid].attrs[sai].name == "async" { s_async = true }
+                    if doc.nodes[nid].attrs[sai].name == "defer" { s_defer = true }
+                    continue(sai + 1)
+                }
+                if self_close {
+                    if !s_src.is_empty() {
+                        doc.script_tags.push(DomScript { src: s_src, code: "", is_async: s_async, is_defer: s_defer, script_type: s_type })
+                    }
+                } else {
+                    in_script = true
+                    cur_script_src = s_src
+                    cur_script_async = s_async
+                    cur_script_defer = s_defer
+                    cur_script_type = s_type
+                    script_buf.clear()
+                }
+            }
             else if tag_clean == "style" && !self_close { in_style = true }
             else if tag_clean == "title" && !self_close { in_title = true; title_buf.clear() }
             else if !self_close && !is_void_tag(tag_clean) {

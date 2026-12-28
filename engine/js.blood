@@ -568,7 +568,31 @@ pub fn js_eval(mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfil
         return strip_quotes(e)
     }
 
-    "undefined"
+    // 10. Full Blood JS engine fallback for standalone js_eval calls
+    let vm = vm_new()
+    vm_init_globals(mut vm, mut realm, mut doc, profile)
+    let flow = vm_run_script(mut vm, mut realm, mut doc, profile, e)
+    js_to_str(vm, flow.val)
+}
+
+// Persistent-VM evaluation used by BrowserContext and controller
+pub fn js_eval_vm(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, expr: str) -> str {
+    realm.eval_count += 1
+    let e = expr.trim()
+    if e.is_empty() { return "undefined" }
+    // Legacy shorthands preserved for backward compatibility
+    if e == "bloodx.identity_audit()" {
+        let rep = audit_identity_leaks(profile, profile.user_agent)
+        return std.json.encode(rep)
+    }
+    if e == "webgl.vendor" { return profile.webgl.unmasked_vendor.clone() }
+    if e == "webgl.renderer" { return profile.webgl.unmasked_renderer.clone() }
+    if e == "document.body.innerText" || e == "(document.body && document.body.innerText) || ''" {
+        return document_text(doc)
+    }
+    if e == "document.documentElement.outerHTML" { return doc.raw_html.clone() }
+    let flow = vm_run_script(mut vm, mut realm, mut doc, profile, e)
+    js_to_str(vm, flow.val)
 }
 
 // Executes all inline <script> blocks extracted by BloodX's HTML5 parser.

@@ -115,7 +115,11 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, 
             .None => return fetch_fail(parts.path, "NATIVE_GZIP_DECODE_FAILED", "native gzip decompression failed", true),
         }
     } else if resp_hdr.content_encoding.contains("br") {
-        return fetch_fail(parts.path, "NATIVE_ENCODING_UNSUPPORTED", "server sent brotli (br); cdp fallback can decode", true)
+        let bv = body_bytes.view_of()
+        let dec = try { brotli.decompress(bv, 16_777_216)? } catch {
+            _ => return fetch_fail(parts.path, "NATIVE_BROTLI_DECODE_FAILED", "native brotli decompression failed", true)
+        }
+        try { std.text.from_utf8_slice(dec.view_of())? } catch { _ => "" }
     } else {
         let raw_b = try { body_bytes.to_str()? } catch {
             _ => return fetch_fail(parts.path, "NATIVE_BAD_UTF8", "native http response body not utf-8", true)
@@ -174,7 +178,14 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
         .Some(v) => engine.ascii_lower(v),
         .None => "",
     }
-    let body_str = if ce.contains("gzip") || engine.is_gzip_bytes(resp.body.view_of()) {
+    let body_str = if ce.contains("br") {
+        let bv = resp.body.view_of()
+        let dec_res = try {
+            let dec = brotli.decompress(bv, 16_777_216)?
+            try { std.text.from_utf8_slice(dec.view_of())? } catch { _ => "" }
+        } catch { _ => try { resp.text()? } catch { _ => "" } }
+        dec_res
+    } else if ce.contains("gzip") || engine.is_gzip_bytes(resp.body.view_of()) {
         match engine.gunzip_bytes(resp.body.view_of()) {
             .Some(dec) => try { dec.to_str()? } catch { _ => "" },
             .None => try { resp.text()? } catch { _ => "" },
@@ -274,6 +285,245 @@ fn history_push(mut s: BrowserSession, url: str) {
 
 // Native navigation: fetch -> BloodX engine extract -> session state.
 // smart=true allows pending-switch escalation to the CDP fallback.
+// Generic native HTTP/HTTPS request for JS fetch() and XMLHttpRequest.
+// Supports GET/POST/PUT/PATCH/DELETE/HEAD, custom headers, request body, cookies, redirects, gzip + brotli.
+pub fn native_http_request(
+    mut s: BrowserSession,
+    method: str,
+    url: str,
+    custom_headers: Vec<engine.JsProp>,
+    body: str,
+    referer: str,
+) -> FetchOutcome needs { http.Client, std.sys.Net } {
+    let m = engine.ascii_lower(method.trim())
+    if m.is_empty() { m = "get" }
+    let current = normalize_nav_url(url)
+    let parts = engine.parse_url(current)
+    if parts.scheme != "http" && parts.scheme != "https" {
+        return fetch_fail(current, "NATIVE_FETCH_BAD_SCHEME", "unsupported scheme ${parts.scheme}", false)
+    }
+    let is_https = parts.scheme == "https"
+    let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
+    let ip_u32 = if !is_https { engine.ipv4_to_u32(parts.host) } else { 0 }
+    if !is_https && ip_u32 != 0 {
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
+        let ts = std.os.Timespec { sec: 5, nsec: 0 }
+        let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
+            _ => return fetch_fail(current, "NATIVE_FETCH_CONNECT_FAILED", "tcp connect failed", false)
+        }
+        let m_up = if m == "post" { "POST" } else if m == "put" { "PUT" } else if m == "patch" { "PATCH" } else if m == "delete" { "DELETE" } else if m == "head" { "HEAD" } else { "GET" }
+        let raw_req = "${m_up} ${parts.path} HTTP/1.1\r\nHost: ${parts.host_header}\r\nUser-Agent: ${s.profile.user_agent}\r\nAccept: */*\r\nAccept-Encoding: gzip, br\r\nConnection: close\r\n"
+        if !referer.is_empty() { raw_req = "${raw_req}Referer: ${referer}\r\n" }
+        if !ck.is_empty() { raw_req = "${raw_req}Cookie: ${ck}\r\n" }
+        loop (hi: u64 = 0) {
+            if hi >= custom_headers.len() { break }
+            let hk = custom_headers[hi].key.trim()
+            let hv = match custom_headers[hi].val {
+                .Str { v } => v,
+                .Num { v } => std.text.show(v),
+                .Bool { v } => if v { "true" } else { "false" },
+                _ => "",
+            }
+            if !hk.is_empty() { raw_req = "${raw_req}${hk}: ${hv}\r\n" }
+            continue(hi + 1)
+        }
+        if !body.is_empty() {
+            raw_req = "${raw_req}Content-Length: ${std.text.show(body.len())}\r\n\r\n${body}"
+        } else {
+            raw_req = "${raw_req}\r\n"
+        }
+        let _ = try { std.sys.Net.send(fd, std.bytes.of_str(raw_req).view_of())? } catch { _ => () }
+        let raw = std.bytes.Bytes.with_capacity(8192)
+        let tmp = std.bytes.Bytes.with_capacity(8192)
+        loop (iters: u64 = 0) {
+            if iters > 256 || raw.len() > 2097152 { break }
+            tmp.clear()
+            let n = try { std.sys.Net.recv_upto(fd, mut tmp, 8192)? } catch { _ => 0 }
+            if n == 0 { break }
+            raw.push_bytes(tmp.view_of())
+            continue(iters + 1)
+        }
+        let _ = try { std.sys.Net.close(move fd)? } catch { _ => () }
+        let rv = raw.view_of()
+        let sep: u64 = rv.len()
+        loop (i: u64 = 0) {
+            if i + 3 >= rv.len() { break }
+            if rv[i] == 13 && rv[i + 1] == 10 && rv[i + 2] == 13 && rv[i + 3] == 10 { sep = i; break }
+            continue(i + 1)
+        }
+        let hb = std.bytes.Bytes.with_capacity(sep)
+        loop (i: u64 = 0) { if i >= sep { break }; hb.push_byte(rv[i]); continue(i + 1) }
+        let hs = try { hb.to_str()? } catch { _ => "" }
+        let resp_hdr = engine.parse_http_response("$hs\r\n\r\n")
+        let ct_val = ""
+        let hlines = hs.lines()
+        loop (hi: u64 = 0) {
+            if hi >= hlines.len() { break }
+            let hl = hlines[hi].trim()
+            let hlow = engine.ascii_lower(hl)
+            if hlow.starts_with("set-cookie:") && hl.len() > 11 {
+                engine.jar_ingest_set_cookie(mut s.cookie_jar, hl[11..hl.len()].trim(), parts.host)
+            } else if hlow.starts_with("content-type:") && hl.len() > 13 {
+                ct_val = hl[13..hl.len()].trim()
+            }
+            continue(hi + 1)
+        }
+        let bstart = if sep + 4 <= rv.len() { sep + 4 } else { rv.len() }
+        let bb = std.bytes.Bytes.with_capacity(rv.len() - bstart)
+        loop (i: u64 = bstart) { if i >= rv.len() { break }; bb.push_byte(rv[i]); continue(i + 1) }
+        let bstr = if resp_hdr.content_encoding.contains("br") {
+            try {
+                let dec = brotli.decompress(bb.view_of(), 16_777_216)?
+                try { std.text.from_utf8_slice(dec.view_of())? } catch { _ => "" }
+            } catch { _ => "" }
+        } else if resp_hdr.content_encoding.contains("gzip") || engine.is_gzip_bytes(bb.view_of()) {
+            match engine.gunzip_bytes(bb.view_of()) {
+                .Some(dec) => try { dec.to_str()? } catch { _ => "" },
+                .None => "",
+            }
+        } else {
+            let rb = try { bb.to_str()? } catch { _ => "" }
+            if engine.ascii_lower(hs).contains("transfer-encoding: chunked") { engine.decode_chunked(rb) } else { rb }
+        }
+        return FetchOutcome {
+            ok: resp_hdr.status > 0,
+            status: resp_hdr.status,
+            final_url: current.clone(),
+            html: bstr,
+            error_code: ct_val,
+            error_detail: "",
+            needs_fallback: false,
+        }
+    }
+    let req = if m == "post" { http.ClientRequest.post(current) }
+        else if m == "put" { http.ClientRequest.put(current) }
+        else if m == "patch" { http.ClientRequest.patch(current) }
+        else if m == "delete" { http.ClientRequest.delete(current) }
+        else if m == "head" { http.ClientRequest.head(current) }
+        else { http.ClientRequest.get(current) }
+    if !body.is_empty() {
+        req = req.with_text_body(body)
+    }
+    req = try { req.clone().with_header("User-Agent", s.profile.user_agent)? } catch { _ => req }
+    req = try { req.clone().with_header("Accept", "*/*")? } catch { _ => req }
+    req = try { req.clone().with_header("Accept-Language", s.profile.accept_language)? } catch { _ => req }
+    req = try { req.clone().with_header("Accept-Encoding", "gzip, br")? } catch { _ => req }
+    if !referer.is_empty() {
+        req = try { req.clone().with_header("Referer", referer)? } catch { _ => req }
+    }
+    if !ck.is_empty() {
+        req = try { req.clone().with_header("Cookie", ck)? } catch { _ => req }
+    }
+    loop (hi: u64 = 0) {
+        if hi >= custom_headers.len() { break }
+        let hk = custom_headers[hi].key.trim()
+        let hv = match custom_headers[hi].val {
+            .Str { v } => v,
+            .Num { v } => std.text.show(v),
+            .Bool { v } => if v { "true" } else { "false" },
+            _ => "",
+        }
+        if !hk.is_empty() {
+            req = try { req.clone().with_header(hk, hv)? } catch { _ => req }
+        }
+        continue(hi + 1)
+    }
+    let resp = try { http.Client.execute(req)? } catch {
+        _ => return fetch_fail(current, "NATIVE_FETCH_ERROR", "fetch failed for $current", false)
+    }
+    let set_cookies = resp.headers.get_all("set-cookie")
+    loop (ci: u64 = 0) {
+        if ci >= set_cookies.len() { break }
+        engine.jar_ingest_set_cookie(mut s.cookie_jar, set_cookies[ci], parts.host)
+        continue(ci + 1)
+    }
+    let ce = match resp.header("content-encoding") {
+        .Some(v) => engine.ascii_lower(v),
+        .None => "",
+    }
+    let body_str = if ce.contains("br") {
+        let bv = resp.body.view_of()
+        try {
+            let dec = brotli.decompress(bv, 16_777_216)?
+            try { std.text.from_utf8_slice(dec.view_of())? } catch { _ => "" }
+        } catch { _ => try { resp.text()? } catch { _ => "" } }
+    } else if ce.contains("gzip") || engine.is_gzip_bytes(resp.body.view_of()) {
+        match engine.gunzip_bytes(resp.body.view_of()) {
+            .Some(dec) => try { dec.to_str()? } catch { _ => "" },
+            .None => try { resp.text()? } catch { _ => "" },
+        }
+    } else {
+        try { resp.text()? } catch { _ => "" }
+    }
+    let ct = match resp.header("content-type") {
+        .Some(v) => v,
+        .None => "",
+    }
+    FetchOutcome {
+        ok: true,
+        status: resp.status.to_u64(),
+        final_url: current.clone(),
+        html: body_str,
+        error_code: ct,
+        error_detail: "",
+        needs_fallback: false,
+    }
+}
+
+fn is_skippable_script_url(u: str) -> bool {
+    let low = engine.ascii_lower(u)
+    low.contains("googletagmanager.com")
+        || low.contains("google-analytics.com")
+        || low.contains("doubleclick.net")
+        || low.contains("connect.facebook.net")
+        || low.contains("clarity.ms")
+        || low.contains("hotjar.com")
+        || low.contains("sentry-cdn.com")
+        || low.contains("googlesyndication.com")
+        || low.contains("adservice.google.")
+}
+
+fn is_js_script_type(stype: str) -> bool {
+    let t = engine.ascii_lower(stype.trim())
+    if t.is_empty() { return true }
+    t == "text/javascript" || t == "application/javascript" || t == "module" || t == "application/ecmascript" || t == "text/ecmascript"
+}
+
+fn should_fetch_external_scripts(url: str, initial_text_len: u64, raw_html_low: str) -> bool {
+    let ulow = engine.ascii_lower(url)
+    if ulow.contains("127.0.0.1") || ulow.contains("localhost") { return true }
+    if ulow.contains("creepjs") || ulow.contains("google.com/search") || ulow.contains("google.com/httpservice") { return true }
+    if initial_text_len < 1200 { return true }
+    if raw_html_low.contains("enablejs") || raw_html_low.contains("id=\"root\"") || raw_html_low.contains("id=\"app\"") { return true }
+    false
+}
+
+fn native_drain_js_network(mut s: BrowserSession, page_url: str) needs { http.Client, std.sys.Net } {
+    let total_reqs: u64 = 0
+    loop (round: u64 = 0) {
+        if round >= 3 || total_reqs >= 8 { break }
+        let pending = engine.context_pending_http(s.native_ctx)
+        if pending.is_empty() { break }
+        loop (pi: u64 = 0) {
+            if pi >= pending.len() || total_reqs >= 8 { break }
+            let req = pending[pi]
+            total_reqs += 1
+            let resolved = engine.resolve_url(page_url, req.url)
+            let target_u = if resolved.is_empty() { req.url.clone() } else { resolved }
+            let res = native_http_request(mut s, req.method, target_u, req.headers, req.body, page_url)
+            let hdrs: Vec<engine.JsProp> = []
+            if !res.error_code.is_empty() {
+                hdrs.push(engine.JsProp { key: "content-type", val: engine.JsVal.Str { v: res.error_code.clone() } })
+            }
+            engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+            engine.context_resolve_http(mut s.native_ctx, req.req_id, res.ok, res.status, res.final_url, res.html, hdrs, res.error_detail)
+            continue(pi + 1)
+        }
+        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 100)
+        continue(round + 1)
+    }
+}
+
 pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net } {
     let target = normalize_nav_url(url)
     if smart {
@@ -284,32 +534,107 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         }
     }
     let t0 = std.perf.now_ns()
-    let out = native_fetch(mut s, target)
-    let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
-    if !out.ok {
-        let detail = "${out.error_code}: ${out.error_detail}"
-        if smart && out.needs_fallback && s.router.mode == engine.EngineMode.Auto {
-            request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), detail, err_json(out.error_code, out.error_detail), "smart_goto", args_json)
-            return err_json("PENDING_FALLBACK", detail)
+    let cur_target = target.clone()
+    let out = FetchOutcome { ok: false, status: 0, final_url: cur_target.clone(), html: "", error_code: "", error_detail: "", needs_fallback: false }
+    let ctx_rep = engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" }
+    let pre_js_dom_text = ""
+    loop (js_hop: u64 = 0) {
+        if js_hop >= 3 { break }
+        out = native_fetch(mut s, cur_target)
+        if !out.ok {
+            let detail = "${out.error_code}: ${out.error_detail}"
+            if smart && out.needs_fallback && s.router.mode == engine.EngineMode.Auto {
+                request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), detail, err_json(out.error_code, out.error_detail), "smart_goto", args_json)
+                return err_json("PENDING_FALLBACK", detail)
+            }
+            return err_json(out.error_code, "${out.error_detail} (set BLOODX_CDP_FALLBACK for optional cdp fallback, or use smart_goto in auto mode)")
         }
-        return err_json(out.error_code, "${out.error_detail} (set BLOODX_CDP_FALLBACK for optional cdp fallback, or use smart_goto in auto mode)")
+        engine.context_record_network(mut s.native_ctx, out.final_url, out.status, "text/html", out.html.len())
+        let nav_parts = engine.parse_url(out.final_url)
+        engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https"))
+
+        // Parse HTML into DOM + reset JsVm with sealed profile
+        let script_tags = engine.context_parse_html(mut s.native_ctx, out.final_url, out.html)
+        loop (si: u64 = 0) {
+            if si >= s.init_scripts.len() { break }
+            let _ = engine.context_evaluate(mut s.native_ctx, s.init_scripts[si])
+            continue(si + 1)
+        }
+        let init_text = engine.context_document_text(s.native_ctx)
+        pre_js_dom_text = init_text.clone()
+        let html_low = engine.ascii_lower(out.html)
+        let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
+        let deferred_codes: Vec<str> = []
+        let async_codes: Vec<str> = []
+        let ext_fetched: u64 = 0
+
+        // Execute scripts in document order: blocking inline/external first, then defer, then async
+        loop (ti: u64 = 0) {
+            if ti >= script_tags.len() { break }
+            let tag = script_tags[ti]
+            if !is_js_script_type(tag.script_type) {
+                continue(ti + 1)
+            }
+            if tag.src.is_empty() {
+                let code_len = tag.code.len()
+                let allow_inline = !tag.code.trim().is_empty() && (fetch_ext || code_len <= 16384)
+                if allow_inline {
+                    let _ = engine.context_run_script(mut s.native_ctx, tag.code)
+                }
+            } else if fetch_ext && ext_fetched < 10 && !is_skippable_script_url(tag.src) {
+                let s_url = engine.resolve_url(out.final_url, tag.src)
+                if !s_url.is_empty() {
+                    ext_fetched += 1
+                    let s_res = native_http_request(mut s, "GET", s_url, [], "", out.final_url)
+                    if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 2097152 {
+                        engine.context_record_network(mut s.native_ctx, s_res.final_url, s_res.status, "application/javascript", s_res.html.len())
+                        if tag.is_defer {
+                            deferred_codes.push(s_res.html)
+                        } else if tag.is_async {
+                            async_codes.push(s_res.html)
+                        } else {
+                            let _ = engine.context_run_script(mut s.native_ctx, s_res.html)
+                        }
+                    }
+                }
+            }
+            continue(ti + 1)
+        }
+        // Run defer scripts in document order before DOMContentLoaded
+        loop (di: u64 = 0) {
+            if di >= deferred_codes.len() { break }
+            let _ = engine.context_run_script(mut s.native_ctx, deferred_codes[di])
+            continue(di + 1)
+        }
+        // Run async scripts
+        loop (ai: u64 = 0) {
+            if ai >= async_codes.len() { break }
+            let _ = engine.context_run_script(mut s.native_ctx, async_codes[ai])
+            continue(ai + 1)
+        }
+
+        // Fire DOMContentLoaded + load + timers (250ms) and drain any fetch/XHR network requests
+        let _ = engine.context_drain_event_loop(mut s.native_ctx, true, 250)
+        native_drain_js_network(mut s, out.final_url)
+        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 250)
+
+        // Check if JS triggered a location.href / location.replace navigation
+        let js_nav = engine.context_take_nav_url(mut s.native_ctx)
+        if !js_nav.is_empty() && js_hop < 2 {
+            let next_u = engine.resolve_url(out.final_url, js_nav)
+            if !next_u.is_empty() && next_u != out.final_url {
+                cur_target = next_u
+                continue(js_hop + 1)
+            }
+        }
+        ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
+        break
     }
+    let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
     let needs_fb = np.needs_fallback
     let fb_reason = np.fallback_reason.clone()
-    // Wire dom/js/context: parse into the isolated native context and run
-    // bounded inline scripts (micro-VM) so SPA hydration can keep the
-    // page native instead of escalating a thin shell.
-    engine.context_record_network(mut s.native_ctx, out.final_url, out.status, "text/html", out.html.len())
-    let nav_parts = engine.parse_url(out.final_url)
-    engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https"))
-    let ctx_rep = engine.context_load_html(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
-    loop (si: u64 = 0) {
-        if si >= s.init_scripts.len() { break }
-        let _ = engine.context_evaluate(mut s.native_ctx, s.init_scripts[si])
-        continue(si + 1)
-    }
     let dom_text = engine.context_document_text(s.native_ctx)
     let dom_title = engine.context_document_title(s.native_ctx)
     if needs_fb && ctx_rep.kind == engine.ChallengeKind.None && dom_text.len() >= 600 {
@@ -318,7 +643,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     }
     s.current_url = out.final_url.clone()
     s.current_title = if dom_title.is_empty() { np.page.title.clone() } else { dom_title }
-    s.current_text = if dom_text.len() > np.page.text.len() { dom_text } else { np.page.text.clone() }
+    let dom_mutated = !dom_text.is_empty() && dom_text != pre_js_dom_text
+    s.current_text = if dom_mutated || dom_text.len() > np.page.text.len() { dom_text } else { np.page.text.clone() }
     s.current_markdown = np.page.markdown.clone()
     s.current_html = out.html.clone()
     s.current_status = out.status
@@ -426,7 +752,13 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
         let val = engine.context_evaluate(mut s.native_ctx, expr)
-        return "{\"ok\":true,\"value\":${cdp.json_quote(val)},\"path\":\"native\",\"engine\":\"bloodx-js-micro-vm\"}"
+        native_drain_js_network(mut s, s.current_url)
+        let _ = engine.context_drain_event_loop(mut s.native_ctx, false, 100)
+        let dt = engine.context_document_text(s.native_ctx)
+        let dti = engine.context_document_title(s.native_ctx)
+        if !dt.is_empty() { s.current_text = dt }
+        if !dti.is_empty() { s.current_title = dti }
+        return "{\"ok\":true,\"value\":${cdp.json_quote(val)},\"path\":\"native\",\"engine\":\"bloodx-js-vm\"}"
     }
     if name == "tabs" {
         return std.json.encode(s.router.tabs)

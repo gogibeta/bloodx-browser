@@ -143,15 +143,21 @@ pub fn main() fails { std.sys.IoError } {
             let out = run_one_shot_nav(mut s, args[1])
             let line = "$out\n"
             std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+        } else if cmd == "tls-probe" && args.len() >= 2 {
+            let p_num: u64 = if args.len() >= 3 { try { std.num.parse_u64(args[2])? } catch { _ => 443 } } else { 443 }
+            let sni_o = if args.len() >= 4 { args[3].clone() } else { "" }
+            let out = "${run_tls_probe(args[1], p_num, sni_o)}
+"
+            std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "identity" {
             let s = session_new()
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.6.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
+            let v = "bloodx 0.7.1 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.6.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.7.1 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
     }

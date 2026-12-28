@@ -35,6 +35,8 @@ pub struct BrowserContext {
     pub tier: ActiveTier,
     pub doc: DomDocument,
     pub realm: JsRealm,
+    pub vm: JsVm,
+    pub vm_initialized: bool,
     pub cookies: Vec<CookieEntry>,
     pub history: Vec<str>,
     pub history_idx: u64,
@@ -81,6 +83,9 @@ pub fn compact_background_contexts(mut eng: BrowserEngine) {
         if i != eng.active_idx && !eng.contexts[i].doc.raw_html.is_empty() {
             eng.contexts[i].doc.raw_html = ""
             eng.contexts[i].doc.scripts = []
+            eng.contexts[i].doc.script_tags = []
+            eng.contexts[i].vm = vm_new()
+            eng.contexts[i].vm_initialized = false
             eng.compacted_count += 1
         }
         continue(i + 1)
@@ -106,6 +111,8 @@ pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str 
         tier: eng.active_tier.clone(),
         doc: dom_empty(initial_url),
         realm: js_realm_new(),
+        vm: vm_new(),
+        vm_initialized: false,
         cookies: [],
         history: [initial_url.clone()],
         history_idx: 0,
@@ -152,47 +159,141 @@ pub fn dispose_context(mut eng: BrowserEngine, cid: str) -> bool {
     true
 }
 
-pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
+// Phase 1 of navigation: parse HTML into DOM, reset per-document JsVm with sealed profile,
+// run init_scripts before any page script, and return the ordered <script> tags so the
+// controller can fetch external <script src> and execute inline + external scripts in order.
+pub fn context_parse_html(mut eng: BrowserEngine, url: str, raw_html: str) -> Vec<DomScript> {
     if eng.contexts.is_empty() {
         let _ = create_isolated_context(mut eng, url)
     }
     let idx = eng.active_idx
     let doc = parse_html_dom(url, raw_html)
+    let tags = doc.script_tags.clone()
     let realm = eng.contexts[idx].realm.clone()
+    let vm = vm_new()
+    vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
     let init_sc = eng.contexts[idx].init_scripts.clone()
-    // Run any registered init_scripts before page scripts (Camoucat seal-before-script rule)
     loop (k: u64 = 0) {
         if k >= init_sc.len() { break }
-        let _ = js_eval(mut realm, mut doc, eng.profile, init_sc[k])
+        let _ = js_eval_vm(mut vm, mut realm, mut doc, eng.profile, init_sc[k])
         continue(k + 1)
     }
-    js_run_document_scripts(mut realm, mut doc, eng.profile)
-    // Trim bounded console log ring buffer (<= 64)
-    if realm.console_logs.len() > 64 {
-        let trimmed_c: Vec<str> = []
-        loop (ci: u64 = realm.console_logs.len() - 64) {
-            if ci >= realm.console_logs.len() { break }
-            trimmed_c.push(realm.console_logs[ci].clone())
-            continue(ci + 1)
-        }
-        realm.console_logs = trimmed_c
-    }
-    let text = document_text(doc)
-    let rep = classify_page(url, status, doc.title, text, raw_html)
-
-    // Cap stored raw_html at 128 KB so huge 5MB pages never bloat long-lived RAM
-    if doc.raw_html.len() > 131072 {
-        doc.raw_html = doc.raw_html[0..131072].clone()
-    }
-    doc.scripts = [] // Release parsed script buffers immediately after execution
-
     eng.contexts[idx].doc = doc
     eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
+    eng.contexts[idx].vm_initialized = true
+    tags
+}
+
+// Execute a single JS script (inline or fetched external) in the active context's persistent JsVm.
+pub fn context_run_script(mut eng: BrowserEngine, code: str) -> str {
+    if eng.contexts.is_empty() {
+        let _ = create_isolated_context(mut eng, "about:blank")
+    }
+    let idx = eng.active_idx
+    let doc = eng.contexts[idx].doc.clone()
+    let realm = eng.contexts[idx].realm.clone()
+    let vm = eng.contexts[idx].vm.clone()
+    if !eng.contexts[idx].vm_initialized {
+        vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
+        eng.contexts[idx].vm_initialized = true
+    }
+    realm.scripts_executed += 1
+    let flow = vm_run_script(mut vm, mut realm, mut doc, eng.profile, code)
+    let res = js_to_str(vm, flow.val)
+    eng.contexts[idx].doc = doc
+    eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
+    res
+}
+
+// List pending (undone) fetch/XMLHttpRequest calls queued by JS so controller can execute them natively.
+pub fn context_pending_http(eng: BrowserEngine) -> Vec<JsPendingHttp> {
+    if eng.contexts.is_empty() { return [] }
+    let idx = eng.active_idx
+    let out: Vec<JsPendingHttp> = []
+    loop (i: u64 = 0) {
+        if i >= eng.contexts[idx].vm.pending_http.len() { break }
+        if !eng.contexts[idx].vm.pending_http[i].done {
+            out.push(eng.contexts[idx].vm.pending_http[i].clone())
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+// Resolve a pending fetch/XMLHttpRequest call and drain resulting microtasks.
+pub fn context_resolve_http(mut eng: BrowserEngine, req_id: u64, ok: bool, status: u64, final_url: str, body: str, headers: Vec<JsProp>, err_msg: str) {
+    if eng.contexts.is_empty() { return }
+    let idx = eng.active_idx
+    let doc = eng.contexts[idx].doc.clone()
+    let realm = eng.contexts[idx].realm.clone()
+    let vm = eng.contexts[idx].vm.clone()
+    vm_resolve_http(mut vm, mut realm, mut doc, eng.profile, req_id, ok, status, final_url, body, headers, err_msg)
+    eng.contexts[idx].doc = doc
+    eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
+}
+
+// Pop JS-initiated navigation target (location.href = ... / location.replace(...)).
+pub fn context_take_nav_url(mut eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    let idx = eng.active_idx
+    let u = eng.contexts[idx].vm.pending_nav_url.clone()
+    eng.contexts[idx].vm.pending_nav_url = ""
+    u
+}
+
+// Fire DOMContentLoaded + window.onload and advance timers up to max_ms.
+pub fn context_drain_event_loop(mut eng: BrowserEngine, fire_load: bool, max_ms: u64) -> u64 {
+    if eng.contexts.is_empty() { return 0 }
+    let idx = eng.active_idx
+    let doc = eng.contexts[idx].doc.clone()
+    let realm = eng.contexts[idx].realm.clone()
+    let vm = eng.contexts[idx].vm.clone()
+    if fire_load {
+        doc.ready_state = "interactive"
+        let ev1 = vm_alloc_plain(mut vm); vm_obj_set(mut vm, ev1, "type", move JsVal.Str { v: "DOMContentLoaded" }); let _ = vm_dispatch_dom_event(mut vm, mut realm, mut doc, eng.profile, -1, "DOMContentLoaded", move JsVal.Obj { id: ev1 })
+        doc.ready_state = "complete"
+        let ev2 = vm_alloc_plain(mut vm); vm_obj_set(mut vm, ev2, "type", move JsVal.Str { v: "load" }); let _ = vm_dispatch_dom_event(mut vm, mut realm, mut doc, eng.profile, -1, "load", move JsVal.Obj { id: ev2 })
+    }
+    vm_drain_microtasks(mut vm, mut realm, mut doc, eng.profile)
+    vm_tick_timers(mut vm, mut realm, mut doc, eng.profile, max_ms)
+    let rem = vm.timers.len()
+    eng.contexts[idx].doc = doc
+    eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
+    rem
+}
+
+// Finalize page load: trim buffers, classify page, record history/network_log.
+pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
+    if eng.contexts.is_empty() {
+        let _ = create_isolated_context(mut eng, url)
+    }
+    let idx = eng.active_idx
+    if eng.contexts[idx].realm.console_logs.len() > 64 {
+        let trimmed_c: Vec<str> = []
+        loop (ci: u64 = eng.contexts[idx].realm.console_logs.len() - 64) {
+            if ci >= eng.contexts[idx].realm.console_logs.len() { break }
+            trimmed_c.push(eng.contexts[idx].realm.console_logs[ci].clone())
+            continue(ci + 1)
+        }
+        eng.contexts[idx].realm.console_logs = trimmed_c
+    }
+    let text = document_text(eng.contexts[idx].doc)
+    let rep = classify_page(url, status, eng.contexts[idx].doc.title, text, raw_html)
+
+    if eng.contexts[idx].doc.raw_html.len() > 131072 {
+        eng.contexts[idx].doc.raw_html = eng.contexts[idx].doc.raw_html[0..131072].clone()
+    }
+    eng.contexts[idx].doc.scripts = []
+    eng.contexts[idx].doc.script_tags = []
+
     eng.contexts[idx].last_challenge = rep.clone()
     eng.contexts[idx].nav_count += 1
     eng.total_navigations += 1
 
-    // Bounded history ring buffer (<= 32)
     eng.contexts[idx].history.push(url.clone())
     if eng.contexts[idx].history.len() > 32 {
         let trimmed_h: Vec<str> = []
@@ -205,7 +306,6 @@ pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_
     }
     eng.contexts[idx].history_idx = eng.contexts[idx].history.len() - 1
 
-    // Bounded network log ring buffer (<= 64)
     let req_id = "BX-REQ-${std.text.show(eng.total_navigations)}"
     eng.contexts[idx].network_log.push(NetworkEntry {
         request_id: req_id,
@@ -226,6 +326,19 @@ pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_
     rep
 }
 
+pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
+    let tags = context_parse_html(mut eng, url, raw_html)
+    loop (i: u64 = 0) {
+        if i >= tags.len() { break }
+        if tags[i].src.is_empty() && !tags[i].code.trim().is_empty() {
+            let _ = context_run_script(mut eng, tags[i].code)
+        }
+        continue(i + 1)
+    }
+    let _ = context_drain_event_loop(mut eng, true, 100)
+    context_finish_load(mut eng, url, status, content_type, raw_html)
+}
+
 // Controller wiring helpers: active-context text/title/evaluate/snapshot.
 pub fn context_document_text(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
@@ -244,9 +357,15 @@ pub fn context_evaluate(mut eng: BrowserEngine, expr: str) -> str {
     let idx = eng.active_idx
     let doc = eng.contexts[idx].doc.clone()
     let realm = eng.contexts[idx].realm.clone()
-    let val = js_eval(mut realm, mut doc, eng.profile, expr)
+    let vm = eng.contexts[idx].vm.clone()
+    if !eng.contexts[idx].vm_initialized {
+        vm_init_globals(mut vm, mut realm, mut doc, eng.profile)
+        eng.contexts[idx].vm_initialized = true
+    }
+    let val = js_eval_vm(mut vm, mut realm, mut doc, eng.profile, expr)
     eng.contexts[idx].doc = doc
     eng.contexts[idx].realm = realm
+    eng.contexts[idx].vm = vm
     val
 }
 

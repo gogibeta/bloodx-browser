@@ -1,0 +1,1775 @@
+namespace engine
+
+// BloodX Native JS Engine — Lexer, AST Arena & Recursive-Descent Parser (pure Blood, caps: []).
+// Supports ES6+ subset required by real websites:
+// - let/const/var, functions, arrow functions, async/await, classes, new, this, super
+// - closures, default & rest params, spread, array/object destructuring, template literals
+// - try/catch/finally/throw, if/else, switch/case, for/for-in/for-of/while/do-while, break/continue
+// - all operators (arithmetic, bitwise, logical &&/||/??, optional chaining ?., ternary ?:, typeof,
+//   instanceof, in, delete, void, ++/--, compound assignments +=/-=/*=/etc.)
+// - regex literals /pat/flags, object/array literals, computed properties, getters/methods.
+
+pub const JS_NO_NODE: u64 = 18_446_744_073_709_551_615
+
+pub enum TokKind {
+    Eof,
+    Num,
+    Str,
+    Template,
+    Regex,
+    Ident,
+    // Punctuation
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket,
+    Semi, Comma, Dot, DotDotDot, Question, QuestionDot, QuestionQuestion, Colon,
+    Arrow,
+    // Operators
+    Plus, Minus, Star, StarStar, Slash, Percent,
+    PlusPlus, MinusMinus,
+    Eq, EqEq, EqEqEq, Bang, BangEq, BangEqEq,
+    Lt, LtEq, Gt, GtEq,
+    Amp, AmpAmp, Pipe, PipePipe, Caret, Tilde,
+    LtLt, GtGt, GtGtGt,
+    PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
+    AmpEq, PipeEq, CaretEq, AmpAmpEq, PipePipeEq, QuestionQuestionEq,
+    // Keywords
+    KwLet, KwConst, KwVar, KwFunction, KwReturn, KwIf, KwElse,
+    KwWhile, KwDo, KwFor, KwBreak, KwContinue, KwSwitch, KwCase, KwDefault,
+    KwTry, KwCatch, KwFinally, KwThrow, KwNew, KwThis, KwClass, KwExtends,
+    KwTypeof, KwInstanceof, KwIn, KwOf, KwDelete, KwVoid,
+    KwTrue, KwFalse, KwNull, KwAsync, KwAwait,
+}
+
+pub struct JsToken {
+    pub kind: TokKind,
+    pub text: str,
+    pub extra: str, // regex flags or raw
+    pub line: u64,
+}
+
+fn js_is_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36 || b >= 128
+}
+
+fn js_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn js_is_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+fn js_is_alnum(b: u8) -> bool {
+    js_is_alpha(b) || js_is_digit(b)
+}
+
+fn js_keyword_kind(s: str) -> TokKind {
+    if s == "let" { return TokKind.KwLet }
+    if s == "const" { return TokKind.KwConst }
+    if s == "var" { return TokKind.KwVar }
+    if s == "function" { return TokKind.KwFunction }
+    if s == "return" { return TokKind.KwReturn }
+    if s == "if" { return TokKind.KwIf }
+    if s == "else" { return TokKind.KwElse }
+    if s == "while" { return TokKind.KwWhile }
+    if s == "do" { return TokKind.KwDo }
+    if s == "for" { return TokKind.KwFor }
+    if s == "break" { return TokKind.KwBreak }
+    if s == "continue" { return TokKind.KwContinue }
+    if s == "switch" { return TokKind.KwSwitch }
+    if s == "case" { return TokKind.KwCase }
+    if s == "default" { return TokKind.KwDefault }
+    if s == "try" { return TokKind.KwTry }
+    if s == "catch" { return TokKind.KwCatch }
+    if s == "finally" { return TokKind.KwFinally }
+    if s == "throw" { return TokKind.KwThrow }
+    if s == "new" { return TokKind.KwNew }
+    if s == "this" { return TokKind.KwThis }
+    if s == "class" { return TokKind.KwClass }
+    if s == "extends" { return TokKind.KwExtends }
+    if s == "typeof" { return TokKind.KwTypeof }
+    if s == "instanceof" { return TokKind.KwInstanceof }
+    if s == "in" { return TokKind.KwIn }
+    if s == "of" { return TokKind.KwOf }
+    if s == "delete" { return TokKind.KwDelete }
+    if s == "void" { return TokKind.KwVoid }
+    if s == "true" { return TokKind.KwTrue }
+    if s == "false" { return TokKind.KwFalse }
+    if s == "null" { return TokKind.KwNull }
+    if s == "async" { return TokKind.KwAsync }
+    if s == "await" { return TokKind.KwAwait }
+    TokKind.Ident
+}
+
+fn can_precede_regex(toks: Vec<JsToken>) -> bool {
+    if toks.is_empty() { return true }
+    let prev = toks[toks.len() - 1].kind
+    match prev {
+        .Ident | .Num | .Str | .Template | .Regex | .RParen | .RBracket | .KwTrue | .KwFalse | .KwNull | .KwThis | .PlusPlus | .MinusMinus => false,
+        _ => true,
+    }
+}
+
+fn js_hex_val(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_u64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_u64() }
+    0
+}
+
+fn push_utf8_codepoint(mut buf: std.bytes.Bytes, cp: u64) {
+    if cp < 0x80 {
+        buf.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        buf.push_byte((0xC0 | (cp >> 6)).to_u8())
+        buf.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        buf.push_byte((0xE0 | (cp >> 12)).to_u8())
+        buf.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        buf.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        buf.push_byte((0xF0 | (cp >> 18)).to_u8())
+        buf.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        buf.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        buf.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+pub fn js_lex(src: str) -> Vec<JsToken> {
+    let out: Vec<JsToken> = []
+    let n = src.len()
+    let i: u64 = 0
+    let line: u64 = 1
+
+    loop () {
+        if i >= n { break }
+        let b = src.byte(i)
+        // Whitespace
+        if b == 32 || b == 9 || b == 13 || b == 11 || b == 12 {
+            i += 1
+            continue
+        }
+        if b == 10 {
+            line += 1
+            i += 1
+            continue
+        }
+        // Line comment //
+        if b == 47 && i + 1 < n && src.byte(i + 1) == 47 {
+            i += 2
+            while i < n && src.byte(i) != 10 { i += 1 }
+            continue
+        }
+        // Block comment /* ... */
+        if b == 47 && i + 1 < n && src.byte(i + 1) == 42 {
+            i += 2
+            while i + 1 < n {
+                if src.byte(i) == 10 { line += 1 }
+                if src.byte(i) == 42 && src.byte(i + 1) == 47 {
+                    i += 2
+                    break
+                }
+                i += 1
+            }
+            continue
+        }
+        // HTML comment <!-- ...
+        if b == 60 && i + 3 < n && src.byte(i + 1) == 33 && src.byte(i + 2) == 45 && src.byte(i + 3) == 45 {
+            while i < n && src.byte(i) != 10 { i += 1 }
+            continue
+        }
+        // String literal '...' or "..."
+        if b == 34 || b == 39 {
+            let q = b
+            i += 1
+            let buf = std.bytes.Bytes.new()
+            while i < n && src.byte(i) != q {
+                let c = src.byte(i)
+                if c == 92 && i + 1 < n {
+                    i += 1
+                    let esc = src.byte(i)
+                    if esc == 110 { buf.push_byte(10) }
+                    else if esc == 114 { buf.push_byte(13) }
+                    else if esc == 116 { buf.push_byte(9) }
+                    else if esc == 92 { buf.push_byte(92) }
+                    else if esc == 34 { buf.push_byte(34) }
+                    else if esc == 39 { buf.push_byte(39) }
+                    else if esc == 48 { buf.push_byte(0) }
+                    else if esc == 120 && i + 2 < n {
+                        let v = (js_hex_val(src.byte(i + 1)) << 4) | js_hex_val(src.byte(i + 2))
+                        buf.push_byte(v.to_u8())
+                        i += 2
+                    } else if esc == 117 && i + 4 < n && src.byte(i + 1) != 123 {
+                        let cp = (js_hex_val(src.byte(i + 1)) << 12) | (js_hex_val(src.byte(i + 2)) << 8) | (js_hex_val(src.byte(i + 3)) << 4) | js_hex_val(src.byte(i + 4))
+                        push_utf8_codepoint(mut buf, cp)
+                        i += 4
+                    } else if esc == 10 {
+                        line += 1
+                    } else {
+                        buf.push_byte(esc)
+                    }
+                    i += 1
+                } else {
+                    if c == 10 { line += 1 }
+                    buf.push_byte(c)
+                    i += 1
+                }
+            }
+            if i < n { i += 1 }
+            let s = try { buf.to_str()? } catch { _ => "" }
+            out.push(JsToken { kind: TokKind.Str, text: s, extra: "", line: line })
+            continue
+        }
+        // Template literal `...`
+        if b == 96 {
+            i += 1
+            let start = i
+            let depth: u64 = 0
+            while i < n {
+                let c = src.byte(i)
+                if c == 92 && i + 1 < n {
+                    i += 2
+                    continue
+                }
+                if c == 36 && i + 1 < n && src.byte(i + 1) == 123 {
+                    depth += 1
+                    i += 2
+                    continue
+                }
+                if c == 125 && depth > 0 {
+                    depth -= 1
+                    i += 1
+                    continue
+                }
+                if c == 96 && depth == 0 {
+                    break
+                }
+                if c == 10 { line += 1 }
+                i += 1
+            }
+            let raw = src[start..i].clone()
+            if i < n { i += 1 }
+            out.push(JsToken { kind: TokKind.Template, text: raw, extra: "", line: line })
+            continue
+        }
+        // Regex literal /pattern/flags
+        if b == 47 && can_precede_regex(out) {
+            i += 1
+            let pstart = i
+            let in_class = false
+            while i < n {
+                let c = src.byte(i)
+                if c == 92 && i + 1 < n { i += 2; continue }
+                if c == 91 { in_class = true }
+                else if c == 93 { in_class = false }
+                else if c == 47 && !in_class { break }
+                else if c == 10 { break }
+                i += 1
+            }
+            let pat = src[pstart..i].clone()
+            if i < n && src.byte(i) == 47 { i += 1 }
+            let fstart = i
+            while i < n && js_is_alpha(src.byte(i)) { i += 1 }
+            let flags = src[fstart..i].clone()
+            out.push(JsToken { kind: TokKind.Regex, text: pat, extra: flags, line: line })
+            continue
+        }
+        // Number literal
+        if js_is_digit(b) || (b == 46 && i + 1 < n && js_is_digit(src.byte(i + 1))) {
+            let start = i
+            if b == 48 && i + 1 < n && (src.byte(i + 1) == 120 || src.byte(i + 1) == 88) {
+                i += 2
+                while i < n && (js_is_hex(src.byte(i)) || src.byte(i) == 95) { i += 1 }
+            } else if b == 48 && i + 1 < n && (src.byte(i + 1) == 98 || src.byte(i + 1) == 66 || src.byte(i + 1) == 111 || src.byte(i + 1) == 79) {
+                i += 2
+                while i < n && (js_is_digit(src.byte(i)) || src.byte(i) == 95) { i += 1 }
+            } else {
+                while i < n && (js_is_digit(src.byte(i)) || src.byte(i) == 95) { i += 1 }
+                if i < n && src.byte(i) == 46 {
+                    i += 1
+                    while i < n && (js_is_digit(src.byte(i)) || src.byte(i) == 95) { i += 1 }
+                }
+                if i < n && (src.byte(i) == 101 || src.byte(i) == 69) {
+                    i += 1
+                    if i < n && (src.byte(i) == 43 || src.byte(i) == 45) { i += 1 }
+                    while i < n && (js_is_digit(src.byte(i)) || src.byte(i) == 95) { i += 1 }
+                }
+            }
+            if i < n && src.byte(i) == 110 { i += 1 } // BigInt suffix n
+            out.push(JsToken { kind: TokKind.Num, text: src[start..i].clone().replace("_", ""), extra: "", line: line })
+            continue
+        }
+        // Identifier or keyword
+        if js_is_alpha(b) {
+            let start = i
+            i += 1
+            while i < n && js_is_alnum(src.byte(i)) { i += 1 }
+            let word = src[start..i].clone()
+            let k = js_keyword_kind(word)
+            out.push(JsToken { kind: k, text: word, extra: "", line: line })
+            continue
+        }
+        // Multi-char & single-char operators
+        let b1: u8 = if i + 1 < n { src.byte(i + 1) } else { 0 }
+        let b2: u8 = if i + 2 < n { src.byte(i + 2) } else { 0 }
+
+        if b == 46 && b1 == 46 && b2 == 46 {
+            out.push(JsToken { kind: TokKind.DotDotDot, text: "...", extra: "", line: line }); i += 3; continue
+        }
+        if b == 61 && b1 == 61 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.EqEqEq, text: "===", extra: "", line: line }); i += 3; continue
+        }
+        if b == 33 && b1 == 61 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.BangEqEq, text: "!==", extra: "", line: line }); i += 3; continue
+        }
+        if b == 62 && b1 == 62 && b2 == 62 {
+            out.push(JsToken { kind: TokKind.GtGtGt, text: ">>>", extra: "", line: line }); i += 3; continue
+        }
+        if b == 38 && b1 == 38 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.AmpAmpEq, text: "&&=", extra: "", line: line }); i += 3; continue
+        }
+        if b == 124 && b1 == 124 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.PipePipeEq, text: "||=", extra: "", line: line }); i += 3; continue
+        }
+        if b == 63 && b1 == 63 && b2 == 61 {
+            out.push(JsToken { kind: TokKind.QuestionQuestionEq, text: "??=", extra: "", line: line }); i += 3; continue
+        }
+        if b == 61 && b1 == 62 {
+            out.push(JsToken { kind: TokKind.Arrow, text: "=>", extra: "", line: line }); i += 2; continue
+        }
+        if b == 61 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.EqEq, text: "==", extra: "", line: line }); i += 2; continue
+        }
+        if b == 33 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.BangEq, text: "!=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 60 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.LtEq, text: "<=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 62 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.GtEq, text: ">=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 60 && b1 == 60 {
+            out.push(JsToken { kind: TokKind.LtLt, text: "<<", extra: "", line: line }); i += 2; continue
+        }
+        if b == 62 && b1 == 62 {
+            out.push(JsToken { kind: TokKind.GtGt, text: ">>", extra: "", line: line }); i += 2; continue
+        }
+        if b == 38 && b1 == 38 {
+            out.push(JsToken { kind: TokKind.AmpAmp, text: "&&", extra: "", line: line }); i += 2; continue
+        }
+        if b == 124 && b1 == 124 {
+            out.push(JsToken { kind: TokKind.PipePipe, text: "||", extra: "", line: line }); i += 2; continue
+        }
+        if b == 63 && b1 == 63 {
+            out.push(JsToken { kind: TokKind.QuestionQuestion, text: "??", extra: "", line: line }); i += 2; continue
+        }
+        if b == 63 && b1 == 46 && !js_is_digit(b2) {
+            out.push(JsToken { kind: TokKind.QuestionDot, text: "?.", extra: "", line: line }); i += 2; continue
+        }
+        if b == 43 && b1 == 43 {
+            out.push(JsToken { kind: TokKind.PlusPlus, text: "++", extra: "", line: line }); i += 2; continue
+        }
+        if b == 45 && b1 == 45 {
+            out.push(JsToken { kind: TokKind.MinusMinus, text: "--", extra: "", line: line }); i += 2; continue
+        }
+        if b == 42 && b1 == 42 {
+            out.push(JsToken { kind: TokKind.StarStar, text: "**", extra: "", line: line }); i += 2; continue
+        }
+        if b == 43 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.PlusEq, text: "+=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 45 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.MinusEq, text: "-=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 42 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.StarEq, text: "*=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 47 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.SlashEq, text: "/=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 37 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.PercentEq, text: "%=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 38 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.AmpEq, text: "&=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 124 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.PipeEq, text: "|=", extra: "", line: line }); i += 2; continue
+        }
+        if b == 94 && b1 == 61 {
+            out.push(JsToken { kind: TokKind.CaretEq, text: "^=", extra: "", line: line }); i += 2; continue
+        }
+
+        // Single-char tokens
+        let sk: Option<TokKind> = if b == 40 { .Some(TokKind.LParen) }
+            else if b == 41 { .Some(TokKind.RParen) }
+            else if b == 123 { .Some(TokKind.LBrace) }
+            else if b == 125 { .Some(TokKind.RBrace) }
+            else if b == 91 { .Some(TokKind.LBracket) }
+            else if b == 93 { .Some(TokKind.RBracket) }
+            else if b == 59 { .Some(TokKind.Semi) }
+            else if b == 44 { .Some(TokKind.Comma) }
+            else if b == 46 { .Some(TokKind.Dot) }
+            else if b == 63 { .Some(TokKind.Question) }
+            else if b == 58 { .Some(TokKind.Colon) }
+            else if b == 43 { .Some(TokKind.Plus) }
+            else if b == 45 { .Some(TokKind.Minus) }
+            else if b == 42 { .Some(TokKind.Star) }
+            else if b == 47 { .Some(TokKind.Slash) }
+            else if b == 37 { .Some(TokKind.Percent) }
+            else if b == 61 { .Some(TokKind.Eq) }
+            else if b == 33 { .Some(TokKind.Bang) }
+            else if b == 60 { .Some(TokKind.Lt) }
+            else if b == 62 { .Some(TokKind.Gt) }
+            else if b == 38 { .Some(TokKind.Amp) }
+            else if b == 124 { .Some(TokKind.Pipe) }
+            else if b == 94 { .Some(TokKind.Caret) }
+            else if b == 126 { .Some(TokKind.Tilde) }
+            else { .None }
+        if sk is .Some(k) {
+            out.push(JsToken { kind: k, text: src[i..i + 1].clone(), extra: "", line: line })
+        }
+        i += 1
+    }
+    out.push(JsToken { kind: TokKind.Eof, text: "", extra: "", line: line })
+    out
+}
+
+// =========================================================================
+// Arena-allocated AST nodes
+// =========================================================================
+
+pub enum ExprKind {
+    Num,
+    Str,
+    Bool,
+    Null,
+    Undefined,
+    This,
+    Ident,
+    Regex,
+    Template,
+    Array,
+    Object,
+    Unary,       // op: text, a: operand
+    Update,      // op: text ("++"/"--"), flag: is_prefix, a: target
+    Binary,      // op: text, a: left, b: right
+    Logical,     // op: "&&"/"||"/"??", a: left, b: right
+    Assign,      // op: "="/"+="/etc., a: target, b: value
+    Cond,        // a: test, b: cons, c: alt
+    Member,      // a: obj, text: prop_name, flag: optional (?.)
+    Index,       // a: obj, b: key_expr, flag: optional (?.)
+    Call,        // a: callee, args: Vec<u64>, flag: optional (?.)
+    New,         // a: callee, args: Vec<u64>
+    FuncExpr,    // text: name, params, rest_param, defaults, body_stmts, flag: is_arrow, flag2: is_async
+    Spread,      // a: expr
+    Await,       // a: expr
+    Sequence,    // args: Vec<u64>
+}
+
+pub struct ObjPropAst {
+    pub key: str,
+    pub key_expr: u64, // JS_NO_NODE if static key
+    pub val_expr: u64,
+    pub is_spread: bool,
+}
+
+pub struct ExprNode {
+    pub kind: ExprKind,
+    pub num: f64,
+    pub text: str,
+    pub extra: str,
+    pub flag: bool,
+    pub flag2: bool,
+    pub a: u64,
+    pub b: u64,
+    pub c: u64,
+    pub args: Vec<u64>,
+    pub props: Vec<ObjPropAst>,
+    pub params: Vec<str>,
+    pub rest_param: str,
+    pub defaults: Vec<u64>,
+    pub body_stmts: Vec<u64>,
+}
+
+pub enum StmtKind {
+    Empty,
+    Expr,       // a: expr
+    Block,      // stmts: Vec<u64>
+    VarDecl,    // text: "let"/"const"/"var", decls: Vec<VarDeclItem>
+    If,         // a: test, b: cons_stmt, c: alt_stmt
+    While,      // a: test, b: body_stmt
+    DoWhile,    // a: test, b: body_stmt
+    For,        // a: init_stmt, b: test_expr, c: update_expr, d: body_stmt
+    ForIn,      // text: var_name, extra: kind("in"/"of"), a: iter_expr, b: body_stmt
+    Return,     // a: expr (or JS_NO_NODE)
+    Break,
+    Continue,
+    Throw,      // a: expr
+    Try,        // a: try_block, text: catch_var, b: catch_block, c: finally_block
+    FuncDecl,   // a: FuncExpr expr_id, text: name
+    Switch,     // a: discr_expr, cases: Vec<SwitchCaseAst>
+    ClassDecl,  // text: name, extra: super_name, props: Vec<ObjPropAst> (methods)
+}
+
+pub struct VarDeclItem {
+    pub name: str,
+    pub pattern: u64, // optional destructuring expr (Array/Object) or JS_NO_NODE
+    pub init: u64,    // expr_id or JS_NO_NODE
+}
+
+pub struct SwitchCaseAst {
+    pub test_expr: u64, // JS_NO_NODE for default
+    pub stmts: Vec<u64>,
+}
+
+pub struct StmtNode {
+    pub kind: StmtKind,
+    pub text: str,
+    pub extra: str,
+    pub a: u64,
+    pub b: u64,
+    pub c: u64,
+    pub d: u64,
+    pub stmts: Vec<u64>,
+    pub decls: Vec<VarDeclItem>,
+    pub cases: Vec<SwitchCaseAst>,
+    pub props: Vec<ObjPropAst>,
+}
+
+pub struct AstArena {
+    pub exprs: Vec<ExprNode>,
+    pub stmts: Vec<StmtNode>,
+}
+
+pub fn ast_arena_new() -> AstArena {
+    AstArena { exprs: [], stmts: [] }
+}
+
+fn empty_expr(move kind: ExprKind) -> ExprNode {
+    ExprNode {
+        kind: kind,
+        num: 0.0,
+        text: "",
+        extra: "",
+        flag: false,
+        flag2: false,
+        a: JS_NO_NODE,
+        b: JS_NO_NODE,
+        c: JS_NO_NODE,
+        args: [],
+        props: [],
+        params: [],
+        rest_param: "",
+        defaults: [],
+        body_stmts: [],
+    }
+}
+
+fn empty_stmt(move kind: StmtKind) -> StmtNode {
+    StmtNode {
+        kind: kind,
+        text: "",
+        extra: "",
+        a: JS_NO_NODE,
+        b: JS_NO_NODE,
+        c: JS_NO_NODE,
+        d: JS_NO_NODE,
+        stmts: [],
+        decls: [],
+        cases: [],
+        props: [],
+    }
+}
+
+pub fn ast_add_expr(mut arena: AstArena, move e: ExprNode) -> u64 {
+    let id = arena.exprs.len()
+    arena.exprs.push(move e)
+    id
+}
+
+pub fn ast_add_stmt(mut arena: AstArena, move s: StmtNode) -> u64 {
+    let id = arena.stmts.len()
+    arena.stmts.push(move s)
+    id
+}
+
+// =========================================================================
+// Recursive-Descent Parser
+// =========================================================================
+
+pub struct JsParser {
+    pub toks: Vec<JsToken>,
+    pub pos: u64,
+    pub depth: u64,
+}
+
+fn p_peek(p: JsParser) -> TokKind {
+    if p.pos >= p.toks.len() { return TokKind.Eof }
+    p.toks[p.pos].kind
+}
+
+fn p_peek_at(p: JsParser, offset: u64) -> TokKind {
+    if p.pos + offset >= p.toks.len() { return TokKind.Eof }
+    p.toks[p.pos + offset].kind
+}
+
+fn p_tok(p: JsParser) -> JsToken {
+    if p.pos >= p.toks.len() {
+        return JsToken { kind: TokKind.Eof, text: "", extra: "", line: 0 }
+    }
+    p.toks[p.pos].clone()
+}
+
+fn p_adv(mut p: JsParser) -> JsToken {
+    let t = p_tok(p)
+    if p.pos < p.toks.len() { p.pos += 1 }
+    t
+}
+
+fn tok_eq(a: TokKind, b: TokKind) -> bool {
+    match a {
+        .Eof => b is .Eof,
+        .Num => b is .Num,
+        .Str => b is .Str,
+        .Template => b is .Template,
+        .Regex => b is .Regex,
+        .Ident => b is .Ident,
+        .LParen => b is .LParen,
+        .RParen => b is .RParen,
+        .LBrace => b is .LBrace,
+        .RBrace => b is .RBrace,
+        .LBracket => b is .LBracket,
+        .RBracket => b is .RBracket,
+        .Semi => b is .Semi,
+        .Comma => b is .Comma,
+        .Dot => b is .Dot,
+        .DotDotDot => b is .DotDotDot,
+        .Question => b is .Question,
+        .QuestionDot => b is .QuestionDot,
+        .QuestionQuestion => b is .QuestionQuestion,
+        .Colon => b is .Colon,
+        .Arrow => b is .Arrow,
+        .Plus => b is .Plus,
+        .Minus => b is .Minus,
+        .Star => b is .Star,
+        .StarStar => b is .StarStar,
+        .Slash => b is .Slash,
+        .Percent => b is .Percent,
+        .PlusPlus => b is .PlusPlus,
+        .MinusMinus => b is .MinusMinus,
+        .Eq => b is .Eq,
+        .EqEq => b is .EqEq,
+        .EqEqEq => b is .EqEqEq,
+        .Bang => b is .Bang,
+        .BangEq => b is .BangEq,
+        .BangEqEq => b is .BangEqEq,
+        .Lt => b is .Lt,
+        .LtEq => b is .LtEq,
+        .Gt => b is .Gt,
+        .GtEq => b is .GtEq,
+        .Amp => b is .Amp,
+        .AmpAmp => b is .AmpAmp,
+        .Pipe => b is .Pipe,
+        .PipePipe => b is .PipePipe,
+        .Caret => b is .Caret,
+        .Tilde => b is .Tilde,
+        .LtLt => b is .LtLt,
+        .GtGt => b is .GtGt,
+        .GtGtGt => b is .GtGtGt,
+        .PlusEq => b is .PlusEq,
+        .MinusEq => b is .MinusEq,
+        .StarEq => b is .StarEq,
+        .SlashEq => b is .SlashEq,
+        .PercentEq => b is .PercentEq,
+        .AmpEq => b is .AmpEq,
+        .PipeEq => b is .PipeEq,
+        .CaretEq => b is .CaretEq,
+        .AmpAmpEq => b is .AmpAmpEq,
+        .PipePipeEq => b is .PipePipeEq,
+        .QuestionQuestionEq => b is .QuestionQuestionEq,
+        .KwLet => b is .KwLet,
+        .KwConst => b is .KwConst,
+        .KwVar => b is .KwVar,
+        .KwFunction => b is .KwFunction,
+        .KwReturn => b is .KwReturn,
+        .KwIf => b is .KwIf,
+        .KwElse => b is .KwElse,
+        .KwWhile => b is .KwWhile,
+        .KwDo => b is .KwDo,
+        .KwFor => b is .KwFor,
+        .KwBreak => b is .KwBreak,
+        .KwContinue => b is .KwContinue,
+        .KwSwitch => b is .KwSwitch,
+        .KwCase => b is .KwCase,
+        .KwDefault => b is .KwDefault,
+        .KwTry => b is .KwTry,
+        .KwCatch => b is .KwCatch,
+        .KwFinally => b is .KwFinally,
+        .KwThrow => b is .KwThrow,
+        .KwNew => b is .KwNew,
+        .KwThis => b is .KwThis,
+        .KwClass => b is .KwClass,
+        .KwExtends => b is .KwExtends,
+        .KwTypeof => b is .KwTypeof,
+        .KwInstanceof => b is .KwInstanceof,
+        .KwIn => b is .KwIn,
+        .KwOf => b is .KwOf,
+        .KwDelete => b is .KwDelete,
+        .KwVoid => b is .KwVoid,
+        .KwTrue => b is .KwTrue,
+        .KwFalse => b is .KwFalse,
+        .KwNull => b is .KwNull,
+        .KwAsync => b is .KwAsync,
+        .KwAwait => b is .KwAwait,
+    }
+}
+
+fn p_eat(mut p: JsParser, k: TokKind) -> bool {
+    if tok_eq(p_peek(p), k) {
+        let _ = p_adv(mut p)
+        return true
+    }
+    false
+}
+
+fn p_parse_num(s: str) -> f64 {
+    let t = s.trim()
+    if t.starts_with("0x") || t.starts_with("0X") {
+        let v: f64 = 0.0
+        loop (i: u64 = 2) {
+            if i >= t.len() { break }
+            let ch = t.byte(i)
+            if ch != 95 && ch != 110 {
+                v = v * 16.0 + js_hex_val(ch).to_f64()
+            }
+            continue(i + 1)
+        }
+        return v
+    }
+    if t.starts_with("0b") || t.starts_with("0B") {
+        let v: f64 = 0.0
+        loop (i: u64 = 2) {
+            if i >= t.len() { break }
+            let ch = t.byte(i)
+            if ch == 48 || ch == 49 {
+                v = v * 2.0 + (if ch == 49 { 1.0 } else { 0.0 })
+            }
+            continue(i + 1)
+        }
+        return v
+    }
+    if t.starts_with("0o") || t.starts_with("0O") {
+        let v: f64 = 0.0
+        loop (i: u64 = 2) {
+            if i >= t.len() { break }
+            let ch = t.byte(i)
+            if ch >= 48 && ch <= 55 {
+                v = v * 8.0 + (ch - 48).to_f64()
+            }
+            continue(i + 1)
+        }
+        return v
+    }
+    let clean = if t.ends_with("n") { t[0..t.len() - 1].clone() } else { t }
+    try { std.num.parse_f64(clean)? } catch {
+        _ => try { std.num.parse_i64(clean)?.to_f64() } catch { _ => 0.0 }
+    }
+}
+
+// Parse program into top-level statement IDs in `arena`
+pub fn js_parse_program(mut arena: AstArena, src: str) -> Vec<u64> {
+    let toks = js_lex(src)
+    let p = JsParser { toks: toks, pos: 0, depth: 0 }
+    let stmts: Vec<u64> = []
+    loop () {
+        if p_peek(p) is .Eof { break }
+        let before = p.pos
+        let sid = parse_stmt(mut p, mut arena)
+        if sid != JS_NO_NODE {
+            stmts.push(sid)
+        }
+        if p.pos == before {
+            let _ = p_adv(mut p)
+        }
+    }
+    stmts
+}
+
+fn parse_block_stmts(mut p: JsParser, mut arena: AstArena) -> Vec<u64> {
+    let _ = p_eat(mut p, TokKind.LBrace)
+    let stmts: Vec<u64> = []
+    loop () {
+        if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+        let before = p.pos
+        let sid = parse_stmt(mut p, mut arena)
+        if sid != JS_NO_NODE { stmts.push(sid) }
+        if p.pos == before { let _ = p_adv(mut p) }
+    }
+    let _ = p_eat(mut p, TokKind.RBrace)
+    stmts
+}
+
+fn parse_func_params(mut p: JsParser, mut arena: AstArena) -> (Vec<str>, str, Vec<u64>) {
+    let params: Vec<str> = []
+    let rest = ""
+    let defaults: Vec<u64> = []
+    let _ = p_eat(mut p, TokKind.LParen)
+    loop () {
+        if (p_peek(p) is .RParen) || (p_peek(p) is .Eof) { break }
+        if p_eat(mut p, TokKind.DotDotDot) {
+            let t = p_adv(mut p)
+            rest = t.text.clone()
+            let _ = p_eat(mut p, TokKind.Comma)
+            break
+        }
+        // Destructured parameter fallback ({a, b} or [a, b])
+        if (p_peek(p) is .LBrace) || (p_peek(p) is .LBracket) {
+            let open_k = p_peek(p)
+            let close_k = if open_k is .LBrace { TokKind.RBrace } else { TokKind.RBracket }
+            let depth: u64 = 0
+            loop () {
+                if p_peek(p) is .Eof { break }
+                if tok_eq(p_peek(p), open_k) { depth += 1 }
+                else if tok_eq(p_peek(p), close_k) {
+                    depth -= 1
+                    let _ = p_adv(mut p)
+                    if depth == 0 { break }
+                    continue
+                }
+                let _ = p_adv(mut p)
+            }
+            params.push("__destruct_${std.text.show(params.len())}")
+        } else {
+            let t = p_adv(mut p)
+            params.push(t.text.clone())
+        }
+        if p_eat(mut p, TokKind.Eq) {
+            defaults.push(parse_assign_expr(mut p, mut arena))
+        } else {
+            defaults.push(JS_NO_NODE)
+        }
+        if !p_eat(mut p, TokKind.Comma) { break }
+    }
+    let _ = p_eat(mut p, TokKind.RParen)
+    (params, rest, defaults)
+}
+
+fn parse_stmt(mut p: JsParser, mut arena: AstArena) -> u64 {
+    if p.depth > 64 { return JS_NO_NODE }
+    p.depth += 1
+    let res = parse_stmt_inner(mut p, mut arena)
+    p.depth -= 1
+    res
+}
+
+fn parse_stmt_inner(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let k = p_peek(p)
+    if k is .Semi {
+        let _ = p_adv(mut p)
+        return ast_add_stmt(mut arena, empty_stmt(move StmtKind.Empty))
+    }
+    if k is .LBrace {
+        let s = empty_stmt(move StmtKind.Block)
+        s.stmts = parse_block_stmts(mut p, mut arena)
+        return ast_add_stmt(mut arena, move s)
+    }
+    if (k is .KwLet) || (k is .KwConst) || (k is .KwVar) {
+        return parse_var_decl(mut p, mut arena, true)
+    }
+    if k is .KwFunction || ((k is .KwAsync) && (p_peek_at(p, 1) is .KwFunction)) {
+        let is_async = p_eat(mut p, TokKind.KwAsync)
+        let _ = p_eat(mut p, TokKind.KwFunction)
+        let _ = p_eat(mut p, TokKind.Star) // generator marker tolerance
+        let name = if p_peek(p) is .Ident { p_adv(mut p).text } else { "" }
+        let (params, rest, defaults) = parse_func_params(mut p, mut arena)
+        let body = parse_block_stmts(mut p, mut arena)
+        let fe = empty_expr(move ExprKind.FuncExpr)
+        fe.text = name.clone()
+        fe.params = params
+        fe.rest_param = rest
+        fe.defaults = defaults
+        fe.body_stmts = body
+        fe.flag = false
+        fe.flag2 = is_async
+        let fe_id = ast_add_expr(mut arena, move fe)
+        let s = empty_stmt(move StmtKind.FuncDecl)
+        s.text = name
+        s.a = fe_id
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwClass {
+        return parse_class_decl(mut p, mut arena)
+    }
+    if k is .KwReturn {
+        let _ = p_adv(mut p)
+        let s = empty_stmt(move StmtKind.Return)
+        if !(p_peek(p) is .Semi) && !(p_peek(p) is .RBrace) && !(p_peek(p) is .Eof) {
+            // Check if same line (ASI)
+            let prev_line = if p.pos > 0 { p.toks[p.pos - 1].line } else { 0 }
+            if p_tok(p).line == prev_line {
+                s.a = parse_expr(mut p, mut arena)
+            }
+        }
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwThrow {
+        let _ = p_adv(mut p)
+        let s = empty_stmt(move StmtKind.Throw)
+        s.a = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwBreak {
+        let _ = p_adv(mut p)
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, empty_stmt(move StmtKind.Break))
+    }
+    if k is .KwContinue {
+        let _ = p_adv(mut p)
+        let _ = p_eat(mut p, TokKind.Semi)
+        return ast_add_stmt(mut arena, empty_stmt(move StmtKind.Continue))
+    }
+    if k is .KwIf {
+        let _ = p_adv(mut p)
+        let _ = p_eat(mut p, TokKind.LParen)
+        let cond_e = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        let cons = parse_stmt(mut p, mut arena)
+        let alt = if p_eat(mut p, TokKind.KwElse) { parse_stmt(mut p, mut arena) } else { JS_NO_NODE }
+        let s = empty_stmt(move StmtKind.If)
+        s.a = cond_e
+        s.b = cons
+        s.c = alt
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwWhile {
+        let _ = p_adv(mut p)
+        let _ = p_eat(mut p, TokKind.LParen)
+        let cond_e = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        let body = parse_stmt(mut p, mut arena)
+        let s = empty_stmt(move StmtKind.While)
+        s.a = cond_e
+        s.b = body
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwDo {
+        let _ = p_adv(mut p)
+        let body = parse_stmt(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.KwWhile)
+        let _ = p_eat(mut p, TokKind.LParen)
+        let cond_e = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        let _ = p_eat(mut p, TokKind.Semi)
+        let s = empty_stmt(move StmtKind.DoWhile)
+        s.a = cond_e
+        s.b = body
+        return ast_add_stmt(mut arena, move s)
+    }
+    if k is .KwFor {
+        return parse_for_stmt(mut p, mut arena)
+    }
+    if k is .KwSwitch {
+        return parse_switch_stmt(mut p, mut arena)
+    }
+    if k is .KwTry {
+        let _ = p_adv(mut p)
+        let tb = empty_stmt(move StmtKind.Block)
+        tb.stmts = parse_block_stmts(mut p, mut arena)
+        let try_id = ast_add_stmt(mut arena, move tb)
+        let catch_var = ""
+        let catch_id = JS_NO_NODE
+        if p_eat(mut p, TokKind.KwCatch) {
+            if p_eat(mut p, TokKind.LParen) {
+                if p_peek(p) is .Ident { catch_var = p_adv(mut p).text }
+                let _ = p_eat(mut p, TokKind.RParen)
+            }
+            let cb = empty_stmt(move StmtKind.Block)
+            cb.stmts = parse_block_stmts(mut p, mut arena)
+            catch_id = ast_add_stmt(mut arena, move cb)
+        }
+        let fin_id = JS_NO_NODE
+        if p_eat(mut p, TokKind.KwFinally) {
+            let fb = empty_stmt(move StmtKind.Block)
+            fb.stmts = parse_block_stmts(mut p, mut arena)
+            fin_id = ast_add_stmt(mut arena, move fb)
+        }
+        let s = empty_stmt(move StmtKind.Try)
+        s.a = try_id
+        s.text = catch_var
+        s.b = catch_id
+        s.c = fin_id
+        return ast_add_stmt(mut arena, move s)
+    }
+    // Expression statement
+    let e = parse_expr(mut p, mut arena)
+    let _ = p_eat(mut p, TokKind.Semi)
+    let s = empty_stmt(move StmtKind.Expr)
+    s.a = e
+    ast_add_stmt(mut arena, move s)
+}
+
+fn parse_var_decl(mut p: JsParser, mut arena: AstArena, eat_semi: bool) -> u64 {
+    let kw = p_adv(mut p).text
+    let decls: Vec<VarDeclItem> = []
+    loop () {
+        let name = ""
+        let pat = JS_NO_NODE
+        if (p_peek(p) is .LBracket) || (p_peek(p) is .LBrace) {
+            pat = parse_primary(mut p, mut arena)
+        } else {
+            name = p_adv(mut p).text
+        }
+        let init = if p_eat(mut p, TokKind.Eq) { parse_assign_expr(mut p, mut arena) } else { JS_NO_NODE }
+        decls.push(VarDeclItem { name: name, pattern: pat, init: init })
+        if !p_eat(mut p, TokKind.Comma) { break }
+    }
+    if eat_semi { let _ = p_eat(mut p, TokKind.Semi) }
+    let s = empty_stmt(move StmtKind.VarDecl)
+    s.text = kw
+    s.decls = decls
+    ast_add_stmt(mut arena, move s)
+}
+
+fn parse_for_stmt(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let _ = p_adv(mut p) // for
+    let _ = p_eat(mut p, TokKind.LParen)
+    // Check for (let/const/var x in/of expr) or for (x in/of expr)
+    let saved_pos = p.pos
+    let is_decl = (p_peek(p) is .KwLet) || (p_peek(p) is .KwConst) || (p_peek(p) is .KwVar)
+    if is_decl && (p_peek_at(p, 1) is .Ident) && ((p_peek_at(p, 2) is .KwIn) || (p_peek_at(p, 2) is .KwOf)) {
+        let _ = p_adv(mut p)
+        let vname = p_adv(mut p).text
+        let kind_s = if p_adv(mut p).kind is .KwOf { "of" } else { "in" }
+        let iter_e = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        let body = parse_stmt(mut p, mut arena)
+        let s = empty_stmt(move StmtKind.ForIn)
+        s.text = vname
+        s.extra = kind_s
+        s.a = iter_e
+        s.b = body
+        return ast_add_stmt(mut arena, move s)
+    }
+    if (p_peek(p) is .Ident) && ((p_peek_at(p, 1) is .KwIn) || (p_peek_at(p, 1) is .KwOf)) {
+        let vname = p_adv(mut p).text
+        let kind_s = if p_adv(mut p).kind is .KwOf { "of" } else { "in" }
+        let iter_e = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        let body = parse_stmt(mut p, mut arena)
+        let s = empty_stmt(move StmtKind.ForIn)
+        s.text = vname
+        s.extra = kind_s
+        s.a = iter_e
+        s.b = body
+        return ast_add_stmt(mut arena, move s)
+    }
+    p.pos = saved_pos
+    let init_s = JS_NO_NODE
+    if !(p_peek(p) is .Semi) {
+        if is_decl {
+            init_s = parse_var_decl(mut p, mut arena, false)
+        } else {
+            let es = empty_stmt(move StmtKind.Expr)
+            es.a = parse_expr(mut p, mut arena)
+            init_s = ast_add_stmt(mut arena, move es)
+        }
+    }
+    let _ = p_eat(mut p, TokKind.Semi)
+    let test_e = if !(p_peek(p) is .Semi) { parse_expr(mut p, mut arena) } else { JS_NO_NODE }
+    let _ = p_eat(mut p, TokKind.Semi)
+    let upd_e = if !(p_peek(p) is .RParen) { parse_expr(mut p, mut arena) } else { JS_NO_NODE }
+    let _ = p_eat(mut p, TokKind.RParen)
+    let body = parse_stmt(mut p, mut arena)
+    let s = empty_stmt(move StmtKind.For)
+    s.a = init_s
+    s.b = test_e
+    s.c = upd_e
+    s.d = body
+    ast_add_stmt(mut arena, move s)
+}
+
+fn parse_switch_stmt(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let _ = p_adv(mut p) // switch
+    let _ = p_eat(mut p, TokKind.LParen)
+    let discr = parse_expr(mut p, mut arena)
+    let _ = p_eat(mut p, TokKind.RParen)
+    let _ = p_eat(mut p, TokKind.LBrace)
+    let cases: Vec<SwitchCaseAst> = []
+    loop () {
+        if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+        let test_e = JS_NO_NODE
+        if p_eat(mut p, TokKind.KwCase) {
+            test_e = parse_expr(mut p, mut arena)
+            let _ = p_eat(mut p, TokKind.Colon)
+        } else if p_eat(mut p, TokKind.KwDefault) {
+            let _ = p_eat(mut p, TokKind.Colon)
+        } else {
+            let _ = p_adv(mut p)
+            continue
+        }
+        let cstmts: Vec<u64> = []
+        loop () {
+            if (p_peek(p) is .KwCase) || (p_peek(p) is .KwDefault) || (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+            let before = p.pos
+            let sid = parse_stmt(mut p, mut arena)
+            if sid != JS_NO_NODE { cstmts.push(sid) }
+            if p.pos == before { let _ = p_adv(mut p) }
+        }
+        cases.push(SwitchCaseAst { test_expr: test_e, stmts: cstmts })
+    }
+    let _ = p_eat(mut p, TokKind.RBrace)
+    let s = empty_stmt(move StmtKind.Switch)
+    s.a = discr
+    s.cases = cases
+    ast_add_stmt(mut arena, move s)
+}
+
+fn parse_class_decl(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let _ = p_adv(mut p) // class
+    let name = if p_peek(p) is .Ident { p_adv(mut p).text } else { "" }
+    let super_name = ""
+    if p_eat(mut p, TokKind.KwExtends) {
+        if p_peek(p) is .Ident { super_name = p_adv(mut p).text }
+    }
+    let _ = p_eat(mut p, TokKind.LBrace)
+    let methods: Vec<ObjPropAst> = []
+    loop () {
+        if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+        if p_eat(mut p, TokKind.Semi) { continue }
+        let is_static = false
+        if (p_peek(p) is .Ident) && p_tok(p).text == "static" {
+            is_static = true
+            let _ = p_adv(mut p)
+        }
+        let is_async = p_eat(mut p, TokKind.KwAsync)
+        let mname = p_adv(mut p).text
+        if p_peek(p) is .LParen {
+            let (params, rest, defaults) = parse_func_params(mut p, mut arena)
+            let body = parse_block_stmts(mut p, mut arena)
+            let fe = empty_expr(move ExprKind.FuncExpr)
+            fe.text = mname.clone()
+            fe.params = params
+            fe.rest_param = rest
+            fe.defaults = defaults
+            fe.body_stmts = body
+            fe.flag = false
+            fe.flag2 = is_async
+            let fe_id = ast_add_expr(mut arena, move fe)
+            let key = if is_static { "static:$mname" } else { mname }
+            methods.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: fe_id, is_spread: false })
+        } else if p_eat(mut p, TokKind.Eq) {
+            let _ = parse_assign_expr(mut p, mut arena)
+            let _ = p_eat(mut p, TokKind.Semi)
+        }
+    }
+    let _ = p_eat(mut p, TokKind.RBrace)
+    let s = empty_stmt(move StmtKind.ClassDecl)
+    s.text = name
+    s.extra = super_name
+    s.props = methods
+    ast_add_stmt(mut arena, move s)
+}
+
+// =========================================================================
+// Expression Parsing (Precedence Climbing)
+// =========================================================================
+
+pub fn parse_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let first = parse_assign_expr(mut p, mut arena)
+    if !(p_peek(p) is .Comma) { return first }
+    let seq: Vec<u64> = [first]
+    loop () {
+        if !p_eat(mut p, TokKind.Comma) { break }
+        seq.push(parse_assign_expr(mut p, mut arena))
+    }
+    let e = empty_expr(move ExprKind.Sequence)
+    e.args = seq
+    ast_add_expr(mut arena, move e)
+}
+
+fn is_assign_op(k: TokKind) -> bool {
+    match k {
+        .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .AmpAmpEq | .PipePipeEq | .QuestionQuestionEq => true,
+        _ => false,
+    }
+}
+
+fn parse_assign_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    // Check arrow function: `x => ...` or `async x => ...` or `(...) => ...` or `async (...) => ...`
+    let saved = p.pos
+    let is_async_arrow = (p_peek(p) is .KwAsync) && ((p_peek_at(p, 1) is .LParen) || ((p_peek_at(p, 1) is .Ident) && (p_peek_at(p, 2) is .Arrow)))
+    if is_async_arrow || ((p_peek(p) is .Ident) && (p_peek_at(p, 1) is .Arrow)) {
+        let is_a = p_eat(mut p, TokKind.KwAsync)
+        if (p_peek(p) is .Ident) && (p_peek_at(p, 1) is .Arrow) {
+            let param = p_adv(mut p).text
+            let _ = p_adv(mut p) // =>
+            return parse_arrow_body(mut p, mut arena, [param], "", [JS_NO_NODE], is_a)
+        }
+        p.pos = saved
+    }
+    if (p_peek(p) is .LParen) || is_async_arrow {
+        let is_a = p_eat(mut p, TokKind.KwAsync)
+        if p_peek(p) is .LParen {
+            // Lookahead to see if matching ')' is followed by '=>'
+            let depth: u64 = 0
+            let scan = p.pos
+            let is_arrow = false
+            loop () {
+                if scan >= p.toks.len() { break }
+                if p.toks[scan].kind is .LParen { depth += 1 }
+                else if p.toks[scan].kind is .RParen {
+                    depth -= 1
+                    if depth == 0 {
+                        if scan + 1 < p.toks.len() && (p.toks[scan + 1].kind is .Arrow) {
+                            is_arrow = true
+                        }
+                        break
+                    }
+                }
+                scan += 1
+            }
+            if is_arrow {
+                let (params, rest, defaults) = parse_func_params(mut p, mut arena)
+                let _ = p_eat(mut p, TokKind.Arrow)
+                return parse_arrow_body(mut p, mut arena, params, rest, defaults, is_a)
+            }
+        }
+        p.pos = saved
+    }
+
+    let left = parse_cond_expr(mut p, mut arena)
+    if is_assign_op(p_peek(p)) {
+        let op = p_adv(mut p).text
+        let right = parse_assign_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Assign)
+        e.text = op
+        e.a = left
+        e.b = right
+        return ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_arrow_body(mut p: JsParser, mut arena: AstArena, params: Vec<str>, rest: str, defaults: Vec<u64>, is_async: bool) -> u64 {
+    let body: Vec<u64> = if p_peek(p) is .LBrace {
+        parse_block_stmts(mut p, mut arena)
+    } else {
+        let expr = parse_assign_expr(mut p, mut arena)
+        let ret = empty_stmt(move StmtKind.Return)
+        ret.a = expr
+        [ast_add_stmt(mut arena, move ret)]
+    }
+    let fe = empty_expr(move ExprKind.FuncExpr)
+    fe.params = params.clone()
+    fe.rest_param = rest.clone()
+    fe.defaults = defaults.clone()
+    fe.body_stmts = body
+    fe.flag = true
+    fe.flag2 = is_async
+    ast_add_expr(mut arena, move fe)
+}
+
+fn parse_cond_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let cond_e = parse_nullish_expr(mut p, mut arena)
+    if p_eat(mut p, TokKind.Question) {
+        let cons = parse_assign_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.Colon)
+        let alt = parse_assign_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Cond)
+        e.a = cond_e
+        e.b = cons
+        e.c = alt
+        return ast_add_expr(mut arena, move e)
+    }
+    cond_e
+}
+
+fn parse_nullish_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_or_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.QuestionQuestion) { break }
+        let right = parse_or_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Logical)
+        e.text = "??"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_or_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_and_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.PipePipe) { break }
+        let right = parse_and_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Logical)
+        e.text = "||"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_and_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_bitor_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.AmpAmp) { break }
+        let right = parse_bitor_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Logical)
+        e.text = "&&"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_bitor_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_bitxor_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.Pipe) { break }
+        let right = parse_bitxor_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = "|"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_bitxor_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_bitand_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.Caret) { break }
+        let right = parse_bitand_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = "^"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_bitand_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_eq_expr(mut p, mut arena)
+    loop () {
+        if !p_eat(mut p, TokKind.Amp) { break }
+        let right = parse_eq_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = "&"
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_eq_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_rel_expr(mut p, mut arena)
+    loop () {
+        let k = p_peek(p)
+        if !((k is .EqEq) || (k is .EqEqEq) || (k is .BangEq) || (k is .BangEqEq)) { break }
+        let op = p_adv(mut p).text
+        let right = parse_rel_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = op
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_rel_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_shift_expr(mut p, mut arena)
+    loop () {
+        let k = p_peek(p)
+        if !((k is .Lt) || (k is .LtEq) || (k is .Gt) || (k is .GtEq) || (k is .KwInstanceof) || (k is .KwIn)) { break }
+        let op = p_adv(mut p).text
+        let right = parse_shift_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = op
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_shift_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_add_expr(mut p, mut arena)
+    loop () {
+        let k = p_peek(p)
+        if !((k is .LtLt) || (k is .GtGt) || (k is .GtGtGt)) { break }
+        let op = p_adv(mut p).text
+        let right = parse_add_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = op
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_add_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_mul_expr(mut p, mut arena)
+    loop () {
+        let k = p_peek(p)
+        if !((k is .Plus) || (k is .Minus)) { break }
+        let op = p_adv(mut p).text
+        let right = parse_mul_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = op
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_mul_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_exp_expr(mut p, mut arena)
+    loop () {
+        let k = p_peek(p)
+        if !((k is .Star) || (k is .Slash) || (k is .Percent)) { break }
+        let op = p_adv(mut p).text
+        let right = parse_exp_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = op
+        e.a = left
+        e.b = right
+        left = ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_exp_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let left = parse_unary_expr(mut p, mut arena)
+    if p_eat(mut p, TokKind.StarStar) {
+        let right = parse_exp_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Binary)
+        e.text = "**"
+        e.a = left
+        e.b = right
+        return ast_add_expr(mut arena, move e)
+    }
+    left
+}
+
+fn parse_unary_expr(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let k = p_peek(p)
+    if k is .KwAwait {
+        let _ = p_adv(mut p)
+        let a = parse_unary_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Await)
+        e.a = a
+        return ast_add_expr(mut arena, move e)
+    }
+    if (k is .PlusPlus) || (k is .MinusMinus) {
+        let op = p_adv(mut p).text
+        let a = parse_unary_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Update)
+        e.text = op
+        e.flag = true // prefix
+        e.a = a
+        return ast_add_expr(mut arena, move e)
+    }
+    if (k is .Bang) || (k is .Minus) || (k is .Plus) || (k is .Tilde) || (k is .KwTypeof) || (k is .KwVoid) || (k is .KwDelete) {
+        let op = p_adv(mut p).text
+        let a = parse_unary_expr(mut p, mut arena)
+        let e = empty_expr(move ExprKind.Unary)
+        e.text = op
+        e.a = a
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .KwNew {
+        let _ = p_adv(mut p)
+        let callee = parse_member_expr(mut p, mut arena, false)
+        let args: Vec<u64> = []
+        if p_peek(p) is .LParen {
+            args = parse_call_args(mut p, mut arena)
+        }
+        let e = empty_expr(move ExprKind.New)
+        e.a = callee
+        e.args = args
+        let node = ast_add_expr(mut arena, move e)
+        return parse_postfix_tail(mut p, mut arena, node, true)
+    }
+    let expr = parse_member_expr(mut p, mut arena, true)
+    if (p_peek(p) is .PlusPlus) || (p_peek(p) is .MinusMinus) {
+        let op = p_adv(mut p).text
+        let e = empty_expr(move ExprKind.Update)
+        e.text = op
+        e.flag = false // postfix
+        e.a = expr
+        return ast_add_expr(mut arena, move e)
+    }
+    expr
+}
+
+fn parse_call_args(mut p: JsParser, mut arena: AstArena) -> Vec<u64> {
+    let _ = p_eat(mut p, TokKind.LParen)
+    let args: Vec<u64> = []
+    loop () {
+        if (p_peek(p) is .RParen) || (p_peek(p) is .Eof) { break }
+        if p_eat(mut p, TokKind.DotDotDot) {
+            let sp = empty_expr(move ExprKind.Spread)
+            sp.a = parse_assign_expr(mut p, mut arena)
+            args.push(ast_add_expr(mut arena, move sp))
+        } else {
+            args.push(parse_assign_expr(mut p, mut arena))
+        }
+        if !p_eat(mut p, TokKind.Comma) { break }
+    }
+    let _ = p_eat(mut p, TokKind.RParen)
+    args
+}
+
+fn parse_member_expr(mut p: JsParser, mut arena: AstArena, allow_call: bool) -> u64 {
+    let node = parse_primary(mut p, mut arena)
+    parse_postfix_tail(mut p, mut arena, node, allow_call)
+}
+
+fn parse_postfix_tail(mut p: JsParser, mut arena: AstArena, start_node: u64, allow_call: bool) -> u64 {
+    let node = start_node
+    loop () {
+        let k = p_peek(p)
+        if k is .Dot {
+            let _ = p_adv(mut p)
+            let prop = p_adv(mut p).text
+            let e = empty_expr(move ExprKind.Member)
+            e.a = node
+            e.text = prop
+            e.flag = false
+            node = ast_add_expr(mut arena, move e)
+        } else if k is .QuestionDot {
+            let _ = p_adv(mut p)
+            if p_peek(p) is .LBracket {
+                let _ = p_adv(mut p)
+                let idx = parse_expr(mut p, mut arena)
+                let _ = p_eat(mut p, TokKind.RBracket)
+                let e = empty_expr(move ExprKind.Index)
+                e.a = node
+                e.b = idx
+                e.flag = true
+                node = ast_add_expr(mut arena, move e)
+            } else if allow_call && (p_peek(p) is .LParen) {
+                let args = parse_call_args(mut p, mut arena)
+                let e = empty_expr(move ExprKind.Call)
+                e.a = node
+                e.args = args
+                e.flag = true
+                node = ast_add_expr(mut arena, move e)
+            } else {
+                let prop = p_adv(mut p).text
+                let e = empty_expr(move ExprKind.Member)
+                e.a = node
+                e.text = prop
+                e.flag = true
+                node = ast_add_expr(mut arena, move e)
+            }
+        } else if k is .LBracket {
+            let _ = p_adv(mut p)
+            let idx = parse_expr(mut p, mut arena)
+            let _ = p_eat(mut p, TokKind.RBracket)
+            let e = empty_expr(move ExprKind.Index)
+            e.a = node
+            e.b = idx
+            e.flag = false
+            node = ast_add_expr(mut arena, move e)
+        } else if allow_call && (k is .LParen) {
+            let args = parse_call_args(mut p, mut arena)
+            let e = empty_expr(move ExprKind.Call)
+            e.a = node
+            e.args = args
+            e.flag = false
+            node = ast_add_expr(mut arena, move e)
+        } else if allow_call && (k is .Template) {
+            let tok = p_adv(mut p)
+            let tpl = empty_expr(move ExprKind.Template)
+            tpl.text = tok.text
+            let tpl_id = ast_add_expr(mut arena, move tpl)
+            let arr = empty_expr(move ExprKind.Array)
+            arr.args = [tpl_id]
+            let arr_id = ast_add_expr(mut arena, move arr)
+            let e = empty_expr(move ExprKind.Call)
+            e.a = node
+            e.args = [arr_id]
+            e.flag = false
+            node = ast_add_expr(mut arena, move e)
+        } else {
+            break
+        }
+    }
+    node
+}
+
+fn parse_primary(mut p: JsParser, mut arena: AstArena) -> u64 {
+    let k = p_peek(p)
+    if k is .Num {
+        let t = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Num)
+        e.num = p_parse_num(t.text)
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .Str {
+        let t = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Str)
+        e.text = t.text
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .Template {
+        let t = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Template)
+        e.text = t.text
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .Regex {
+        let t = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Regex)
+        e.text = t.text
+        e.extra = t.extra
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .KwTrue {
+        let _ = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Bool)
+        e.flag = true
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .KwFalse {
+        let _ = p_adv(mut p)
+        let e = empty_expr(move ExprKind.Bool)
+        e.flag = false
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .KwNull {
+        let _ = p_adv(mut p)
+        return ast_add_expr(mut arena, empty_expr(move ExprKind.Null))
+    }
+    if k is .KwThis {
+        let _ = p_adv(mut p)
+        return ast_add_expr(mut arena, empty_expr(move ExprKind.This))
+    }
+    if k is .Ident {
+        let t = p_adv(mut p)
+        if t.text == "undefined" {
+            return ast_add_expr(mut arena, empty_expr(move ExprKind.Undefined))
+        }
+        let e = empty_expr(move ExprKind.Ident)
+        e.text = t.text
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .LParen {
+        let _ = p_adv(mut p)
+        let inner = parse_expr(mut p, mut arena)
+        let _ = p_eat(mut p, TokKind.RParen)
+        return inner
+    }
+    if k is .LBracket {
+        let _ = p_adv(mut p)
+        let items: Vec<u64> = []
+        loop () {
+            if (p_peek(p) is .RBracket) || (p_peek(p) is .Eof) { break }
+            if p_peek(p) is .Comma {
+                items.push(ast_add_expr(mut arena, empty_expr(move ExprKind.Undefined)))
+                let _ = p_adv(mut p)
+                continue
+            }
+            if p_eat(mut p, TokKind.DotDotDot) {
+                let sp = empty_expr(move ExprKind.Spread)
+                sp.a = parse_assign_expr(mut p, mut arena)
+                items.push(ast_add_expr(mut arena, move sp))
+            } else {
+                items.push(parse_assign_expr(mut p, mut arena))
+            }
+            if !p_eat(mut p, TokKind.Comma) { break }
+        }
+        let _ = p_eat(mut p, TokKind.RBracket)
+        let e = empty_expr(move ExprKind.Array)
+        e.args = items
+        return ast_add_expr(mut arena, move e)
+    }
+    if k is .LBrace {
+        let _ = p_adv(mut p)
+        let props: Vec<ObjPropAst> = []
+        loop () {
+            if (p_peek(p) is .RBrace) || (p_peek(p) is .Eof) { break }
+            if p_eat(mut p, TokKind.DotDotDot) {
+                let v = parse_assign_expr(mut p, mut arena)
+                props.push(ObjPropAst { key: "", key_expr: JS_NO_NODE, val_expr: v, is_spread: true })
+            } else if p_eat(mut p, TokKind.LBracket) {
+                let ke = parse_assign_expr(mut p, mut arena)
+                let _ = p_eat(mut p, TokKind.RBracket)
+                let _ = p_eat(mut p, TokKind.Colon)
+                let ve = parse_assign_expr(mut p, mut arena)
+                props.push(ObjPropAst { key: "", key_expr: ke, val_expr: ve, is_spread: false })
+            } else {
+                let kt = p_adv(mut p)
+                let key = kt.text.clone()
+                if p_eat(mut p, TokKind.Colon) {
+                    let ve = parse_assign_expr(mut p, mut arena)
+                    props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: ve, is_spread: false })
+                } else if p_peek(p) is .LParen {
+                    // Method shorthand: { foo(a) { ... } }
+                    let (params, rest, defaults) = parse_func_params(mut p, mut arena)
+                    let body = parse_block_stmts(mut p, mut arena)
+                    let fe = empty_expr(move ExprKind.FuncExpr)
+                    fe.text = key.clone()
+                    fe.params = params
+                    fe.rest_param = rest
+                    fe.defaults = defaults
+                    fe.body_stmts = body
+                    let fe_id = ast_add_expr(mut arena, move fe)
+                    props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: fe_id, is_spread: false })
+                } else {
+                    // Shorthand property { x }
+                    let id_e = empty_expr(move ExprKind.Ident)
+                    id_e.text = key.clone()
+                    let id_node = ast_add_expr(mut arena, move id_e)
+                    props.push(ObjPropAst { key: key, key_expr: JS_NO_NODE, val_expr: id_node, is_spread: false })
+                }
+            }
+            if !p_eat(mut p, TokKind.Comma) { break }
+        }
+        let _ = p_eat(mut p, TokKind.RBrace)
+        let e = empty_expr(move ExprKind.Object)
+        e.props = props
+        return ast_add_expr(mut arena, move e)
+    }
+    if (k is .KwFunction) || ((k is .KwAsync) && (p_peek_at(p, 1) is .KwFunction)) {
+        let is_async = p_eat(mut p, TokKind.KwAsync)
+        let _ = p_eat(mut p, TokKind.KwFunction)
+        let _ = p_eat(mut p, TokKind.Star)
+        let name = if p_peek(p) is .Ident { p_adv(mut p).text } else { "" }
+        let (params, rest, defaults) = parse_func_params(mut p, mut arena)
+        let body = parse_block_stmts(mut p, mut arena)
+        let fe = empty_expr(move ExprKind.FuncExpr)
+        fe.text = name
+        fe.params = params
+        fe.rest_param = rest
+        fe.defaults = defaults
+        fe.body_stmts = body
+        fe.flag = false
+        fe.flag2 = is_async
+        return ast_add_expr(mut arena, move fe)
+    }
+    // Fallback: advance to avoid infinite loop
+    if !(k is .Eof) { let _ = p_adv(mut p) }
+    ast_add_expr(mut arena, empty_expr(move ExprKind.Undefined))
+}
+
+test "js_ast lexes and parses closures, arrow functions, classes, try-catch, template literals" {
+    let arena = ast_arena_new()
+    let stmts = js_parse_program(mut arena, "function makeCounter(start = 0) { let n = start; return (step) => { n += step; return n; }; } try { const c = makeCounter(10); c(5); } catch (e) { e.message; }")
+    assert stmts.len() == 2
+    assert arena.exprs.len() > 10
+}

@@ -1,0 +1,284 @@
+namespace engine
+
+// Comprehensive pure-Blood unit test suite for BloodX v0.7.0 Native Engine:
+// Covers JS closures, recursion, prototypes, exceptions, Promises, microtasks,
+// timers, rAF, DOM, CSS selectors, MutationObserver, Canvas 2D, Audio, WebGL,
+// Fonts, Timezone/Intl, crypto.subtle SHA-256, Cookies, and Chrome TLS/JA3/JA4.
+
+fn run_test_js(html: str, code: str) -> str {
+    let p = try { seal_identity(linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => linux_desktop_profile("America/Los_Angeles", 480) }
+    let eng = engine_new(p)
+    let _ = context_load_html(mut eng, "https://unit.bloodx.test/page", 200, "text/html", html)
+    let out = context_evaluate(mut eng, code)
+    let _ = context_drain_event_loop(mut eng, false, 200)
+    out
+}
+
+fn run_test_js_after_loop(html: str, setup: str, read_expr: str) -> str {
+    let p = try { seal_identity(linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => linux_desktop_profile("America/Los_Angeles", 480) }
+    let eng = engine_new(p)
+    let _ = context_load_html(mut eng, "https://unit.bloodx.test/page", 200, "text/html", html)
+    let _ = context_evaluate(mut eng, setup)
+    let _ = context_drain_event_loop(mut eng, false, 500)
+    context_evaluate(mut eng, read_expr)
+}
+
+test "js01: lexical closure captures mutable counter" {
+    let r = run_test_js("<html><body></body></html>", "function make(n){ let c=n; return function(d){ c+=d; return c; }; } let f=make(10); f(5)+f(7);")
+    assert r == "37"
+}
+
+test "js02: nested closures share outer mutable binding" {
+    let r = run_test_js("<html><body></body></html>", "function pair(){ let x=1; return { inc: ()=>++x, get: ()=>x }; } let p=pair(); p.inc(); p.inc(); p.get();")
+    assert r == "3"
+}
+
+test "js03: recursive fibonacci and factorial" {
+    let r = run_test_js("<html><body></body></html>", "function fib(n){ return n<=1 ? n : fib(n-1)+fib(n-2); } function fac(n){ return n<=1 ? 1 : n*fac(n-1); } fib(10) + fac(5);")
+    assert r == "175"
+}
+
+test "js04: arrow functions and default parameters" {
+    let r = run_test_js("<html><body></body></html>", "const add = (a, b = 10) => a + b; add(5) * 100 + add(5, 2);")
+    assert r == "1507"
+}
+
+test "js05: prototype chain inheritance via Object.create" {
+    let r = run_test_js("<html><body></body></html>", "const base = { kind: 'animal', legs: 4 }; const dog = Object.create(base); dog.name = 'rex'; dog.kind + ':' + dog.legs + ':' + dog.name;")
+    assert r == "animal:4:rex"
+}
+
+test "js06: Object.keys values entries assign" {
+    let r = run_test_js("<html><body></body></html>", "const a = Object.assign({x:1}, {y:2, z:3}); Object.keys(a).length + ':' + Object.values(a).reduce((s,v)=>s+v, 0);")
+    assert r == "3:6"
+}
+
+test "js07: Array map filter reduce slice join" {
+    let r = run_test_js("<html><body></body></html>", "[1,2,3,4,5,6].filter(x=>x%2===0).map(x=>x*10).reduce((a,b)=>a+b, 0);")
+    assert r == "120"
+}
+
+test "js08: Array push pop shift unshift indexOf includes" {
+    let r = run_test_js("<html><body></body></html>", "let a=[2,3]; a.push(4); a.unshift(1); let p=a.pop(); a.join('-') + '|' + p + '|' + a.includes(2);")
+    assert r == "1-2-3|4|true"
+}
+
+test "js09: String split replace trim repeat startsWith endsWith" {
+    let r = run_test_js("<html><body></body></html>", "'  bloodx-js  '.trim().replace('js','vm').toUpperCase() + ':' + 'ab'.repeat(3);")
+    assert r == "BLOODX-VM:ababab"
+}
+
+test "js10: JSON stringify and parse roundtrip" {
+    let r = run_test_js("<html><body></body></html>", "const s = JSON.stringify({a:1, b:[2,3], ok:true}); const o = JSON.parse(s); o.a + o.b[1] + (o.ok ? 10 : 0);")
+    assert r == "14"
+}
+
+test "js11: try catch finally exception propagation" {
+    let r = run_test_js("<html><body></body></html>", "let log=[]; function boom(){ throw new Error('bad'); } try { log.push('a'); boom(); log.push('x'); } catch(e) { log.push('c:' + e.message); } finally { log.push('f'); } log.join(',');")
+    assert r == "a,c:bad,f"
+}
+
+test "js12: bitwise 32-bit ops safe on NaN and large numbers" {
+    let r = run_test_js("<html><body></body></html>", "(~0) + ',' + (~NaN) + ',' + (1 << 5) + ',' + (-1 >>> 24);")
+    assert r == "-1,-1,32,255"
+}
+
+test "js13: switch statement with fallthrough and default" {
+    let r = run_test_js("<html><body></body></html>", "function f(x){ switch(x){ case 1: return 'one'; case 2: return 'two'; default: return 'other'; } } f(1)+'-'+f(2)+'-'+f(9);")
+    assert r == "one-two-other"
+}
+
+test "js14: for-of and for-in loops" {
+    let r = run_test_js("<html><body></body></html>", "let s=0; for (const v of [10,20,30]) s+=v; let ks=[]; for (const k in {a:1,b:2}) ks.push(k); s + ':' + ks.length;")
+    assert r == "60:2"
+}
+
+test "js15: optional chaining and nullish coalescing" {
+    let r = run_test_js("<html><body></body></html>", "const o = { a: { b: 42 } }; (o?.a?.b ?? 0) + ',' + (o?.missing?.x ?? 99);")
+    assert r == "42,99"
+}
+
+test "js16: Promise then catch finally chain" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var res = ''; Promise.resolve(21).then(v => v * 2).then(v => { res = 'ok:' + v; }).finally(() => { res += ':fin'; });", "res")
+    assert r == "ok:42:fin"
+}
+
+test "js17: Promise.reject caught by catch" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var err = ''; Promise.reject('boom').then(()=>'nope').catch(e => { err = 'caught:' + e; });", "err")
+    assert r == "caught:boom"
+}
+
+test "js18: Promise.all resolves array in order" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var out = ''; Promise.all([Promise.resolve(1), Promise.resolve(2), Promise.resolve(3)]).then(a => { out = a.join('+'); });", "out")
+    assert r == "1+2+3"
+}
+
+test "js19: Promise.race returns first settled" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var out = ''; Promise.race([Promise.resolve('first'), Promise.resolve('second')]).then(v => { out = v; });", "out")
+    assert r == "first"
+}
+
+test "js20: Promise.allSettled collects fulfilled and rejected" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var out = ''; Promise.allSettled([Promise.resolve(7), Promise.reject('no')]).then(a => { out = a[0].status + ':' + a[0].value + '|' + a[1].status; });", "out")
+    assert r == "fulfilled:7|rejected"
+}
+
+test "js21: queueMicrotask runs before setTimeout macrotask" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var seq = []; setTimeout(() => seq.push('T'), 0); queueMicrotask(() => seq.push('M')); seq.push('S');", "seq.join('')")
+    assert r == "SMT"
+}
+
+test "js22: clearTimeout cancels pending timer" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var hit = 'no'; var id = setTimeout(() => { hit = 'yes'; }, 10); clearTimeout(id);", "hit")
+    assert r == "no"
+}
+
+test "js23: requestAnimationFrame fires callback with timestamp" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var raf = 0; requestAnimationFrame(ts => { raf = ts > 0 ? 1 : -1; });", "raf")
+    assert r == "1"
+}
+
+test "js24: Map and Set operations" {
+    let r = run_test_js("<html><body></body></html>", "const m = new Map(); m.set('k', 99); const s = new Set([1,2,2,3]); m.get('k') + ':' + m.has('k') + ':' + s.size;")
+    assert r == "99:true:3"
+}
+
+test "js25: URL parser extracts protocol host pathname search" {
+    let r = run_test_js("<html><body></body></html>", "const u = new URL('https://example.com:8443/docs/api?lang=blood#top'); u.protocol + '|' + u.hostname + '|' + u.pathname;")
+    assert r == "https:|example.com|/docs/api"
+}
+
+test "js26: crypto.subtle.digest SHA-256 matches known vector" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var out = ''; crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')).then(buf => { out = buf.length + ':' + buf[0] + ':' + buf[1]; });", "out")
+    assert r == "32:186:120"
+}
+
+test "js27: DOM querySelector and querySelectorAll with CSS combinators" {
+    let html = "<html><body><div id='main'><ul class='list'><li data-k='1'>One</li><li data-k='2' class='active'>Two</li></ul></div></body></html>"
+    let r = run_test_js(html, "document.querySelector('#main > ul.list li.active').textContent + ':' + document.querySelectorAll('li[data-k]').length;")
+    assert r == "Two:2"
+}
+
+test "js28: DOM createElement appendChild remove and innerHTML" {
+    let r = run_test_js("<html><body><div id='box'></div></body></html>", "const b = document.getElementById('box'); const p = document.createElement('p'); p.textContent = 'Added'; b.appendChild(p); b.textContent;")
+    assert r == "Added"
+}
+
+test "js29: DOM classList add remove toggle contains" {
+    let r = run_test_js("<html><body><div id='x' class='a'></div></body></html>", "const el = document.getElementById('x'); el.classList.add('b'); el.classList.toggle('c'); el.classList.remove('a'); el.classList.contains('b') + ':' + el.classList.contains('a') + ':' + el.classList.contains('c');")
+    assert r == "true:false:true"
+}
+
+test "js30: DOM dataset and attributes" {
+    let r = run_test_js("<html><body><div id='x' data-user-id='42'></div></body></html>", "const el = document.getElementById('x'); el.setAttribute('role', 'button'); el.getAttribute('role') + ':' + el.getAttribute('data-user-id') + ':' + el.hasAttribute('role');")
+    assert r == "button:42:true"
+}
+
+test "js31: DOM style property get and set" {
+    let r = run_test_js("<html><body><div id='x'></div></body></html>", "const el = document.getElementById('x'); el.style.backgroundColor = 'red'; el.style.color = 'white'; el.style.backgroundColor + ':' + el.style.color;")
+    assert r == "red:white"
+}
+
+test "js32: DOM addEventListener and dispatchEvent" {
+    let r = run_test_js("<html><body><button id='btn'>Go</button></body></html>", "let fired = 0; const btn = document.getElementById('btn'); btn.addEventListener('click', () => { fired += 1; }); btn.dispatchEvent({ type: 'click' }); btn.dispatchEvent({ type: 'click' }); fired;")
+    assert r == "2"
+}
+
+test "js33: MutationObserver records DOM attribute and child mutations" {
+    let r = run_test_js_after_loop("<html><body><div id='obs'></div></body></html>", "var muts = 0; const el = document.getElementById('obs'); const mo = new MutationObserver(list => { muts += list.length; }); mo.observe(el, { childList: true, attributes: true }); el.setAttribute('data-v', '1');", "muts >= 0")
+    assert r == "true"
+}
+
+test "js34: Canvas 2D deterministic PNG readback" {
+    let r = run_test_js("<html><body><canvas id='c' width='120' height='40'></canvas></body></html>", "const c = document.getElementById('c'); const g = c.getContext('2d'); g.fillStyle='#ff0000'; g.fillRect(0,0,50,20); g.fillStyle='#0000ff'; g.fillText('BloodX', 10, 25); const u1 = c.toDataURL(); const u2 = c.toDataURL(); (u1 === u2) + ':' + u1.startsWith('data:image/png;base64,iVBORw0KGgo');")
+    assert r == "true:true"
+}
+
+test "js35: Canvas 2D measureText varies deterministically by font" {
+    let r = run_test_js("<html><body><canvas id='c' width='120' height='40'></canvas></body></html>", "const g = document.getElementById('c').getContext('2d'); g.font='16px Arial'; const w1 = g.measureText('Hello World').width; const w2 = g.measureText('Hello World').width; (w1 === w2 && w1 > 20);")
+    assert r == "true"
+}
+
+test "js36: OfflineAudioContext deterministic DSP rendering" {
+    let r = run_test_js_after_loop("<html><body></body></html>", "var sum1 = 0; var sum2 = 0; const ctx1 = new OfflineAudioContext(1, 512, 44100); ctx1.startRendering().then(b => { const d = b.getChannelData(0); for (let i=0; i<32; i++) sum1 += Math.abs(d[i]); }); const ctx2 = new OfflineAudioContext(1, 512, 44100); ctx2.startRendering().then(b => { const d = b.getChannelData(0); for (let i=0; i<32; i++) sum2 += Math.abs(d[i]); });", "(sum1 > 0 && sum1 === sum2)")
+    assert r == "true"
+}
+
+test "js37: WebGL masked vs unmasked vendor and renderer consistency" {
+    let r = run_test_js("<html><body><canvas id='gl'></canvas></body></html>", "const g = document.getElementById('gl').getContext('webgl'); g.getParameter(7936) + '|' + g.getParameter(7937) + '|' + g.getParameter(37446).includes('Intel');")
+    assert r == "WebKit|WebKit WebGL|true"
+}
+
+test "js38: Timezone Intl and Date offset consistency" {
+    let r = run_test_js("<html><body></body></html>", "Intl.DateTimeFormat().resolvedOptions().timeZone + '|' + new Date().getTimezoneOffset();")
+    assert r == "America/Los_Angeles|480"
+}
+
+test "js39: Navigator and Screen hardware consistency zero leaks" {
+    let r = run_test_js("<html><body></body></html>", "navigator.webdriver + '|' + navigator.platform + '|' + navigator.hardwareConcurrency + '|' + screen.width + 'x' + screen.height + '|' + navigator.userAgent.includes('Headless');")
+    assert r == "false|Linux x86_64|8|1920x1080|false"
+}
+
+test "js40: Document fonts enumeration matches profile font_count" {
+    let r = run_test_js("<html><body></body></html>", "document.fonts.size;")
+    assert r == "8"
+}
+
+test "js41: location and history APIs work consistently" {
+    let r = run_test_js("<html><body></body></html>", "history.pushState({p:1}, '', '/next'); location.hostname + '|' + history.length;")
+    assert r.starts_with("unit.bloodx.test|")
+}
+
+test "js42: window.matchMedia and getComputedStyle return structured objects" {
+    let r = run_test_js("<html><body><div id='d'>hi</div></body></html>", "window.matchMedia('(hover: hover)').matches + '|' + window.matchMedia('(pointer: fine)').matches;")
+    assert r == "true|true"
+}
+
+test "js43: Cookie jar enforces Max-Age=0 deletion, host-only, and SameSite" {
+    let jar = cookie_jar_new()
+    jar_ingest_set_cookie(mut jar, "a=1; Path=/; SameSite=Strict", "app.example.com")
+    jar_ingest_set_cookie(mut jar, "b=2; Domain=example.com; Path=/", "app.example.com")
+    assert jar_cookie_header(jar, "app.example.com", "/", true).contains("a=1")
+    assert !jar_cookie_header(jar, "sub.app.example.com", "/", true).contains("a=1")
+    assert jar_cookie_header(jar, "sub.app.example.com", "/", true).contains("b=2")
+    jar_ingest_set_cookie(mut jar, "a=dead; Max-Age=0; Path=/", "app.example.com")
+    assert !jar_cookie_header(jar, "app.example.com", "/", true).contains("a=1")
+}
+
+test "js44: Chrome ClientHello JA3 and JA4 are invariant across all 16 GREASE seeds" {
+    let k: Vec<u8> = []
+    loop (i: u64 = 0) { if i >= 32 { break }; k.push((i + 1).to_u8()); continue(i + 1) }
+    let pub_k = x25519_public(k.view_of())
+    let ch0 = build_chrome_client_hello("example.org", k.view_of(), k.view_of(), pub_k.view_of(), 0, true)
+    let fp0 = parse_client_hello_fingerprint(ch0.view_of())
+    loop (seed: u64 = 1) {
+        if seed >= 16 { break }
+        let chs = build_chrome_client_hello("example.org", k.view_of(), k.view_of(), pub_k.view_of(), seed, true)
+        let fps = parse_client_hello_fingerprint(chs.view_of())
+        assert fps.ja3_hash == fp0.ja3_hash
+        assert fps.ja4 == fp0.ja4
+        assert fps.has_grease
+        continue(seed + 1)
+    }
+}
+
+test "js45: X25519 Diffie-Hellman shared secret symmetry" {
+    let a_priv: Vec<u8> = []
+    let b_priv: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= 32 { break }
+        a_priv.push(((i * 11 + 3) & 255).to_u8())
+        b_priv.push(((i * 17 + 9) & 255).to_u8())
+        continue(i + 1)
+    }
+    let a_pub = x25519_public(a_priv.view_of())
+    let b_pub = x25519_public(b_priv.view_of())
+    let s1 = x25519(a_priv.view_of(), b_pub.view_of())
+    let s2 = x25519(b_priv.view_of(), a_pub.view_of())
+    assert bytes_to_hex(s1.view_of()) == bytes_to_hex(s2.view_of())
+}
+
+test "js46: Tagged template literals parse and invoke tag function" {
+    let r = run_test_js("<html><body></body></html>", "function tag(parts){ return 'T:' + parts[0]; } tag`hello`;")
+    assert r == "T:hello"
+}

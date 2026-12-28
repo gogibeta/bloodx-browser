@@ -1,0 +1,627 @@
+namespace engine
+
+// BloodX Native DOM Operations & CSS Selector Engine (pure Blood, caps: []).
+// Full live DOM manipulation for the Blood JS engine:
+// createElement, createTextNode, appendChild, insertBefore, removeChild, remove,
+// setAttribute/getAttribute/removeAttribute/hasAttribute, classList, dataset, style,
+// textContent, innerHTML/outerHTML, querySelector, querySelectorAll (compound + combinators).
+
+pub fn dom_create_element(mut doc: DomDocument, tag_name: str) -> u64 {
+    let t = ascii_lower(tag_name.trim())
+    let nid = doc.nodes.len()
+    let rnum: u64 = 0
+    if t == "a" || t == "button" || t == "input" || t == "select" || t == "textarea" {
+        rnum = doc.interactive_ids.len() + 1
+        doc.interactive_ids.push(nid)
+    }
+    doc.nodes.push(DomNode {
+        id: nid,
+        parent: -1,
+        tag: t,
+        text: "",
+        attrs: [],
+        children: [],
+        ref_num: rnum,
+        checked: false,
+        value: "",
+    })
+    nid
+}
+
+pub fn dom_create_text_node(mut doc: DomDocument, text: str) -> u64 {
+    let nid = doc.nodes.len()
+    doc.nodes.push(DomNode {
+        id: nid,
+        parent: -1,
+        tag: "#text",
+        text: text.clone(),
+        attrs: [],
+        children: [],
+        ref_num: 0,
+        checked: false,
+        value: "",
+    })
+    nid
+}
+
+pub fn dom_remove_from_parent(mut doc: DomDocument, child_id: u64) {
+    if child_id >= doc.nodes.len() { return }
+    let pid = doc.nodes[child_id].parent
+    if pid < 0 || pid.to_u64() >= doc.nodes.len() { return }
+    let pu = pid.to_u64()
+    let kept: Vec<u64> = []
+    loop (i: u64 = 0) {
+        if i >= doc.nodes[pu].children.len() { break }
+        if doc.nodes[pu].children[i] != child_id {
+            kept.push(doc.nodes[pu].children[i])
+        }
+        continue(i + 1)
+    }
+    doc.nodes[pu].children = kept
+    doc.nodes[child_id].parent = -1
+}
+
+pub fn dom_append_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> u64 {
+    if parent_id >= doc.nodes.len() || child_id >= doc.nodes.len() { return child_id }
+    // If child is a document fragment (#fragment), move all its children
+    if doc.nodes[child_id].tag == "#fragment" {
+        let kids = doc.nodes[child_id].children.clone()
+        doc.nodes[child_id].children = []
+        loop (i: u64 = 0) {
+            if i >= kids.len() { break }
+            let _ = dom_append_child(mut doc, parent_id, kids[i])
+            continue(i + 1)
+        }
+        return child_id
+    }
+    dom_remove_from_parent(mut doc, child_id)
+    doc.nodes[parent_id].children.push(child_id)
+    doc.nodes[child_id].parent = parent_id.to_i64()
+    child_id
+}
+
+pub fn dom_insert_before(mut doc: DomDocument, parent_id: u64, new_child: u64, ref_child: i64) -> u64 {
+    if parent_id >= doc.nodes.len() || new_child >= doc.nodes.len() { return new_child }
+    if ref_child < 0 { return dom_append_child(mut doc, parent_id, new_child) }
+    dom_remove_from_parent(mut doc, new_child)
+    let ru = ref_child.to_u64()
+    let out: Vec<u64> = []
+    let inserted = false
+    loop (i: u64 = 0) {
+        if i >= doc.nodes[parent_id].children.len() { break }
+        let c = doc.nodes[parent_id].children[i]
+        if c == ru && !inserted {
+            out.push(new_child)
+            inserted = true
+        }
+        out.push(c)
+        continue(i + 1)
+    }
+    if !inserted { out.push(new_child) }
+    doc.nodes[parent_id].children = out
+    doc.nodes[new_child].parent = parent_id.to_i64()
+    new_child
+}
+
+pub fn dom_remove_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> u64 {
+    if parent_id >= doc.nodes.len() || child_id >= doc.nodes.len() { return child_id }
+    if doc.nodes[child_id].parent == parent_id.to_i64() {
+        dom_remove_from_parent(mut doc, child_id)
+    }
+    child_id
+}
+
+pub fn dom_set_attr(mut doc: DomDocument, nid: u64, name: str, val: str) {
+    if nid >= doc.nodes.len() { return }
+    let k = ascii_lower(name.trim())
+    if k == "value" { doc.nodes[nid].value = val.clone() }
+    if k == "checked" { doc.nodes[nid].checked = true }
+    loop (i: u64 = 0) {
+        if i >= doc.nodes[nid].attrs.len() { break }
+        if doc.nodes[nid].attrs[i].name == k {
+            doc.nodes[nid].attrs[i].value = val.clone()
+            return
+        }
+        continue(i + 1)
+    }
+    doc.nodes[nid].attrs.push(DomAttr { name: k, value: val.clone() })
+}
+
+pub fn dom_has_attr(doc: DomDocument, nid: u64, name: str) -> bool {
+    if nid >= doc.nodes.len() { return false }
+    let k = ascii_lower(name.trim())
+    loop (i: u64 = 0) {
+        if i >= doc.nodes[nid].attrs.len() { break }
+        if doc.nodes[nid].attrs[i].name == k { return true }
+        continue(i + 1)
+    }
+    false
+}
+
+pub fn dom_remove_attr(mut doc: DomDocument, nid: u64, name: str) {
+    if nid >= doc.nodes.len() { return }
+    let k = ascii_lower(name.trim())
+    let kept: Vec<DomAttr> = []
+    loop (i: u64 = 0) {
+        if i >= doc.nodes[nid].attrs.len() { break }
+        if doc.nodes[nid].attrs[i].name != k {
+            kept.push(doc.nodes[nid].attrs[i].clone())
+        }
+        continue(i + 1)
+    }
+    doc.nodes[nid].attrs = kept
+}
+
+pub fn dom_set_text_content(mut doc: DomDocument, nid: u64, text: str) {
+    if nid >= doc.nodes.len() { return }
+    if doc.nodes[nid].tag == "#text" {
+        doc.nodes[nid].text = text.clone()
+        return
+    }
+    doc.nodes[nid].children = []
+    if !text.is_empty() {
+        let tid = dom_create_text_node(mut doc, text)
+        let _ = dom_append_child(mut doc, nid, tid)
+    }
+}
+
+pub fn dom_set_inner_html(mut doc: DomDocument, nid: u64, frag_html: str) {
+    if nid >= doc.nodes.len() { return }
+    doc.nodes[nid].children = []
+    if frag_html.is_empty() { return }
+    let frag = parse_html_dom(doc.url, frag_html)
+    // Copy nodes from frag into doc, offsetting IDs
+    let offset = doc.nodes.len()
+    // Node 0 of frag is #document; copy nodes 1..frag.nodes.len()
+    loop (i: u64 = 1) {
+        if i >= frag.nodes.len() { break }
+        let fn_node = frag.nodes[i].clone()
+        let new_id = offset + (i - 1)
+        let new_parent = if fn_node.parent <= 0 { nid.to_i64() } else { (offset + (fn_node.parent.to_u64() - 1)).to_i64() }
+        let new_children: Vec<u64> = []
+        loop (ci: u64 = 0) {
+            if ci >= fn_node.children.len() { break }
+            new_children.push(offset + (fn_node.children[ci] - 1))
+            continue(ci + 1)
+        }
+        doc.nodes.push(DomNode {
+            id: new_id,
+            parent: new_parent,
+            tag: fn_node.tag,
+            text: fn_node.text,
+            attrs: fn_node.attrs,
+            children: new_children,
+            ref_num: 0,
+            checked: fn_node.checked,
+            value: fn_node.value,
+        })
+        if fn_node.parent == 0 {
+            doc.nodes[nid].children.push(new_id)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn dom_serialize_node(doc: DomDocument, nid: u64, mut out: std.bytes.Bytes, depth: u64) {
+    if nid >= doc.nodes.len() || depth > 48 { return }
+    let nd = doc.nodes[nid]
+    if nd.tag == "#text" {
+        out.push_str(nd.text)
+        return
+    }
+    if nd.tag == "#document" || nd.tag == "#fragment" {
+        loop (i: u64 = 0) {
+            if i >= nd.children.len() { break }
+            dom_serialize_node(doc, nd.children[i], mut out, depth + 1)
+            continue(i + 1)
+        }
+        return
+    }
+    out.push_str("<${nd.tag}")
+    loop (ai: u64 = 0) {
+        if ai >= nd.attrs.len() { break }
+        out.push_str(" ${nd.attrs[ai].name}=\"${nd.attrs[ai].value}\"")
+        continue(ai + 1)
+    }
+    out.push_str(">")
+    let is_v = nd.tag == "br" || nd.tag == "hr" || nd.tag == "img" || nd.tag == "input" || nd.tag == "meta" || nd.tag == "link"
+    if !is_v {
+        loop (ci: u64 = 0) {
+            if ci >= nd.children.len() { break }
+            dom_serialize_node(doc, nd.children[ci], mut out, depth + 1)
+            continue(ci + 1)
+        }
+        out.push_str("</${nd.tag}>")
+    }
+}
+
+pub fn dom_get_inner_html(doc: DomDocument, nid: u64) -> str {
+    if nid >= doc.nodes.len() { return "" }
+    let out = std.bytes.Bytes.new()
+    let kids = doc.nodes[nid].children
+    loop (i: u64 = 0) {
+        if i >= kids.len() { break }
+        dom_serialize_node(doc, kids[i], mut out, 0)
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn dom_get_outer_html(doc: DomDocument, nid: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    dom_serialize_node(doc, nid, mut out, 0)
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// classList helpers
+pub fn dom_class_tokens(doc: DomDocument, nid: u64) -> Vec<str> {
+    if nid >= doc.nodes.len() { return [] }
+    let raw = node_attr(doc.nodes[nid], "class")
+    let parts = raw.split(" ")
+    let out: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let t = parts[i].trim()
+        if !t.is_empty() { out.push(t) }
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn dom_class_contains(doc: DomDocument, nid: u64, cls: str) -> bool {
+    let toks = dom_class_tokens(doc, nid)
+    loop (i: u64 = 0) {
+        if i >= toks.len() { break }
+        if toks[i] == cls { return true }
+        continue(i + 1)
+    }
+    false
+}
+
+pub fn dom_class_add(mut doc: DomDocument, nid: u64, cls: str) {
+    let c = cls.trim()
+    if c.is_empty() || dom_class_contains(doc, nid, c) { return }
+    let toks = dom_class_tokens(doc, nid)
+    toks.push(c)
+    dom_set_attr(mut doc, nid, "class", std.text.join(toks, " "))
+}
+
+pub fn dom_class_remove(mut doc: DomDocument, nid: u64, cls: str) {
+    let toks = dom_class_tokens(doc, nid)
+    let out: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= toks.len() { break }
+        if toks[i] != cls { out.push(toks[i].clone()) }
+        continue(i + 1)
+    }
+    dom_set_attr(mut doc, nid, "class", std.text.join(out, " "))
+}
+
+pub fn dom_class_toggle(mut doc: DomDocument, nid: u64, cls: str) -> bool {
+    if dom_class_contains(doc, nid, cls) {
+        dom_class_remove(mut doc, nid, cls)
+        return false
+    }
+    dom_class_add(mut doc, nid, cls)
+    true
+}
+
+// camelCase <-> kebab-case for dataset and style
+pub fn camel_to_kebab(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(45) // '-'
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn dom_style_get(doc: DomDocument, nid: u64, prop: str) -> str {
+    if nid >= doc.nodes.len() { return "" }
+    let target = camel_to_kebab(prop.trim())
+    let raw = node_attr(doc.nodes[nid], "style")
+    let decls = raw.split(";")
+    loop (i: u64 = 0) {
+        if i >= decls.len() { break }
+        let d = decls[i].trim()
+        let col = try { d.find(":")? } catch { _ => d.len() }
+        if col < d.len() {
+            let k = ascii_lower(d[0..col].trim())
+            if k == target { return d[col + 1..d.len()].trim() }
+        }
+        continue(i + 1)
+    }
+    ""
+}
+
+pub fn dom_style_set(mut doc: DomDocument, nid: u64, prop: str, val: str) {
+    if nid >= doc.nodes.len() { return }
+    let target = camel_to_kebab(prop.trim())
+    let raw = node_attr(doc.nodes[nid], "style")
+    let decls = raw.split(";")
+    let out: Vec<str> = []
+    let replaced = false
+    loop (i: u64 = 0) {
+        if i >= decls.len() { break }
+        let d = decls[i].trim()
+        if d.is_empty() { continue(i + 1) }
+        let col = try { d.find(":")? } catch { _ => d.len() }
+        if col < d.len() {
+            let k = ascii_lower(d[0..col].trim())
+            if k == target {
+                if !val.trim().is_empty() { out.push("$target: ${val.trim()}") }
+                replaced = true
+            } else {
+                out.push(d)
+            }
+        }
+        continue(i + 1)
+    }
+    if !replaced && !val.trim().is_empty() {
+        out.push("$target: ${val.trim()}")
+    }
+    dom_set_attr(mut doc, nid, "style", std.text.join(out, "; "))
+}
+
+pub fn dom_dataset_get(doc: DomDocument, nid: u64, key: str) -> str {
+    if nid >= doc.nodes.len() { return "" }
+    let attr_name = "data-${camel_to_kebab(key)}"
+    node_attr(doc.nodes[nid], attr_name)
+}
+
+pub fn dom_dataset_set(mut doc: DomDocument, nid: u64, key: str, val: str) {
+    let attr_name = "data-${camel_to_kebab(key)}"
+    dom_set_attr(mut doc, nid, attr_name, val)
+}
+
+// =========================================================================
+// Full CSS Selector Matcher (compound + descendant + child + comma lists)
+// =========================================================================
+
+fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
+    if nid >= doc.nodes.len() { return false }
+    let nd = doc.nodes[nid]
+    if nd.tag.starts_with("#") { return false }
+    let s = sel.trim()
+    if s.is_empty() || s == "*" { return true }
+    let n = s.len()
+    let i: u64 = 0
+
+    // Optional leading tag name
+    if i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 {
+        let start = i
+        while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
+        let tag_w = ascii_lower(s[start..i].clone())
+        if tag_w != "*" && nd.tag != tag_w { return false }
+    }
+    // Zero or more #id, .class, [attr...], :pseudo
+    loop () {
+        if i >= n { break }
+        let b = s.byte(i)
+        if b == 35 { // '#'
+            i += 1
+            let start = i
+            while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
+            let want_id = s[start..i].clone()
+            if node_attr(nd, "id") != want_id { return false }
+        } else if b == 46 { // '.'
+            i += 1
+            let start = i
+            while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
+            let want_cls = s[start..i].clone()
+            if !dom_class_contains(doc, nid, want_cls) { return false }
+        } else if b == 91 { // '['
+            i += 1
+            let start = i
+            while i < n && s.byte(i) != 93 { i += 1 }
+            let inner = s[start..i].trim()
+            if i < n { i += 1 }
+            // Check *=, ^=, $=, =
+            let eq = try { inner.find("=")? } catch { _ => inner.len() }
+            if eq >= inner.len() {
+                if !dom_has_attr(doc, nid, inner) { return false }
+            } else {
+                let op_ch: u8 = if eq > 0 { inner.byte(eq - 1) } else { 0 }
+                let is_mod = op_ch == 42 || op_ch == 94 || op_ch == 36
+                let ak = if is_mod { inner[0..eq - 1].trim() } else { inner[0..eq].trim() }
+                let av = inner[eq + 1..inner.len()].trim().replace("\"", "").replace("'", "")
+                if !dom_has_attr(doc, nid, ak) { return false }
+                let got = node_attr(nd, ak)
+                if op_ch == 42 {
+                    if !got.contains(av) { return false }
+                } else if op_ch == 94 {
+                    if !got.starts_with(av) { return false }
+                } else if op_ch == 36 {
+                    if !got.ends_with(av) { return false }
+                } else {
+                    if got != av { return false }
+                }
+            }
+        } else if b == 58 { // ':pseudo'
+            i += 1
+            let start = i
+            while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
+            let ps = ascii_lower(s[start..i].clone())
+            if ps == "checked" && !nd.checked { return false }
+            if ps == "disabled" && !dom_has_attr(doc, nid, "disabled") { return false }
+        } else {
+            i += 1
+        }
+    }
+    true
+}
+
+fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
+    // Split selector into parts + combinators (' ' or '>')
+    let norm = selector.trim().replace(" > ", ">").replace("> ", ">").replace(" >", ">")
+    let parts: Vec<str> = []
+    let combs: Vec<u8> = [] // 0 = descendant, 1 = child '>'
+    let cur = std.bytes.Bytes.new()
+    let in_br = false
+    loop (i: u64 = 0) {
+        if i >= norm.len() { break }
+        let b = norm.byte(i)
+        if b == 91 { in_br = true; cur.push_byte(b) }
+        else if b == 93 { in_br = false; cur.push_byte(b) }
+        else if !in_br && (b == 62 || b == 32 || b == 9) {
+            let seg = try { cur.to_str()? } catch { _ => "" }
+            if !seg.trim().is_empty() {
+                parts.push(seg.trim())
+                combs.push(if b == 62 { 1u8 } else { 0u8 })
+            } else if b == 62 && !combs.is_empty() {
+                combs[combs.len() - 1] = 1u8
+            }
+            cur.clear()
+        } else {
+            cur.push_byte(b)
+        }
+        continue(i + 1)
+    }
+    let last_seg = try { cur.to_str()? } catch { _ => "" }
+    if !last_seg.trim().is_empty() { parts.push(last_seg.trim()) }
+    if parts.is_empty() { return false }
+    if !match_simple_selector(doc, nid, parts[parts.len() - 1]) { return false }
+    if parts.len() == 1 { return true }
+
+    let cur_nid = nid
+    let pi = parts.len() - 1
+    loop () {
+        if pi == 0 { return true }
+        let comb = combs[pi - 1]
+        let want = parts[pi - 1]
+        if comb == 1u8 {
+            // Direct parent
+            let pid = doc.nodes[cur_nid].parent
+            if pid <= 0 { return false }
+            if !match_simple_selector(doc, pid.to_u64(), want) { return false }
+            cur_nid = pid.to_u64()
+        } else {
+            // Any ancestor
+            let anc = doc.nodes[cur_nid].parent
+            let matched = false
+            loop () {
+                if anc <= 0 { break }
+                if match_simple_selector(doc, anc.to_u64(), want) {
+                    cur_nid = anc.to_u64()
+                    matched = true
+                    break
+                }
+                anc = doc.nodes[anc.to_u64()].parent
+            }
+            if !matched { return false }
+        }
+        pi -= 1
+    }
+    true
+}
+
+fn collect_subtree_ids(doc: DomDocument, root_id: u64, mut out: Vec<u64>) {
+    let stack: Vec<u64> = []
+    if root_id >= doc.nodes.len() { return }
+    let rkids = doc.nodes[root_id].children
+    let k = rkids.len()
+    loop () {
+        if k == 0 { break }
+        k -= 1
+        stack.push(rkids[k])
+    }
+    loop () {
+        if stack.is_empty() { break }
+        let cid = try { stack.pop()? } catch { _ => break }
+        if cid >= doc.nodes.len() { continue }
+        out.push(cid)
+        let kids = doc.nodes[cid].children
+        let j = kids.len()
+        loop () {
+            if j == 0 { break }
+            j -= 1
+            stack.push(kids[j])
+        }
+    }
+}
+
+pub fn dom_query_selector_all(doc: DomDocument, root_id: u64, selector: str) -> Vec<u64> {
+    let s = selector.trim()
+    if s.is_empty() { return [] }
+    // Handle @N or [eN] BloodX refs directly
+    if s.starts_with("@") || (s.starts_with("[e") && s.ends_with("]")) {
+        return match query_selector_id(doc, s) {
+            .Some(id) => [id],
+            .None => [],
+        }
+    }
+    let groups = s.split(",")
+    let all_nodes: Vec<u64> = []
+    collect_subtree_ids(doc, root_id, mut all_nodes)
+    let matched: Vec<u64> = []
+    loop (ni: u64 = 0) {
+        if ni >= all_nodes.len() { break }
+        let nid = all_nodes[ni]
+        let hit = false
+        loop (gi: u64 = 0) {
+            if gi >= groups.len() { break }
+            if match_complex_selector(doc, nid, groups[gi]) {
+                hit = true
+                break
+            }
+            continue(gi + 1)
+        }
+        if hit { matched.push(nid) }
+        continue(ni + 1)
+    }
+    matched
+}
+
+pub fn dom_query_selector(doc: DomDocument, root_id: u64, selector: str) -> Option<u64> {
+    let all = dom_query_selector_all(doc, root_id, selector)
+    if all.is_empty() { return .None }
+    .Some(all[0])
+}
+
+pub fn dom_find_body(doc: DomDocument) -> u64 {
+    match dom_query_selector(doc, 0, "body") {
+        .Some(id) => id,
+        .None => 0,
+    }
+}
+
+pub fn dom_find_head(doc: DomDocument) -> u64 {
+    match dom_query_selector(doc, 0, "head") {
+        .Some(id) => id,
+        .None => 0,
+    }
+}
+
+pub fn dom_find_html(doc: DomDocument) -> u64 {
+    match dom_query_selector(doc, 0, "html") {
+        .Some(id) => id,
+        .None => 0,
+    }
+}
+
+test "dom_ops supports createElement, appendChild, classList, dataset, style, innerHTML, complex selectors" {
+    let doc = parse_html_dom("https://example.com", "<html><body><div id='app' class='box active' data-user-id='42' style='color: red'><ul class='list'><li data-k='a'>One</li><li data-k='b'>Two</li></ul></div></body></html>")
+    let lis = dom_query_selector_all(doc, 0, "div#app > ul.list li[data-k]")
+    assert lis.len() == 2
+    let app = match dom_query_selector(doc, 0, "#app.active") { .Some(v) => v, .None => 0 }
+    assert app > 0
+    assert dom_dataset_get(doc, app, "userId") == "42"
+    assert dom_style_get(doc, app, "color") == "red"
+    dom_style_set(mut doc, app, "backgroundColor", "blue")
+    assert dom_style_get(doc, app, "backgroundColor") == "blue"
+    dom_class_add(mut doc, app, "ready")
+    assert dom_class_contains(doc, app, "ready")
+    let p = dom_create_element(mut doc, "p")
+    dom_set_text_content(mut doc, p, "Dynamic")
+    let _ = dom_append_child(mut doc, app, p)
+    assert subtree_text(doc, app).contains("Dynamic")
+    dom_set_inner_html(mut doc, p, "<span>Replaced</span>")
+    assert subtree_text(doc, p) == "Replaced"
+}
