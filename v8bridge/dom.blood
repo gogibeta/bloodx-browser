@@ -1,0 +1,335 @@
+namespace v8bridge
+
+/// A pending fetch()/XMLHttpRequest queued by page JS for BloodX's native Chrome TLS+H2 stack.
+pub struct V8HttpReq {
+    pub id: u64
+    pub method: str
+    pub url: str
+    pub body: str
+}
+
+/// Active v8-blood page execution session bound to one BloodX navigation.
+pub struct V8PageSession {
+    pub iso: v8.Iso
+    pub ctx: v8.Val
+    pub url: str
+    pub enable_jit: bool
+    pub budget_ms: u64
+    pub last_err: str
+    pub scripts_run: u64
+}
+
+// ---- Native Blood FIPS 180-4 SHA-256 (used by crypto.subtle.digest host callback) ----
+
+@overflow(wrap)
+fn rotr32(x: u32, n: u32) -> u32 { (x >> n) | (x << (32 - n)) }
+
+@overflow(wrap)
+pub fn sha256_bytes_hex(data: [u8]) -> str {
+    let k: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ]
+    let h0: u32 = 0x6a09e667
+    let h1: u32 = 0xbb67ae85
+    let h2: u32 = 0x3c6ef372
+    let h3: u32 = 0xa54ff53a
+    let h4: u32 = 0x510e527f
+    let h5: u32 = 0x9b05688c
+    let h6: u32 = 0x1f83d9ab
+    let h7: u32 = 0x5be0cd19
+
+    let msg: Vec<u8> = Vec.with_capacity<u8>(data.len() + 72)
+    for b in data { msg.push(b) }
+    let bit_len: u64 = data.len() * 8
+    msg.push(0x80)
+    while (msg.len() % 64) != 56 { msg.push(0) }
+    for sh in 0..8u64 {
+        let shift = (7 - sh) * 8
+        msg.push(((bit_len >> shift) & 0xff).to_u8())
+    }
+
+    let w: [u32; 64] = [0; 64]
+    let off: u64 = 0
+    while off < msg.len() {
+        for i in 0..16u64 {
+            let j = off + i * 4
+            w[i] = (msg[j].to_u32() << 24) | (msg[j + 1].to_u32() << 16) | (msg[j + 2].to_u32() << 8) | msg[j + 3].to_u32()
+        }
+        for i in 16..64u64 {
+            let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
+            let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1
+        }
+        let a = h0; let b = h1; let c = h2; let d = h3
+        let e = h4; let f = h5; let g = h6; let h = h7
+        for i in 0..64u64 {
+            let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+            let ch = (e & f) ^ ((~e) & g)
+            let t1 = h + s1 + ch + k[i] + w[i]
+            let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 + maj
+            h = g; g = f; f = e; e = d + t1
+            d = c; c = b; b = a; a = t1 + t2
+        }
+        h0 = h0 + a; h1 = h1 + b; h2 = h2 + c; h3 = h3 + d
+        h4 = h4 + e; h5 = h5 + f; h6 = h6 + g; h7 = h7 + h
+        off += 64
+    }
+
+    let words: [u32; 8] = [h0, h1, h2, h3, h4, h5, h6, h7]
+    let hex_chars = "0123456789abcdef"
+    let out = ""
+    for wd in words {
+        for ni in 0..8u32 {
+            let shift = (7 - ni) * 4
+            let nib = ((wd >> shift) & 0xf).to_u64()
+            out = "${out}${hex_chars[nib..nib + 1]}"
+        }
+    }
+    out
+}
+
+fn host_sha256_hex(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    if a.count() == 0 { return v8.new_string(iso, sha256_bytes_hex([])) }
+    let bytes = v8_str_to_latin1(iso, a.arg(iso, 0))
+    v8.new_string(iso, sha256_bytes_hex(bytes))
+}
+
+fn host_now_ms(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    let t: [i64; 2] = [0; 2]
+    let _ = v8.Sys.clock_gettime(1, mut t)
+    let ms = t[0].to_f64() * 1000.0 + t[1].to_f64() / 1_000_000.0
+    v8.new_number(iso, ms)
+}
+
+fn json_esc(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let bv = b.view_of()
+    let out = std.bytes.Bytes.with_capacity(bv.len() + 16)
+    for i in 0..bv.len() {
+        let c = bv[i]
+        if c == 34u8 { out.push_byte(92u8); out.push_byte(34u8) }
+        else if c == 92u8 { out.push_byte(92u8); out.push_byte(92u8) }
+        else if c == 10u8 { out.push_byte(92u8); out.push_byte(110u8) }
+        else if c == 13u8 { out.push_byte(92u8); out.push_byte(114u8) }
+        else if c == 9u8 { out.push_byte(92u8); out.push_byte(116u8) }
+        else if c < 32u8 { out.push_byte(32u8) }
+        else { out.push_byte(c) }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
+    let elems: Vec<str> = []
+    let limit = if doc.nodes.len() > 400 { 400 } else { doc.nodes.len() }
+    for i in 0..limit {
+        let nd = doc.nodes[i]
+        if nd.tag.is_empty() || nd.tag.starts_with("#") { continue }
+        let id_val = ""
+        let cls_val = ""
+        for a in nd.attrs {
+            if a.name == "id" { id_val = a.value.clone() }
+            else if a.name == "class" { cls_val = a.value.clone() }
+        }
+        if !id_val.is_empty() || nd.tag == "main" || nd.tag == "div" || nd.tag == "span" || nd.tag == "p" || nd.tag == "form" {
+            if !id_val.is_empty() || elems.len() < 40 {
+                let txt = if nd.text.len() > 120 { nd.text[0..120].clone() } else { nd.text.clone() }
+                elems.push("{\"domId\":${std.text.show(nd.id)},\"tag\":\"${json_esc(nd.tag)}\",\"id\":\"${json_esc(id_val)}\",\"cls\":\"${json_esc(cls_val)}\",\"text\":\"${json_esc(txt)}\"}")
+            }
+        }
+    }
+    let el_arr = "[${std.text.join(elems, ",")}]"
+    "{\"url\":\"${json_esc(doc.url)}\",\"title\":\"${json_esc(doc.title)}\",\"cookie\":\"${json_esc(cookie_str)}\",\"ua\":\"${json_esc(profile.user_agent)}\",\"platform\":\"${json_esc(profile.navigator_platform)}\",\"chPlatform\":\"${json_esc(profile.sec_ch_ua_platform)}\",\"locale\":\"${json_esc(profile.locale)}\",\"tz\":\"${json_esc(profile.timezone)}\",\"cores\":${std.text.show(profile.hardware_concurrency)},\"memGb\":${std.text.show(profile.device_memory_gb)},\"vw\":${std.text.show(profile.screen.width)},\"vh\":${std.text.show(profile.screen.height)},\"webglVendor\":\"${json_esc(profile.webgl.unmasked_vendor)}\",\"webglRenderer\":\"${json_esc(profile.webgl.unmasked_renderer)}\",\"elements\":${el_arr}}"
+}
+
+/// Create a new v8-blood page session bound to `doc` and sealed `profile` (--jitless by default).
+pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str, enable_jit: bool, budget_ms: u64) -> Result<V8PageSession, str> needs { v8.Rt } {
+    let iso = match v8_create_isolate(enable_jit) {
+        .Ok(i) => i
+        .Err(e) => return .Err(e)
+    }
+    let ctx = v8_new_context(iso)
+    let g = v8_context_global(ctx)
+    let e = v8.entry_id()
+    v8_install_host_fn(iso, ctx, g, "__bx_sha256_hex", v8.Sys.entry(e, |i, a| v8.js(i, try host_sha256_hex(i, a))))
+    v8_install_host_fn(iso, ctx, g, "__bx_now_ms", v8.Sys.entry(e, |i, a| v8.js(i, try host_now_ms(i, a))))
+
+    let cfg = build_cfg_json(doc, profile, cookie_str)
+    let boot_js = build_web_bootstrap_js(cfg)
+    let br = v8_eval_script(iso, ctx, boot_js, "bloodx:bootstrap.js")
+    if !br.ok {
+        v8_dispose_isolate(iso)
+        return .Err("v8bridge bootstrap failed: ${br.error}")
+    }
+    .Ok(V8PageSession {
+        iso: iso,
+        ctx: ctx,
+        url: doc.url.clone(),
+        enable_jit: enable_jit,
+        budget_ms: budget_ms,
+        last_err: "",
+        scripts_run: 0,
+    })
+}
+
+/// Evaluate a page script in the v8-blood session under the configured wall-clock budget.
+pub fn v8_session_run_script(mut sess: V8PageSession, code: str, filename: str, is_module: bool) -> V8EvalResult needs { v8.Rt } {
+    sess.scripts_run += 1
+    let r = if is_module {
+        v8_eval_module(sess.iso, sess.ctx, code, filename, sess.budget_ms)
+    } else {
+        v8_eval_script_budgeted(sess.iso, sess.ctx, code, filename, sess.budget_ms)
+    }
+    if !r.ok { sess.last_err = r.error.clone() }
+    r
+}
+
+/// Fire DOMContentLoaded + load events (if requested) and drain queued timers + microtasks.
+pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max_rounds: u64) needs { v8.Rt } {
+    if fire_load {
+        let _ = v8_eval_script_budgeted(sess.iso, sess.ctx,
+            "try{document.dispatchEvent(new Event('DOMContentLoaded'));window.dispatchEvent(new Event('load'));if(typeof window.onload==='function')window.onload();}catch(_){}",
+            "bloodx:load.js", sess.budget_ms)
+    }
+    let drain_code = "(() => { const st = globalThis.__bx_internal_state; let ran = 0; const q = st.timers.splice(0, 64); for (const t of q) { if (!t.cleared) { ran++; try { t.fn(); } catch(_) {} } } return String(ran); })()"
+    let r: u64 = 0
+    while r < max_rounds {
+        let _ = v8_run_microtasks(sess.iso)
+        let res = v8_eval_script_budgeted(sess.iso, sess.ctx, drain_code, "bloodx:drain.js", sess.budget_ms)
+        let _ = v8_run_microtasks(sess.iso)
+        if !res.ok || res.value == "0" { break }
+        r += 1
+    }
+}
+
+/// Pop pending fetch()/XMLHttpRequest requests queued by page JS.
+pub fn v8_session_take_http_reqs(sess: V8PageSession) -> Vec<V8HttpReq> needs { v8.Rt } {
+    let out: Vec<V8HttpReq> = []
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => { const a = globalThis.__bx_internal_state.httpReqs.splice(0); return a.map(x => x.id + '\\t' + x.method + '\\t' + x.url + '\\t' + (x.body || '').replace(/[\\r\\n\\t]/g, ' ')).join('\\n'); })()",
+        "bloodx:take_http.js")
+    if !r.ok || r.value.is_empty() { return out }
+    let lines = r.value.split("\n")
+    for line in lines {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() >= 3 {
+            let id = try { std.num.parse_u64(parts[0])? } catch { _ => 0 }
+            let body = if parts.len() >= 4 { parts[3].clone() } else { "" }
+            out.push(V8HttpReq { id: id, method: parts[1].clone(), url: parts[2].clone(), body: body })
+        }
+    }
+    out
+}
+
+/// Resolve a pending fetch()/XMLHttpRequest back into the live v8-blood Promise.
+pub fn v8_session_resolve_http(sess: V8PageSession, req_id: u64, ok: bool, status: u64, body: str) needs { v8.Rt } {
+    let ok_s = if ok { "true" } else { "false" }
+    let g = v8_context_global(sess.ctx)
+    let k = v8_str_from_utf8(sess.iso, "__bx_tmp_http_body")
+    let v = v8_str_from_utf8(sess.iso, body)
+    v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_http_body"), v, v8.NONE)
+    let js = "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
+    let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:resolve_http.js")
+    let _ = v8_run_microtasks(sess.iso)
+}
+
+/// Pop all document.cookie writes made by page JS for cookie_jar ingestion.
+pub fn v8_session_take_cookies(sess: V8PageSession) -> Vec<str> needs { v8.Rt } {
+    let out: Vec<str> = []
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => { const a = globalThis.__bx_internal_state.cookiesWritten.splice(0); return a.join('\\n'); })()",
+        "bloodx:take_cookies.js")
+    if !r.ok || r.value.is_empty() { return out }
+    for line in r.value.split("\n") {
+        if !line.is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+/// Pop pending location.replace / location.href navigation target.
+pub fn v8_session_take_nav_url(sess: V8PageSession) -> str needs { v8.Rt } {
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => { const s = globalThis.__bx_internal_state; const u = s.navUrl || ''; s.navUrl = ''; return u; })()",
+        "bloodx:take_nav.js")
+    if r.ok { r.value } else { "" }
+}
+
+/// Sync DOM innerHTML/textContent mutations from v8-blood back into BloodX's DomDocument.
+pub fn v8_session_sync_to_doc(sess: V8PageSession, mut doc: engine.DomDocument) -> u64 needs { v8.Rt } {
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => { const p = globalThis.__bx_internal_state.patches.splice(0); return p.map(x => x.id + '\\t' + x.tag + '\\t' + x.kind + '\\t' + x.value.replace(/[\\r\\n\\t]/g, ' ')).join('\\n'); })()",
+        "bloodx:take_patches.js")
+    if !r.ok || r.value.is_empty() { return 0 }
+    let applied: u64 = 0
+    for line in r.value.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() < 4 { continue }
+        let target_id = parts[0]
+        let target_tag = parts[1].lower()
+        let kind = parts[2]
+        let val = parts[3]
+        let matched_nid: i64 = -1
+        for i in 0..doc.nodes.len() {
+            let nd = doc.nodes[i]
+            if !target_id.is_empty() {
+                for a in nd.attrs {
+                    if a.name == "id" && a.value == target_id { matched_nid = i.to_i64(); break }
+                }
+                if matched_nid >= 0 { break }
+            } else if !target_tag.is_empty() && nd.tag == target_tag {
+                matched_nid = i.to_i64()
+                break
+            }
+        }
+        if matched_nid >= 0 {
+            if kind == "html" {
+                engine.dom_set_inner_html(mut doc, matched_nid.to_u64(), val)
+            } else {
+                engine.dom_set_text_content(mut doc, matched_nid.to_u64(), val)
+            }
+            applied += 1
+        }
+    }
+    let live_body = v8_eval_script(sess.iso, sess.ctx,
+        "(() => globalThis.__bx_internal_state.serializeDom ? globalThis.__bx_internal_state.serializeDom() : '')()",
+        "bloodx:serialize_dom.js")
+    if live_body.ok && !live_body.value.is_empty() {
+        let body_nid: i64 = -1
+        for i in 0..doc.nodes.len() {
+            if doc.nodes[i].tag == "body" { body_nid = i.to_i64(); break }
+        }
+        if body_nid >= 0 {
+            engine.dom_set_inner_html(mut doc, body_nid.to_u64(), live_body.value)
+            applied += 1
+        }
+    }
+    let live_title = v8_eval_script(sess.iso, sess.ctx,
+        "(() => String(document.title || ''))()",
+        "bloodx:title.js")
+    if live_title.ok && !live_title.value.is_empty() {
+        doc.title = live_title.value
+    }
+    applied
+}
+
+pub fn v8_session_take_logs(sess: V8PageSession) -> str needs { v8.Rt } {
+    let r = v8_eval_script(sess.iso, sess.ctx,
+        "(() => { const l = globalThis.__bx_internal_state.logs.splice(0); const fp = globalThis.Fingerprint ? ('FP_KEYS=' + Object.keys(globalThis.Fingerprint).length + ' FP_ID=' + (globalThis.Fingerprint.fingerprint || '')) : ''; const el = document.getElementById('fingerprint-data') || document.getElementById('fp-app'); const txt = el ? (el._text || el._innerHTML || '').slice(0, 160) : 'NO_EL'; return l.slice(-6).join(' | ') + (fp ? (' || ' + fp) : '') + (txt ? (' || APP=' + txt) : ''); })()",
+        "bloodx:take_logs.js")
+    if r.ok { r.value } else { "" }
+}
+
+/// Dispose the underlying v8-blood isolate (must be called on every navigation to prevent leaks).
+pub fn v8_session_dispose(sess: V8PageSession) needs { v8.Rt } {
+    v8_dispose_isolate(sess.iso)
+}

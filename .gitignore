@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 evidence/
 *.log
+deps/v8-blood/src/

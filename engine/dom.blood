@@ -174,6 +174,64 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
 
     loop () {
         if i >= n { break }
+        // HTML5 13.2.5.6 Script data state: inside <script>, scan verbatim until </script
+        if in_script {
+            let j: u64 = i
+            let end_s: u64 = n
+            let after_s: u64 = n
+            loop {
+                if j + 8 >= n { break }
+                if raw_html.byte(j) == 60 && raw_html.byte(j + 1) == 47 {
+                    let b2 = raw_html.byte(j + 2)
+                    let b3 = raw_html.byte(j + 3)
+                    let b4 = raw_html.byte(j + 4)
+                    let b5 = raw_html.byte(j + 5)
+                    let b6 = raw_html.byte(j + 6)
+                    let b7 = raw_html.byte(j + 7)
+                    let is_sc = (b2 == 115 || b2 == 83)
+                        && (b3 == 99 || b3 == 67)
+                        && (b4 == 114 || b4 == 82)
+                        && (b5 == 105 || b5 == 73)
+                        && (b6 == 112 || b6 == 80)
+                        && (b7 == 116 || b7 == 84)
+                    if is_sc {
+                        let b8 = raw_html.byte(j + 8)
+                        if b8 == 62 || b8 == 32 || b8 == 9 || b8 == 10 || b8 == 13 || b8 == 47 {
+                            end_s = j
+                            let gt_s = try { raw_html.find_from(">", j + 8)? } catch { _ => n }
+                            after_s = if gt_s < n { gt_s + 1 } else { n }
+                            break
+                        }
+                    }
+                }
+                j += 1
+            }
+            let sc = raw_html[i..end_s].clone()
+            in_script = false
+            if !sc.trim().is_empty() { doc.scripts.push(sc.clone()) }
+            if !cur_script_src.is_empty() || !sc.trim().is_empty() {
+                doc.script_tags.push(DomScript {
+                    src: cur_script_src.clone(),
+                    code: sc,
+                    is_async: cur_script_async,
+                    is_defer: cur_script_defer,
+                    script_type: cur_script_type.clone(),
+                })
+            }
+            cur_script_src = ""
+            cur_script_async = false
+            cur_script_defer = false
+            cur_script_type = ""
+            script_buf.clear()
+            if stack.len() > 1 {
+                let top_id = stack[stack.len() - 1]
+                if doc.nodes[top_id].tag == "script" {
+                    let _ = try { stack.pop()? } catch { _ => 0 }
+                }
+            }
+            i = after_s
+            continue
+        }
         let b = raw_html.byte(i)
         if b == 60 { // '<'
             // Check comment <!-- ... -->

@@ -1,0 +1,9 @@
+Package {
+    name: "v8bridge"
+    version: "0.12.0"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "v8", allow_ffi: true }
+        Dep { name: "engine" }
+    ]
+}

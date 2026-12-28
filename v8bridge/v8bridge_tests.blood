@@ -1,0 +1,145 @@
+namespace v8bridge
+
+fn test_host_add(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    let x = if a.count() > 0 { v8.to_number(iso, a.arg(iso, 0))? } else { v8.smi(0) }
+    let y = if a.count() > 1 { v8.to_number(iso, a.arg(iso, 1))? } else { v8.smi(0) }
+    v8.new_number(iso, v8.number_value(x) + v8.number_value(y))
+}
+
+fn test_host_getter(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
+    v8.new_string(iso, "bloodx-native-prop")
+}
+
+test "v8bridge01: isolate jitless default, multi-context isolation, and clean disposal" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let iso = match v8_create_isolate(false) {
+                .Ok(i) => i
+                .Err(_) => { assert false; return }
+            }
+            let ctx1 = v8_new_context(iso)
+            let ctx2 = v8_new_context(iso)
+            let r1 = v8_eval_script(iso, ctx1, "globalThis.secret = 'ctx1'; globalThis.secret", "c1.js")
+            let r2 = v8_eval_script(iso, ctx2, "typeof globalThis.secret", "c2.js")
+            assert r1.ok && r1.value == "ctx1"
+            assert r2.ok && r2.value == "undefined"
+            v8_dispose_isolate(iso)
+        }
+    }
+}
+
+test "v8bridge02: native Blood host callback and native getter accessor" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let iso = match v8_create_isolate(false) {
+                .Ok(i) => i
+                .Err(_) => { assert false; return }
+            }
+            let ctx = v8_new_context(iso)
+            let g = v8_context_global(ctx)
+            let e = v8.entry_id()
+            v8_install_host_fn(iso, ctx, g, "hostAdd", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_add(i, a))))
+            v8_install_accessor(iso, ctx, g, "hostTag", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_getter(i, a))), 0)
+            let r = v8_eval_script(iso, ctx, "hostAdd(19, 23) + ':' + hostTag", "host.js")
+            assert r.ok && r.value == "42:bloodx-native-prop"
+            v8_dispose_isolate(iso)
+        }
+    }
+}
+
+test "v8bridge03: Promise microtasks, Symbol, Proxy, and Reflect pass-through" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let iso = match v8_create_isolate(false) {
+                .Ok(i) => i
+                .Err(_) => { assert false; return }
+            }
+            let ctx = v8_new_context(iso)
+            let r1 = v8_eval_script(iso, ctx, "var out = ''; const sym = Symbol('k'); const p = new Proxy({a: 7}, { get(t, k) { return k === sym ? 99 : Reflect.get(t, k) * 2; } }); Promise.resolve(p.a + p[sym]).then(v => { out = String(v); }); 'ok'", "m.js")
+            assert r1.ok
+            let r2 = v8_eval_script(iso, ctx, "out", "m2.js")
+            assert r2.ok && r2.value == "113"
+            v8_dispose_isolate(iso)
+        }
+    }
+}
+
+test "v8bridge04: Latin-1 binary strings and Uint8Array/ArrayBuffer byte interop" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let iso = match v8_create_isolate(false) {
+                .Ok(i) => i
+                .Err(_) => { assert false; return }
+            }
+            let ctx = v8_new_context(iso)
+            let raw: [u8; 4] = [0x00, 0x7f, 0x80, 0xff]
+            let s = v8_str_from_latin1(iso, raw)
+            let back = v8_str_to_latin1(iso, s)
+            assert back.len() == 4 && back[0] == 0x00 && back[1] == 0x7f && back[2] == 0x80 && back[3] == 0xff
+            match v8_bytes_to_uint8array(iso, raw) {
+                .Some(ta) => {
+                    let b2 = v8_buffer_to_bytes(iso, ta)
+                    assert b2.len() == 4 && b2[0] == 0x00 && b2[3] == 0xff
+                }
+                .None => assert false
+            }
+            v8_dispose_isolate(iso)
+        }
+    }
+}
+
+test "v8bridge05: wall-clock watchdog terminates infinite loop cleanly" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let iso = match v8_create_isolate(false) {
+                .Ok(i) => i
+                .Err(_) => { assert false; return }
+            }
+            let ctx = v8_new_context(iso)
+            let r = v8_eval_script_budgeted(iso, ctx, "while (true) {}", "inf.js", 80)
+            assert !r.ok && r.terminated
+            // Isolate remains usable after termination is cleared
+            let r2 = v8_eval_script(iso, ctx, "String(1 + 2)", "after.js")
+            assert r2.ok && r2.value == "3"
+            v8_dispose_isolate(iso)
+        }
+    }
+}
+
+test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle SHA-256, and DOM patch sync" {
+    provide { std.Unsafe } {
+        provide { v8.Sys } {
+            let pr = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+            let doc = engine.parse_html_dom("https://example.test/page", "<html><body><div id=\"out\">Computing...</div></body></html>")
+            let sess = match v8_session_new(doc, pr, "init=1", false, 2000) {
+                .Ok(s) => s
+                .Err(_) => { assert false; return }
+            }
+            let code = """
+                document.cookie = "SG_SS=tok_123; path=/";
+                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                const el = document.getElementById("out");
+                crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc")).then(buf => {
+                    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+                    el.innerHTML = "FP:" + hex.slice(0, 8) + ":" + tz;
+                });
+                location.replace("/next?ok=1");
+                typeof globalThis.__bx_sha256_hex
+            """
+            let r = v8_session_run_script(mut sess, code, "page.js", false)
+            assert r.ok && r.value == "undefined"
+            v8_session_drain_event_loop(mut sess, true, 4)
+            let cookies = v8_session_take_cookies(sess)
+            let nav = v8_session_take_nav_url(sess)
+            let patched = v8_session_sync_to_doc(sess, mut doc)
+            v8_session_dispose(sess)
+            assert cookies.len() == 1 && cookies[0].starts_with("SG_SS=tok_123")
+            assert nav == "https://example.test/next?ok=1"
+            assert patched >= 1
+            // SHA-256("abc") starts with ba7816bf
+            let found = false
+            for nd in doc.nodes { if nd.text.contains("FP:ba7816bf:America/Los_Angeles") { found = true } }
+            assert found
+        }
+    }
+}

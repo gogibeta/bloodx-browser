@@ -5,8 +5,8 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-4.3%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.6%20MB-brightgreen)](#numbers)
+[![Binary](https://img.shields.io/badge/binary-9.7%20MB-orange)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.0%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,7 +26,7 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 4.3 MB Linux x86-64 binary, ~2.6 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.0 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction in
   ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
@@ -47,6 +47,7 @@ Build from source (Linux x86-64):
 ```bash
 git clone https://github.com/gogibeta/bloodx-browser.git
 cd bloodx-browser
+sh scripts/vendor_v8_blood.sh   # fetch pinned v8-blood into deps/v8-blood
 BLOOD_CC=clang-19 blood build controller -o bin/bloodx
 ./bin/bloodx doctor
 ```
@@ -249,21 +250,24 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 4.3 MB |
-| Idle RAM (PSS) | ~2.6 MB |
+| Binary | 9.7 MB |
+| Idle RAM (PSS) | ~4.0 MB |
 | MCP tools | 78 |
-| Native 40-site suite | 31 PASS / 1 PARTIAL / 8 FAIL, median 134 ms (p95 8,955 ms) |
+| Native 40-site suite (`BLOODX_JS_ENGINE=v8blood`) | 31 PASS / 1 PARTIAL / 8 FAIL, median 164 ms (p95 2,862 ms), suite-end PSS ~44.9 MB |
 | Google Search | 0/3 SERP (SearchGuard enablejs cleared 3/3, then /sorry IP gate, ~1.1k chars) |
 | CreepJS | does not finish computing (FP ID: Computing...) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 133 Blood unit + 976 integration (1,109 executed, 0 failed) |
+| Tests | 161 Blood unit + 976 integration (1,137 executed, 0 failed) |
 
 ## Current limits
 
-- **JavaScript scope:** closures, prototypes, Promise, async/await, ES
-  modules, generators, Workers, timers, fetch/XHR and external scripts are
-  implemented in Blood, but this is not a full V8/SpiderMonkey engine.
-  Heavy bundled apps may need the optional CDP fallback.
+- **JavaScript scope:** the default native bytecode VM implements closures,
+  prototypes, Promise, async/await, ES modules, generators, Workers, timers,
+  fetch/XHR and external scripts in Blood. An opt-in in-process
+  [`v8-blood`](https://github.com/yvescomputer/v8-blood) backend
+  (`BLOODX_JS_ENGINE=v8blood`, `--jitless`; see `V8BRIDGE.md` and `NOTICE`)
+  runs a fuller V8-class engine behind the same DOM/Web API layer. Heavy
+  bundled apps may still need the optional CDP fallback.
 - **TLS & HTTP/2:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
   transport with native RFC 9113 HTTP/2 framing + RFC 7541 HPACK (`engine/http2.blood`,
   GREASE, 15 cipher suites, X.509 validation, honest `h2,http/1.1` ALPN;
@@ -283,6 +287,7 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `BLOODX_MODE` | `auto`, `native`, or `fallback` | `auto` |
+| `BLOODX_JS_ENGINE` | `bytecode` (default), `v8blood`, or `ast` | `bytecode` |
 | `BLOODX_TLS_BACKEND` | `chrome` (default) or `legacy` | `chrome` |
 | `BLOODX_CDP_FALLBACK` | Optional CDP fallback endpoint, `host:port` | probes `127.0.0.1:9223` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
@@ -298,7 +303,7 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 ```text
 bloodx-browser/
-├── workspace.blood     # Blood workspace: engine, cdp, controller
+├── workspace.blood     # Blood workspace: engine, cdp, deps/v8-blood, v8bridge, controller
 ├── package.lock        # Pinned Blood v0.0.25 packages (html, jsonrpc, http, tls)
 ├── install.sh          # POSIX source/binary installer
 ├── engine/             # BloodX Engine — pure Blood, zero I/O (caps: [])
@@ -337,7 +342,7 @@ bloodx-browser/
 
 ```bash
 BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood test          # 133 pure-Blood tests
+BLOOD_CC=clang-19 blood test          # 161 pure-Blood tests
 ./scripts/run_all_tests.sh            # + 976 native integration tests
 ```
 

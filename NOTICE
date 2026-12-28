@@ -1,0 +1,8 @@
+BloodX Third-Party Notices
+
+1. v8-blood (deps/v8-blood/)
+   Upstream: https://github.com/yvescomputer/v8-blood
+   Pinned commit: 4ea6687dbed81d2da41e94b1e7ba8101ec476811
+   License: BSD-3-Clause (see deps/v8-blood/LICENSE, deps/v8-blood/LICENSE.v8,
+   and all 8 third-party notices in deps/v8-blood/licenses/).
+   Derived from Google's V8 JavaScript Engine (BSD-3-Clause).

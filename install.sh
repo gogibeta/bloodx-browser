@@ -8,11 +8,12 @@ mkdir -p "$PREFIX"
 if [ -f "./bin/bloodx" ]; then
   cp "./bin/bloodx" "$PREFIX/bloodx"
   chmod +x "$PREFIX/bloodx"
-elif command -v blood >/dev/null 2>&1 && [ -f "./Blood.toml" ]; then
+elif command -v blood >/dev/null 2>&1 && [ -f "./workspace.blood" ]; then
   CC_BIN="${BLOOD_CC:-clang-19}"
   if ! command -v "$CC_BIN" >/dev/null 2>&1; then
     CC_BIN="clang"
   fi
+  if [ ! -d "./deps/v8-blood/src" ]; then sh ./scripts/vendor_v8_blood.sh; fi
   mkdir -p ./bin
   BLOOD_CC="$CC_BIN" blood build controller -o ./bin/bloodx
   cp "./bin/bloodx" "$PREFIX/bloodx"

@@ -1,0 +1,264 @@
+namespace v8bridge
+
+/// Embedder slot in v8.Iso block (slot 800 is reserved for embedder RootList).
+pub const BRIDGE_EMBEDDER_SLOT: u64 = 800
+
+/// Result of compiling/evaluating a script or module in v8-blood.
+pub struct V8EvalResult {
+    pub ok: bool
+    pub value: str
+    pub error: str
+    pub terminated: bool
+}
+
+/// Convert UTF-8 Blood str to a v8.Val string (Latin-1 when all code points <= 0xFF, else UTF-16).
+pub fn v8_str_from_utf8(iso: v8.Iso, text: str) -> v8.Val needs { v8.Rt } {
+    let b = std.bytes.of_str(text)
+    let ascii = true
+    for c in b { if c >= 128 { ascii = false; break } }
+    if ascii { return v8.new_string_latin1(iso, b) }
+    let units = v8.utf8_to_utf16(b)
+    let wide = false
+    for u in units { if u > 255 { wide = true; break } }
+    if wide { return v8.new_string_utf16(iso, units) }
+    let narrow: Vec<u8> = Vec.with_capacity<u8>(units.len())
+    for u in units { narrow.push(u.to_u8()) }
+    v8.new_string_latin1(iso, narrow)
+}
+
+/// Create a Latin-1 binary JS string directly from raw bytes (0x00..0xFF preserved 1:1).
+pub fn v8_str_from_latin1(iso: v8.Iso, bytes: [u8]) -> v8.Val needs { v8.Rt } {
+    v8.new_string_latin1(iso, bytes)
+}
+
+/// Convert any v8.Val to a Blood UTF-8 str without JS side effects.
+pub fn v8_val_to_str(iso: v8.Iso, v: v8.Val) -> str needs { v8.Rt } {
+    v8.string_text(iso, v8.no_side_effects_to_string(iso, v))
+}
+
+/// Extract Latin-1 bytes (low 8 bits per UTF-16 code unit) from a JS string value.
+pub fn v8_str_to_latin1(iso: v8.Iso, v: v8.Val) -> Vec<u8> needs { v8.Rt } {
+    let s = v8.no_side_effects_to_string(iso, v)
+    let n = v8.str_len(s)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        out.push((v8.char_at(s, i) & 0xff).to_u8())
+    }
+    out
+}
+
+/// Create a new JS ArrayBuffer initialized from Blood bytes.
+pub fn v8_bytes_to_array_buffer(iso: v8.Iso, bytes: [u8]) -> Option<v8.Val> needs { v8.Rt } {
+    match v8.new_array_buffer(iso, bytes.len(), false) {
+        .None => .None
+        .Some(buf) => {
+            if bytes.len() > 0 {
+                let _ = v8.Sys.install(v8.buffer_store(buf), bytes)
+            }
+            .Some(buf)
+        }
+    }
+}
+
+/// Create a new JS Uint8Array initialized from Blood bytes.
+pub fn v8_bytes_to_uint8array(iso: v8.Iso, bytes: [u8]) -> Option<v8.Val> needs { v8.Rt } {
+    match v8_bytes_to_array_buffer(iso, bytes) {
+        .None => .None
+        .Some(buf) => .Some(v8.new_typed_array(iso, v8.UINT8_ELEMENTS, buf, 0, .Some(bytes.len())))
+    }
+}
+
+/// Read raw bytes from a JS ArrayBuffer, TypedArray, or DataView into a Blood Vec<u8>.
+pub fn v8_buffer_to_bytes(iso: v8.Iso, v: v8.Val) -> Vec<u8> needs { v8.Rt } {
+    let out: Vec<u8> = []
+    if v8.has_type(v, v8.JS_ARRAY_BUFFER_TYPE) {
+        let store = v8.buffer_store(v)
+        if store == 0 { return out }
+        let len = v8.backing_store_length(store)
+        for i in 0..len { out.push(v8.ld8(store + i)) }
+        return out
+    }
+    if v8.is_js_typed_array(v) {
+        let buf = v8.typed_array_get_buffer(iso, v)
+        let store = v8.buffer_store(buf)
+        if store == 0 { return out }
+        let off = v.u64_at(v8.JS_ARRAY_BUFFER_VIEW_RAW_BYTE_OFFSET)
+        let len = v.u64_at(v8.JS_ARRAY_BUFFER_VIEW_RAW_BYTE_LENGTH)
+        let total = v8.backing_store_length(store)
+        let end = if off + len <= total { off + len } else { total }
+        for i in off..end { out.push(v8.ld8(store + i)) }
+        return out
+    }
+    out
+}
+
+/// Push a v8.Val into the isolate's GC-rooted embedder RootList and return its handle index.
+pub fn v8_root_push(iso: v8.Iso, val: v8.Val) -> u64 needs { v8.Rt } {
+    let roots = v8.root_list_at(iso.g(BRIDGE_EMBEDDER_SLOT))
+    roots.push(val)
+}
+
+/// Read a GC-rooted handle from the isolate's embedder RootList.
+pub fn v8_root_get(iso: v8.Iso, idx: u64) -> v8.Val needs { v8.Rt } {
+    v8.root_list_at(iso.g(BRIDGE_EMBEDDER_SLOT)).get(idx)
+}
+
+/// Update a GC-rooted handle in the isolate's embedder RootList.
+pub fn v8_root_set(iso: v8.Iso, idx: u64, val: v8.Val) needs { v8.Rt } {
+    v8.root_list_at(iso.g(BRIDGE_EMBEDDER_SLOT)).set(idx, val)
+}
+
+/// Create a new v8-blood isolate. Defaults to --jitless (zero RWX, aarch64-safe).
+/// Pass enable_jit=true only when BLOODX_V8_JIT=1 (experimental).
+pub fn v8_create_isolate(enable_jit: bool) -> Result<v8.Iso, str> needs { v8.Rt } {
+    let flags: Vec<str> = if enable_jit { [] } else { ["--jitless"] }
+    match v8.new_isolate_with_flags(flags) {
+        .Ok((iso, _)) => {
+            let roots = v8.RootList.new(iso)
+            iso.s(BRIDGE_EMBEDDER_SLOT, roots.address())
+            .Ok(iso)
+        }
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Dispose a v8-blood isolate and release all mmap'd heap + register stack pages.
+pub fn v8_dispose_isolate(iso: v8.Iso) needs { v8.Rt } {
+    iso.dispose()
+}
+
+/// Create a new native JS context (realm) inside an isolate (supports multiple contexts for iframes/workers).
+pub fn v8_new_context(iso: v8.Iso) -> v8.Val needs { v8.Rt } {
+    let ctx = v8.create_environment(iso)
+    let _ = v8_root_push(iso, ctx)
+    let g = v8.ctx_get(ctx, v8.EXTENSION_INDEX)
+    v8.add_property(iso, g, v8.intern(iso, "queueMicrotask"), v8.ctx_get(ctx, v8.NC_GLOBAL_QUEUE_MICROTASK_FUN), v8.NONE)
+    ctx
+}
+
+/// Return the global object of a native context.
+pub fn v8_context_global(ctx: v8.Val) -> v8.Val needs { std.Unsafe } {
+    v8.ctx_get(ctx, v8.EXTENSION_INDEX)
+}
+
+/// Create a native Blood host function callable from JS via v8.Sys.entry(...).
+pub fn v8_make_host_fn(iso: v8.Iso, ctx: v8.Val, name: str, entry: u64) -> v8.Val needs { v8.Rt } {
+    let s = v8.new_builtin_info(iso, v8.intern(iso, name), entry, 0, false)
+    v8.sfi_set_flags(s, v8.SFI_NATIVE | v8.SFI_STRICT, v8.SFI_NATIVE)
+    v8.new_js_function_with_map(iso, s, ctx, v8.ctx_get(ctx, v8.NC_FUNCTION_WITHOUT_PROTOTYPE_MAP), v8.NO_VAL)
+}
+
+/// Install a native Blood host function as a property on `target`.
+pub fn v8_install_host_fn(iso: v8.Iso, ctx: v8.Val, target: v8.Val, name: str, entry: u64) needs { v8.Rt } {
+    let f = v8_make_host_fn(iso, ctx, name, entry)
+    v8.add_property(iso, target, v8.intern(iso, name), f, v8.NONE)
+}
+
+/// Install a native Blood getter and/or setter accessor on `target`.
+pub fn v8_install_accessor(iso: v8.Iso, ctx: v8.Val, target: v8.Val, prop: str, getter_entry: u64, setter_entry: u64) needs { v8.Rt } {
+    let name = v8.intern(iso, prop)
+    let g = if getter_entry != 0 { v8_make_host_fn(iso, ctx, "get $prop", getter_entry) } else { iso.undefined() }
+    let s = if setter_entry != 0 { v8_make_host_fn(iso, ctx, "set $prop", setter_entry) } else { iso.undefined() }
+    v8.define_own_accessor(iso, target, v8.key_of_name(iso, name), g, s, v8.NONE)
+}
+
+/// Request asynchronous termination of running JS in `iso` (thread-safe via StackGuard).
+pub fn v8_request_terminate(iso: v8.Iso) needs { v8.Rt } {
+    v8.request_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
+}
+
+/// Clear any pending termination interrupt and exception on `iso`.
+pub fn v8_clear_terminate(iso: v8.Iso) needs { v8.Rt } {
+    v8.clear_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
+    v8.clear_exception(iso)
+}
+
+/// Drain the isolate's Promise/queueMicrotask queue cleanly.
+pub fn v8_run_microtasks(iso: v8.Iso) -> bool needs { v8.Rt } {
+    let r = try v8.perform_microtask_checkpoint(iso)
+    if r is .Err(_) {
+        v8.clear_exception(iso)
+        return false
+    }
+    true
+}
+
+// Watchdog thread control block (3 u64 words in shared_block):
+// [0] iso.addr
+// [1] budget_ms (u64)
+// [2] done flag (0 = running, 1 = finished before deadline)
+fn watchdog_loop(arg: u64) -> v8.Val needs { v8.Rt } {
+    let iso_addr = v8.ld(arg)
+    let budget_ms = v8.ld(arg + 8)
+    let elapsed: u64 = 0
+    let step_ms: u64 = 5
+    let ts: [i64; 2] = [0, 5_000_000]
+    while elapsed < budget_ms {
+        if v8.ld(arg + 16) != 0 { return v8.Val { bits: 0 } }
+        let _ = v8.Sys.nanosleep(ts, 0)
+        elapsed += step_ms
+    }
+    if v8.ld(arg + 16) == 0 {
+        let iso = v8.Iso { addr: iso_addr }
+        v8.request_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
+    }
+    v8.Val { bits: 0 }
+}
+
+/// Compile and run a script in `ctx` with a hard wall-clock watchdog budget (`budget_ms`; 0 disables watchdog).
+pub fn v8_eval_script_budgeted(iso: v8.Iso, ctx: v8.Val, code: str, filename: str, budget_ms: u64) -> V8EvalResult needs { v8.Rt } {
+    let saved = iso.root(v8.R_CURRENT_CONTEXT)
+    iso.set_root(v8.R_CURRENT_CONTEXT, ctx)
+    let src = v8_str_from_utf8(iso, code)
+    let name = v8_str_from_utf8(iso, filename)
+
+    let wd_mem: u64 = 0
+    let wd_tid: Option<u64> = .None
+    if budget_ms > 0 {
+        wd_mem = v8.shared_block(32)
+        v8.st(wd_mem, iso.addr)
+        v8.st(wd_mem + 8, budget_ms)
+        v8.st(wd_mem + 16, 0)
+        let entry_addr = v8.Sys.entry(v8.entry_id(), |i, _a| watchdog_loop(i.addr))
+        wd_tid = v8.start_thread(entry_addr, wd_mem, 262144)
+    }
+
+    let r = try {
+        let shared = v8.compile_script(iso, src, v8.new_script_details(name), false)?
+        v8.run_script(iso, shared, ctx)?
+    }
+
+    if wd_tid is .Some(tid) {
+        v8.st(wd_mem + 16, 1)
+        v8.join_thread(tid)
+    }
+    if wd_mem != 0 {
+        v8.Sys.free(wd_mem)
+    }
+
+    let out = match r {
+        .Ok(val) => {
+            let _ = try v8.perform_microtask_checkpoint(iso)
+            V8EvalResult { ok: true, value: v8_val_to_str(iso, val), error: "", terminated: false }
+        }
+        .Err(_) => {
+            let term = iso.root(v8.R_PENDING_EXCEPTION) == iso.root(v8.R_TERMINATION_EXCEPTION)
+            let msg = if term { "WALL_CLOCK_BUDGET_EXCEEDED(${std.text.show(budget_ms)}ms)" } else { v8_val_to_str(iso, iso.root(v8.R_PENDING_EXCEPTION)) }
+            v8_clear_terminate(iso)
+            V8EvalResult { ok: false, value: "", error: msg, terminated: term }
+        }
+    }
+    iso.set_root(v8.R_CURRENT_CONTEXT, saved)
+    out
+}
+
+/// Compile and run a script in `ctx` without a watchdog (fast path for short trusted/bootstrap scripts).
+pub fn v8_eval_script(iso: v8.Iso, ctx: v8.Val, code: str, filename: str) -> V8EvalResult needs { v8.Rt } {
+    v8_eval_script_budgeted(iso, ctx, code, filename, 0)
+}
+
+/// Compile and run an ES module body in `ctx` (wraps top-level await / module scope cleanly).
+pub fn v8_eval_module(iso: v8.Iso, ctx: v8.Val, code: str, filename: str, budget_ms: u64) -> V8EvalResult needs { v8.Rt } {
+    let wrapped = "(async function(){\n${code}\n})();"
+    v8_eval_script_budgeted(iso, ctx, wrapped, filename, budget_ms)
+}

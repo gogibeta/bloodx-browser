@@ -1,0 +1,927 @@
+namespace v8bridge
+
+/// Build the sealed browser DOM/BOM/Intl/Canvas/WebGL/Audio/Crypto/Fetch/XHR/Worker bootstrap JS.
+/// Captures native Blood host functions (__bx_sha256_hex, __bx_now_ms) inside an IIFE closure
+/// and deletes them from globalThis so untrusted page scripts can never access raw host hooks.
+pub fn build_web_bootstrap_js(cfg_json: str) -> str {
+    let s = """
+(function(__cfg) {
+  const __sha256Hex = globalThis.__bx_sha256_hex;
+  const __hostNowMs = globalThis.__bx_now_ms;
+  delete globalThis.__bx_sha256_hex;
+  delete globalThis.__bx_now_ms;
+
+  const __state = {
+    cookiesWritten: [],
+    navUrl: "",
+    patches: [], mutated: false,
+    httpReqs: [],
+    httpResolvers: {},
+    nextHttpId: 1,
+    timers: [],
+    nextTimerId: 1,
+    logs: [],
+    title: __cfg.title || ""
+  };
+
+  Object.defineProperty(globalThis, "__bx_internal_state", {
+    value: __state, enumerable: false, configurable: false, writable: false
+  });
+
+  function __parseUrl(raw, base) {
+    let u = String(raw || "");
+    const b = String(base || __cfg.url || "https://localhost/");
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) {
+      const m = b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/[^\\/?#]*)(\\/[^?#]*)?/);
+      const orig = m ? m[1] : "https://localhost";
+      const bp = m && m[2] ? m[2] : "/";
+      if (u.startsWith("//")) {
+        const pm = b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)/);
+        u = (pm ? pm[1] : "https:") + u;
+      } else if (u.startsWith("/")) {
+        u = orig + u;
+      } else if (u.startsWith("?")) {
+        u = orig + bp + u;
+      } else if (u.startsWith("#")) {
+        u = b.split("#")[0] + u;
+      } else {
+        const dir = bp.slice(0, bp.lastIndexOf("/") + 1);
+        u = orig + dir + u;
+      }
+    }
+    const pm = u.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\\/\\/([^\\/:?#]+)(?::(\\d+))?(\\/[^?#]*)?(\\?[^#]*)?(#.*)?$$/);
+    if (!pm) {
+      return { href: u, protocol: "https:", hostname: "", host: "", port: "", pathname: "/", search: "", hash: "", origin: "null" };
+    }
+    const protocol = pm[1], hostname = pm[2], port = pm[3] || "", pathname = pm[4] || "/", search = pm[5] || "", hash = pm[6] || "";
+    const host = port ? (hostname + ":" + port) : hostname;
+    return { href: u, protocol, hostname, host, port, pathname, search, hash, origin: protocol + "//" + host };
+  }
+
+  const __locParsed = __parseUrl(__cfg.url, __cfg.url);
+  const location = {
+    get href() { return __locParsed.href; },
+    set href(v) { __state.navUrl = __parseUrl(v, __locParsed.href).href; },
+    get protocol() { return __locParsed.protocol; },
+    get host() { return __locParsed.host; },
+    get hostname() { return __locParsed.hostname; },
+    get port() { return __locParsed.port; },
+    get pathname() { return __locParsed.pathname; },
+    get search() { return __locParsed.search; },
+    get hash() { return __locParsed.hash; },
+    get origin() { return __locParsed.origin; },
+    assign(u) { __state.navUrl = __parseUrl(u, __locParsed.href).href; },
+    replace(u) { __state.navUrl = __parseUrl(u, __locParsed.href).href; },
+    reload() { __state.navUrl = __locParsed.href; },
+    toString() { return __locParsed.href; }
+  };
+
+  class Event {
+    constructor(type, init) {
+      this.type = String(type);
+      this.bubbles = !!(init && init.bubbles);
+      this.cancelable = !!(init && init.cancelable);
+      this.defaultPrevented = false;
+      this.target = null;
+      this.currentTarget = null;
+      this.timeStamp = __hostNowMs();
+    }
+    preventDefault() { this.defaultPrevented = true; }
+    stopPropagation() {}
+    stopImmediatePropagation() {}
+  }
+  class CustomEvent extends Event {
+    constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; }
+  }
+  class MessageEvent extends Event {
+    constructor(type, init) { super(type, init); this.data = init ? init.data : null; this.origin = (init && init.origin) || ""; }
+  }
+
+  class EventTarget {
+    constructor() { this.__listeners = Object.create(null); }
+    addEventListener(type, fn) {
+      if (typeof fn !== "function") return;
+      if (!this.__listeners) this.__listeners = Object.create(null);
+      if (!this.__listeners[type]) this.__listeners[type] = [];
+      if (this.__listeners[type].indexOf(fn) < 0) this.__listeners[type].push(fn);
+    }
+    removeEventListener(type, fn) {
+      if (!this.__listeners || !this.__listeners[type]) return;
+      const i = this.__listeners[type].indexOf(fn);
+      if (i >= 0) this.__listeners[type].splice(i, 1);
+    }
+    dispatchEvent(ev) {
+      if (!ev || !this.__listeners) return true;
+      ev.target = this;
+      ev.currentTarget = this;
+      const list = (this.__listeners[ev.type] || []).slice();
+      for (let i = 0; i < list.length; i++) {
+        try { list[i].call(this, ev); } catch (_) {}
+      }
+      return !ev.defaultPrevented;
+    }
+  }
+
+  const __elementsById = Object.create(null);
+  const __allElements = [];
+
+  class Node extends EventTarget {
+    constructor(nodeType, nodeName) {
+      super();
+      this.nodeType = nodeType;
+      this.nodeName = nodeName;
+      this.childNodes = [];
+      this.parentNode = null;
+      this._text = "";
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return (i >= 0 && i + 1 < this.parentNode.childNodes.length) ? this.parentNode.childNodes[i + 1] : null;
+    }
+    get previousSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return i > 0 ? this.parentNode.childNodes[i - 1] : null;
+    }
+    appendChild(child) {
+      if (!child) return child;
+      if (child.nodeType === 11) {
+        const kids = child.childNodes.slice();
+        const htmlParts = [];
+        for (let i = 0; i < kids.length; i++) {
+          if (kids[i]._innerHTML) htmlParts.push(kids[i]._innerHTML);
+          else if (kids[i].textContent) htmlParts.push(kids[i].textContent);
+          this.appendChild(kids[i]);
+        }
+        child.childNodes.length = 0;
+        if (htmlParts.length) {
+          const joined = htmlParts.join("");
+          this._innerHTML = (this._innerHTML ? (this._innerHTML + " ") : "") + joined;
+          this._text = this._innerHTML.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+          __state.mutated = true;
+          if (this.id || this.tagName === "BODY") {
+            __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: this._innerHTML });
+          }
+        }
+        return child;
+      }
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (!ref) return this.appendChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      if (idx < 0) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) { this.childNodes.splice(idx, 1); child.parentNode = null; }
+      return child;
+    }
+    get firstElementChild() { return this.childNodes.find(c => c.nodeType === 1) || null; }
+    get lastElementChild() { for (let i = this.childNodes.length - 1; i >= 0; i--) if (this.childNodes[i].nodeType === 1) return this.childNodes[i]; return null; }
+    get childElementCount() { return this.childNodes.filter(c => c.nodeType === 1).length; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const ks = this.parentNode.childNodes;
+      for (let i = ks.indexOf(this) + 1; i >= 1 && i < ks.length; i++) if (ks[i].nodeType === 1) return ks[i];
+      return null;
+    }
+    get previousElementSibling() {
+      if (!this.parentNode) return null;
+      const ks = this.parentNode.childNodes;
+      for (let i = ks.indexOf(this) - 1; i >= 0; i--) if (ks[i].nodeType === 1) return ks[i];
+      return null;
+    }
+    replaceChild(n, o) {
+      const idx = this.childNodes.indexOf(o);
+      if (idx >= 0) {
+        __state.mutated = true;
+        if (n && n.nodeType === 11) {
+          const kids = n.childNodes.slice();
+          for (const k of kids) {
+            k.parentNode = this;
+            if (k.id) __elementsById[k.id] = k;
+            if (k._innerHTML && k.childNodes.length === 0) k.innerHTML = k._innerHTML;
+          }
+          this.childNodes.splice(idx, 1, ...kids);
+          n.childNodes.length = 0;
+        } else if (n) {
+          if (n.parentNode) n.parentNode.removeChild(n);
+          this.childNodes[idx] = n;
+          n.parentNode = this;
+        }
+        o.parentNode = null;
+      }
+      return o;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+      return false;
+    }
+    cloneNode(deep) {
+      const c = new Element(this.tagName || this.nodeName);
+      c._text = this._text;
+      c._innerHTML = this._innerHTML || "";
+      return c;
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this._text;
+      if (this.childNodes.length === 0) return this._text || "";
+      return this.childNodes.map(c => c.textContent).join("");
+    }
+    set textContent(v) {
+      this._text = String(v == null ? "" : v);
+      this.childNodes.length = 0;
+      if (this.id || this.tagName === "BODY") {
+        __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "text", value: this._text });
+      }
+    }
+  }
+
+  function __makeStyle() {
+    const map = Object.create(null);
+    return new Proxy({
+      setProperty(k, v) { map[String(k)] = String(v); },
+      getPropertyValue(k) { return map[String(k)] || ""; },
+      removeProperty(k) { const old = map[String(k)] || ""; delete map[String(k)]; return old; },
+      cssText: ""
+    }, {
+      get(t, p) { return (p in t) ? t[p] : (map[String(p)] || ""); },
+      set(t, p, v) { if (p in t) t[p] = v; else map[String(p)] = String(v); return true; }
+    });
+  }
+
+  class Element extends Node {
+    constructor(tag, id, domId) {
+      const upper = String(tag || "DIV").toUpperCase();
+      super(1, upper);
+      this.tagName = upper;
+      this.localName = upper.toLowerCase();
+      this._attrs = Object.create(null);
+      this._innerHTML = "";
+      this._domId = domId || 0;
+      this.style = __makeStyle();
+      this.dataset = Object.create(null);
+      this.width = upper === "CANVAS" ? 300 : 120;
+      this.height = upper === "CANVAS" ? 150 : 24;
+      this.offsetWidth = this.width;
+      this.offsetHeight = this.height;
+      this.clientWidth = this.width;
+      this.clientHeight = this.height;
+      this.scrollWidth = this.width;
+      this.scrollHeight = this.height;
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.sheet = { cssRules: [], rules: [], insertRule() { return 0; }, deleteRule() {} };
+      if (id) {
+        this._attrs.id = String(id);
+        __elementsById[String(id)] = this;
+      }
+      __allElements.push(this);
+    }
+    get id() { return this._attrs.id || ""; }
+    set id(v) {
+      const s = String(v);
+      this._attrs.id = s;
+      if (s) __elementsById[s] = this;
+    }
+    get className() { return this._attrs["class"] || ""; }
+    set className(v) { this._attrs["class"] = String(v); }
+    get classList() {
+      const self = this;
+      const list = () => (self.className ? self.className.trim().split(/\\s+/).filter(Boolean) : []);
+      return {
+        add(...cs) { const a = list(); for (const c of cs) if (a.indexOf(c) < 0) a.push(c); self.className = a.join(" "); },
+        remove(...cs) { self.className = list().filter(x => cs.indexOf(x) < 0).join(" "); },
+        toggle(c) { const a = list(); const i = a.indexOf(c); if (i >= 0) { a.splice(i, 1); self.className = a.join(" "); return false; } a.push(c); self.className = a.join(" "); return true; },
+        contains(c) { return list().indexOf(c) >= 0; }
+      };
+    }
+    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    get attributes() { return Object.keys(this._attrs).map(name => ({ name, value: this._attrs[name] })); }
+    setAttribute(k, v) {
+      const key = String(k).toLowerCase();
+      this._attrs[key] = String(v);
+      if (key === "id") __elementsById[String(v)] = this;
+      if (key.startsWith("data-")) this.dataset[key.slice(5)] = String(v);
+    }
+    getAttribute(k) { const key = String(k).toLowerCase(); return key in this._attrs ? this._attrs[key] : null; }
+    hasAttribute(k) { return String(k).toLowerCase() in this._attrs; }
+    removeAttribute(k) { delete this._attrs[String(k).toLowerCase()]; }
+    get innerHTML() { return this._innerHTML || this.textContent; }
+    set innerHTML(v) {
+      const s = String(v == null ? "" : v);
+      this._innerHTML = s;
+      this._text = s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+      this.childNodes.length = 0;
+      __state.mutated = true;
+      if (this.tagName === "TEMPLATE") return;
+      if (this.id || this.tagName === "BODY") {
+        __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: s });
+      }
+      const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
+      let tm;
+      while ((tm = tagRe.exec(s)) !== null) {
+        const tname = tm[1];
+        const attrs = tm[2] || "";
+        const idM = attrs.match(/\\bid=["']([^"']+)["']/);
+        const clsM = attrs.match(/\\bclass=["']([^"']+)["']/);
+        if (idM || clsM) {
+          const cid = idM ? idM[1] : "";
+          if (cid && cid === this.id) continue;
+          const child = new Element(tname, cid, 0);
+          if (clsM) child.className = clsM[1];
+          this.appendChild(child);
+        }
+      }
+    }
+    get innerText() { return this.textContent; }
+    set innerText(v) { this.textContent = v; }
+    get outerHTML() { return this._innerHTML ? ("<" + this.tagName.toLowerCase() + (this.id ? ' id="' + this.id + '"' : "") + ">" + this._innerHTML + "</" + this.tagName.toLowerCase() + ">") : this.textContent; }
+    append(...nodes) {
+      for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n);
+      if (this.id || this.tagName === "BODY") {
+        const html = this.childNodes.map(c => c._innerHTML || c.textContent || "").join(" ");
+        if (html) __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: html });
+      }
+    }
+    prepend(...nodes) { for (let i = nodes.length - 1; i >= 0; i--) this.insertBefore(typeof nodes[i] === "string" ? document.createTextNode(nodes[i]) : nodes[i], this.firstChild); }
+    replaceWith(...nodes) {
+      const parts = [];
+      for (const n of nodes) {
+        if (typeof n === "string") parts.push(n);
+        else if (n && n.nodeType === 11) {
+          for (const c of (n.childNodes || [])) parts.push(c._innerHTML || c.textContent || "");
+        } else if (n) parts.push(n._innerHTML || n.textContent || "");
+      }
+      const html = parts.join("");
+      if (html) {
+        this._innerHTML = html;
+        this._text = html.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+        __state.mutated = true;
+        const pid = this.id || (this.parentNode && this.parentNode.id) || "";
+        const ptag = this.id ? this.tagName : ((this.parentNode && this.parentNode.tagName) || this.tagName || "");
+        if (pid || ptag === "BODY") {
+          __state.patches.push({ id: pid, tag: ptag, kind: "html", value: html });
+        }
+      }
+    }
+    insertAdjacentHTML(pos, html) {
+      const s = String(html || "");
+      this.innerHTML = (this._innerHTML || "") + s;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    matches(sel) {
+      const s = String(sel || "").trim();
+      if (s.startsWith("#")) return this.id === s.slice(1);
+      if (s.startsWith(".")) return this.classList.contains(s.slice(1));
+      return this.tagName === s.toUpperCase();
+    }
+    closest(sel) { let c = this; while (c) { if (c.matches && c.matches(sel)) return c; c = c.parentNode; } return null; }
+    querySelector(sel) { return document.querySelector(sel); }
+    querySelectorAll(sel) { return document.querySelectorAll(sel); }
+    getElementsByTagName(t) { return document.getElementsByTagName(t); }
+    getBoundingClientRect() {
+      const w = this.offsetWidth || 120, h = this.offsetHeight || 24;
+      return { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h };
+    }
+    getClientRects() { return [this.getBoundingClientRect()]; }
+    canPlayType(t) { return /mp4|webm|ogg|mpeg|wav|aac/.test(String(t)) ? "probably" : ""; }
+    getContext(type) {
+      const self = this;
+      if (type === "2d") {
+        return {
+          canvas: self, fillStyle: "#000000", strokeStyle: "#000000", font: "10px sans-serif",
+          globalCompositeOperation: "source-over", textBaseline: "alphabetic", globalAlpha: 1, lineWidth: 1,
+          fillRect() {}, strokeRect() {}, clearRect() {}, fillText() {}, strokeText() {},
+          beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, bezierCurveTo() {}, quadraticCurveTo() {},
+          fill() {}, stroke() {}, clip() {}, rect() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, setTransform() {},
+          createLinearGradient() { return { addColorStop() {} }; },
+          createRadialGradient() { return { addColorStop() {} }; },
+          createPattern() { return {}; },
+          isPointInPath() { return false; },
+          measureText(t) {
+            const w = String(t).length * 7.25;
+            return { width: w, actualBoundingBoxAscent: 10.5, actualBoundingBoxDescent: 3.0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, fontBoundingBoxAscent: 12.0, fontBoundingBoxDescent: 4.0 };
+          },
+          getImageData(x, y, w, h) {
+            const W = Math.max(1, Math.min(w || 1, 512)), H = Math.max(1, Math.min(h || 1, 512));
+            const d = new Uint8ClampedArray(W * H * 4);
+            for (let i = 0; i < d.length; i += 4) { d[i] = 120; d[i+1] = 180; d[i+2] = 210; d[i+3] = 255; }
+            return { data: d, width: W, height: H };
+          },
+          putImageData() {}
+        };
+      }
+      return {
+        canvas: self,
+        VENDOR: 0x1F00, RENDERER: 0x1F01, VERSION: 0x1F02, SHADING_LANGUAGE_VERSION: 0x8B8C,
+        getParameter(p) {
+          if (p === 0x1F00) return "WebKit";
+          if (p === 0x1F01) return "WebKit WebGL";
+          if (p === 0x1F02) return "WebGL 1.0 (OpenGL ES 2.0 Chromium)";
+          if (p === 0x8B8C) return "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)";
+          if (p === 0x9245) return __cfg.webglVendor || "Google Inc. (Google)";
+          if (p === 0x9246) return __cfg.webglRenderer || "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)";
+          return 16384;
+        },
+        getSupportedExtensions() { return ["WEBGL_debug_renderer_info", "OES_texture_float", "EXT_texture_filter_anisotropic"]; },
+        getExtension(n) {
+          if (n === "WEBGL_debug_renderer_info") return { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 };
+          return null;
+        },
+        getShaderPrecisionFormat() { return { rangeMin: 127, rangeMax: 127, precision: 23 }; },
+        getContextAttributes() { return { alpha: true, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: false }; },
+        createShader() { return {}; }, shaderSource() {}, compileShader() {},
+        createProgram() { return {}; }, attachShader() {}, linkProgram() {}, useProgram() {},
+        createBuffer() { return {}; }, bindBuffer() {}, bufferData() {},
+        getAttribLocation() { return 0; }, enableVertexAttribArray() {}, vertexAttribPointer() {},
+        getUniformLocation() { return {}; }, uniform2f() {}, uniform4fv() {}, drawArrays() {},
+        viewport() {}, clearColor() {}, clear() {}, readPixels(x, y, w, h, f, t, arr) { if (arr) arr.fill(128); }
+      };
+    }
+    toDataURL() { return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="; }
+    get content() {
+      if (this.tagName !== "TEMPLATE") return null;
+      const f = new DocumentFragment();
+      const s = String(this._innerHTML || "").trim();
+      if (s) {
+        const m = s.match(/^<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/);
+        let tag = "DIV", id = "", cls = "";
+        if (m) {
+          tag = m[1];
+          const idM = m[2].match(/\\bid=["']([^"']+)["']/);
+          const clsM = m[2].match(/\\bclass=["']([^"']+)["']/);
+          if (idM) id = idM[1];
+          if (clsM) cls = clsM[1];
+        }
+        const d = new Element(tag, "", 0); if (id) d._attrs.id = id;
+        if (cls) d.className = cls;
+        d._innerHTML = s;
+        d._text = s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+        f.appendChild(d);
+      }
+      return f;
+    }
+    get contentWindow() { return this.tagName === "IFRAME" ? globalThis : null; }
+    get contentDocument() { return this.tagName === "IFRAME" ? document : null; }
+  }
+  class HTMLElement extends Element {}
+  class DocumentFragment extends Node {
+    constructor() { super(11, "#document-fragment"); }
+    cloneNode(deep) {
+      const f = new DocumentFragment();
+      if (deep) {
+        for (const k of this.childNodes) {
+          const c = k.cloneNode ? k.cloneNode(true) : k;
+          if (k.id) c._attrs.id = k.id;
+          if (k.className) c.className = k.className;
+          f.appendChild(c);
+        }
+      }
+      return f;
+    }
+    append(...nodes) { for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n); }
+    querySelector(s) { return document.querySelector(s); }
+    querySelectorAll(s) { return document.querySelectorAll(s); }
+  }
+
+  const __docEl = new Element("HTML", "", 1);
+  const __head = new Element("HEAD", "", 2);
+  const __body = new Element("BODY", "", 3);
+  __docEl.appendChild(__head);
+  __docEl.appendChild(__body);
+
+  if (Array.isArray(__cfg.elements)) {
+    for (const item of __cfg.elements) {
+      const el = new Element(item.tag || "DIV", item.id || "", item.domId || 0);
+      if (item.cls) el.className = item.cls;
+      if (item.text) el._text = item.text;
+      __body.appendChild(el);
+    }
+  }
+
+  let __cookieJarStr = __cfg.cookie || "";
+  const document = Object.assign(new EventTarget(), {
+    nodeType: 9, nodeName: "#document",
+    URL: __locParsed.href,
+    documentURI: __locParsed.href,
+    domain: __locParsed.hostname,
+    referrer: "",
+    readyState: "complete",
+    visibilityState: "visible",
+    hidden: false,
+    compatMode: "CSS1Compat",
+    characterSet: "UTF-8",
+    documentElement: __docEl,
+    head: __head,
+    body: __body,
+    currentScript: null,
+    createElement(t) { return new Element(t, "", 0); },
+    createElementNS(ns, t) { return new Element(t, "", 0); },
+    createTextNode(t) { const n = new Node(3, "#text"); n._text = String(t == null ? "" : t); return n; },
+    createDocumentFragment() { return new DocumentFragment(); },
+    importNode(node, deep) { return node && node.cloneNode ? node.cloneNode(!!deep) : new Element("DIV", "", 0); },
+    adoptNode(node) { return node; },
+    createRange() {
+      return {
+        selectNode() {},
+        selectNodeContents() {},
+        deleteContents() {},
+        insertNode() {},
+        setStart() {}, setEnd() {},
+        createContextualFragment(html) {
+          const f = new DocumentFragment();
+          const s = String(html || "").trim();
+          const m = s.match(/^<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/);
+          let tag = "DIV", id = "", cls = "";
+          if (m) {
+            tag = m[1];
+            const idM = m[2].match(/\\bid=["']([^"']+)["']/);
+            const clsM = m[2].match(/\\bclass=["']([^"']+)["']/);
+            if (idM) id = idM[1];
+            if (clsM) cls = clsM[1];
+          }
+          const d = new Element(tag, id, 0);
+          if (cls) d.className = cls;
+          d.innerHTML = s;
+          f.appendChild(d);
+          return f;
+        },
+        getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, right: 120, bottom: 20, width: 120, height: 20 }; },
+        getClientRects() { return [{ x: 0, y: 0, left: 0, top: 0, right: 120, bottom: 20, width: 120, height: 20 }]; }
+      };
+    },
+    getElementById(id) { return __elementsById[String(id)] || null; },
+    querySelector(sel) {
+      const s = String(sel || "").trim();
+      if (s.startsWith("#")) {
+        const key = s.slice(1).split(/[\\s.:\\[]/)[0];
+        return __elementsById[key] || null;
+      }
+      for (let i = 0; i < __allElements.length; i++) {
+        if (__allElements[i].matches(s)) return __allElements[i];
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const s = String(sel || "").trim();
+      if (s.startsWith("#")) {
+        const el = document.querySelector(s);
+        return el ? [el] : [];
+      }
+      return __allElements.filter(el => el.matches(s));
+    },
+    getElementsByTagName(t) {
+      const u = String(t || "").toUpperCase();
+      return u === "*" ? __allElements.slice() : __allElements.filter(el => el.tagName === u);
+    },
+    getElementsByClassName(c) { return __allElements.filter(el => el.classList.contains(c)); },
+    hasFocus() { return true; },
+    fonts: { ready: Promise.resolve(), check() { return true; }, add() {}, delete() {}, forEach() {}, status: "loaded", size: 0 }
+  });
+  Object.defineProperties(document, {
+    cookie: {
+      get() { return __cookieJarStr; },
+      set(v) {
+        const s = String(v);
+        __state.cookiesWritten.push(s);
+        const pair = s.split(";")[0].trim();
+        if (pair) __cookieJarStr = __cookieJarStr ? (__cookieJarStr + "; " + pair) : pair;
+      },
+      configurable: true
+    },
+    location: {
+      get() { return location; },
+      set(v) { location.href = v; },
+      configurable: true
+    },
+    title: {
+      get() { return __state.title; },
+      set(v) { __state.title = String(v); },
+      configurable: true
+    }
+  });
+
+  const navigator = {
+    userAgent: __cfg.ua,
+    appVersion: __cfg.ua.replace(/^Mozilla\\//, ""),
+    appName: "Netscape",
+    appCodeName: "Mozilla",
+    product: "Gecko",
+    productSub: "20030107",
+    platform: __cfg.platform || "Linux x86_64",
+    language: __cfg.locale || "en-US",
+    languages: [__cfg.locale || "en-US", "en"],
+    hardwareConcurrency: __cfg.cores || 8,
+    deviceMemory: __cfg.memGb || 8,
+    maxTouchPoints: 0,
+    webdriver: false,
+    cookieEnabled: true,
+    onLine: true,
+    pdfViewerEnabled: true,
+    doNotTrack: null,
+    vendor: "Google Inc.",
+    vendorSub: "",
+    plugins: [],
+    mimeTypes: [],
+    userAgentData: {
+      brands: [{ brand: "Chromium", version: "134" }, { brand: "Google Chrome", version: "134" }, { brand: "Not:A-Brand", version: "24" }],
+      mobile: false,
+      platform: __cfg.chPlatform || "Linux",
+      getHighEntropyValues(hints) {
+        return Promise.resolve({
+          architecture: "x86", bitness: "64", model: "",
+          platform: __cfg.chPlatform || "Linux", platformVersion: "6.8.0",
+          uaFullVersion: "134.0.0.0",
+          fullVersionList: [{ brand: "Chromium", version: "134.0.0.0" }, { brand: "Google Chrome", version: "134.0.0.0" }]
+        });
+      }
+    },
+    connection: { effectiveType: "4g", rtt: 50, downlink: 10, saveData: false },
+    permissions: { query() { return Promise.resolve({ state: "prompt", onchange: null }); } },
+    storage: { estimate() { return Promise.resolve({ quota: 1073741824, usage: 0 }); } },
+    mediaDevices: { enumerateDevices() { return Promise.resolve([]); } },
+    getBattery() { return Promise.resolve({ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 }); },
+    sendBeacon() { return true; }
+  };
+
+  const screen = {
+    width: __cfg.vw || 1920, height: __cfg.vh || 1080,
+    availWidth: __cfg.vw || 1920, availHeight: (__cfg.vh || 1080) - 40,
+    availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
+    orientation: { type: "landscape-primary", angle: 0 }
+  };
+
+  function __makeStorage() {
+    const d = Object.create(null);
+    return {
+      get length() { return Object.keys(d).length; },
+      key(i) { return Object.keys(d)[i] || null; },
+      getItem(k) { return (String(k) in d) ? d[String(k)] : null; },
+      setItem(k, v) { d[String(k)] = String(v); },
+      removeItem(k) { delete d[String(k)]; },
+      clear() { for (const k of Object.keys(d)) delete d[k]; }
+    };
+  }
+
+  function __hexToBuf(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out.buffer;
+  }
+
+  const crypto = {
+    getRandomValues(arr) {
+      let s = 0x12345678 ^ ((__hostNowMs() | 0) * 2654435761);
+      for (let i = 0; i < arr.length; i++) {
+        s = (Math.imul(s ^ (s >>> 15), 0x85ebca6b) + 0x9e3779b9) >>> 0;
+        arr[i] = s & 255;
+      }
+      return arr;
+    },
+    randomUUID() { return "00000000-0000-4000-8000-000000000000"; },
+    subtle: {
+      digest(alg, data) {
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data);
+        let latin1 = "";
+        for (let i = 0; i < bytes.length; i++) latin1 += String.fromCharCode(bytes[i]);
+        const hex = __sha256Hex(latin1);
+        return Promise.resolve(__hexToBuf(hex));
+      }
+    }
+  };
+
+  const __t0 = __hostNowMs();
+  const performance = {
+    timeOrigin: __t0,
+    now() { return Math.max(0, __hostNowMs() - __t0); },
+    timing: { navigationStart: Math.floor(__t0) },
+    memory: { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 10485760, usedJSHeapSize: 5242880 },
+    mark() {}, measure() {}, getEntriesByType() { return []; }, getEntriesByName() { return []; }
+  };
+
+  const tz = __cfg.tz || "America/Los_Angeles";
+  const loc = __cfg.locale || "en-US";
+  const Intl = {
+    DateTimeFormat: function(l, opts) {
+      const r = { locale: loc, calendar: "gregory", numberingSystem: "latn", timeZone: tz, year: "numeric", month: "numeric", day: "numeric" };
+      return { resolvedOptions() { return Object.assign({}, r); }, format(d) { return "12/28/2026"; }, formatToParts() { return [{ type: "month", value: "12" }, { type: "literal", value: "/" }, { type: "day", value: "28" }, { type: "literal", value: "/" }, { type: "year", value: "2026" }]; } };
+    },
+    NumberFormat: function() { return { resolvedOptions() { return { locale: loc, numberingSystem: "latn", style: "decimal" }; }, format(n) { return String(n); }, formatToParts(n) { return [{ type: "integer", value: String(n) }]; } }; },
+    Collator: function() { return { resolvedOptions() { return { locale: loc, usage: "sort", sensitivity: "variant" }; }, compare(a, b) { return a < b ? -1 : (a > b ? 1 : 0); } }; },
+    PluralRules: function() { return { resolvedOptions() { return { locale: loc, type: "cardinal" }; }, select(n) { return n === 1 ? "one" : "other"; } }; },
+    RelativeTimeFormat: function() { return { resolvedOptions() { return { locale: loc, numberingSystem: "latn", style: "long" }; }, format(v, u) { return v + " " + u; } }; },
+    ListFormat: function() { return { resolvedOptions() { return { locale: loc, type: "conjunction", style: "long" }; }, format(a) { return Array.from(a).join(", "); } }; },
+    DisplayNames: function() { return { resolvedOptions() { return { locale: loc, style: "long", type: "region" }; }, of(x) { return String(x); } }; },
+    Segmenter: function() { return { resolvedOptions() { return { locale: loc, granularity: "grapheme" }; }, segment(s) { return Array.from(String(s)).map((segment, index) => ({ segment, index, input: String(s) })); } }; }
+  };
+
+  function OfflineAudioContext(ch, len, sr) {
+    this.destination = {};
+    this.currentTime = 0;
+    this.sampleRate = sr || 44100;
+    this.createOscillator = () => ({ type: "triangle", frequency: { value: 10000, setValueAtTime() {} }, connect() {}, start() {}, stop() {} });
+    this.createDynamicsCompressor = () => ({ threshold: { value: -50, setValueAtTime() {} }, knee: { value: 40, setValueAtTime() {} }, ratio: { value: 12, setValueAtTime() {} }, reduction: -20, attack: { value: 0, setValueAtTime() {} }, release: { value: 0.25, setValueAtTime() {} }, connect() {} });
+    this.createBiquadFilter = () => ({ type: "lowpass", frequency: { value: 350, setValueAtTime() {} }, Q: { value: 1, setValueAtTime() {} }, gain: { value: 0, setValueAtTime() {} }, connect() {} });
+    this.createAnalyser = () => ({ fftSize: 2048, frequencyBinCount: 1024, connect() {}, getFloatFrequencyData(a) { for (let i = 0; i < a.length; i++) a[i] = -50.0; }, getByteFrequencyData(a) { a.fill(128); } });
+    this.createGain = () => ({ gain: { value: 1, setValueAtTime() {} }, connect() {} });
+    this.startRendering = () => {
+      const buf = new Float32Array(len || 4500);
+      for (let i = 0; i < buf.length; i++) buf[i] = Math.sin(i * 0.0123) * 0.5;
+      const rendered = { length: buf.length, numberOfChannels: ch || 1, sampleRate: sr || 44100, getChannelData() { return buf; } };
+      if (typeof this.oncomplete === "function") {
+        const cb = this.oncomplete;
+        setTimeout(() => cb({ renderedBuffer: rendered }), 0);
+      }
+      return Promise.resolve(rendered);
+    };
+  }
+
+  function fetch(input, init) {
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : String(input));
+    const method = (init && init.method) ? String(init.method).toUpperCase() : "GET";
+    const body = (init && init.body != null) ? String(init.body) : "";
+    const id = __state.nextHttpId++;
+    __state.httpReqs.push({ id, method, url: __parseUrl(url, location.href).href, body });
+    return new Promise((resolve, reject) => {
+      __state.httpResolvers[id] = { resolve, reject };
+    });
+  }
+
+  class XMLHttpRequest extends EventTarget {
+    constructor() { super(); this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; }
+    open(m, u) { this._m = m; this._u = u; this.readyState = 1; }
+    setRequestHeader() {}
+    send(b) {
+      fetch(this._u, { method: this._m || "GET", body: b || "" }).then(res => res.text().then(txt => {
+        this.status = res.status; this.responseText = txt; this.response = txt; this.readyState = 4;
+        if (typeof this.onreadystatechange === "function") this.onreadystatechange();
+        if (typeof this.onload === "function") this.onload();
+      })).catch(() => {
+        this.readyState = 4; this.status = 0;
+        if (typeof this.onerror === "function") this.onerror();
+      });
+    }
+    getAllResponseHeaders() { return ""; }
+    getResponseHeader() { return null; }
+  }
+
+  class Worker extends EventTarget {
+    constructor(url) { super(); this._url = String(url); }
+    postMessage(d) {}
+    terminate() {}
+  }
+
+  class ObserverStub { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+  class FontFace { constructor(f, s, d) { this.family = f; this.status = "loaded"; this.loaded = Promise.resolve(this); } load() { return Promise.resolve(this); } }
+  class URL {
+    constructor(u, b) {
+      const p = __parseUrl(u, b || location.href);
+      Object.assign(this, p);
+      this.searchParams = new URLSearchParams(p.search);
+    }
+    toString() { return this.href; }
+    static createObjectURL() { return "blob:null/1"; }
+    static revokeObjectURL() {}
+  }
+  class URLSearchParams {
+    constructor(init) {
+      this._m = [];
+      const s = String(init || "").replace(/^\\?/, "");
+      if (s) for (const kv of s.split("&")) {
+        const eq = kv.indexOf("=");
+        const k = decodeURIComponent(eq >= 0 ? kv.slice(0, eq) : kv);
+        const v = decodeURIComponent(eq >= 0 ? kv.slice(eq + 1) : "");
+        this._m.push([k, v]);
+      }
+    }
+    get(k) { const f = this._m.find(p => p[0] === k); return f ? f[1] : null; }
+    has(k) { return this._m.some(p => p[0] === k); }
+    set(k, v) { this.delete(k); this._m.push([String(k), String(v)]); }
+    append(k, v) { this._m.push([String(k), String(v)]); }
+    delete(k) { this._m = this._m.filter(p => p[0] !== k); }
+    toString() { return this._m.map(p => encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1])).join("&"); }
+  }
+
+  const _b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+  function atob(s) {
+    const str = String(s).replace(/=+$$/, "");
+    let out = "", bc = 0, bs = 0, buf, i = 0;
+    while ((buf = str.charAt(i++))) {
+      buf = _b64.indexOf(buf);
+      if (~buf) { bs = bc % 4 ? bs * 64 + buf : buf; if (bc++ % 4) out += String.fromCharCode(255 & bs >> (-2 * bc & 6)); }
+    }
+    return out;
+  }
+  function btoa(s) {
+    const str = String(s);
+    let out = "", blk = 0, cc, i = 0, map = _b64;
+    for (; str.charAt(i | 0) || (map = "=", i % 1); out += map.charAt(63 & blk >> 8 - i % 1 * 8)) {
+      cc = str.charCodeAt(i += 3 / 4);
+      blk = blk << 8 | cc;
+    }
+    return out;
+  }
+
+  function setTimeout(fn, ms) {
+    const id = __state.nextTimerId++;
+    if (typeof fn === "function") __state.timers.push({ id, fn, delay: Number(ms) || 0, cleared: false });
+    return id;
+  }
+  function clearTimeout(id) { for (const t of __state.timers) if (t.id === id) t.cleared = true; }
+  function setInterval(fn, ms) { return setTimeout(fn, ms); }
+  function clearInterval(id) { clearTimeout(id); }
+  function requestAnimationFrame(fn) { return setTimeout(() => fn(performance.now()), 0); }
+  function cancelAnimationFrame(id) { clearTimeout(id); }
+
+  const console = {
+    log(...a) { __state.logs.push(a.map(String).join(" ")); },
+    info(...a) { __state.logs.push(a.map(String).join(" ")); },
+    warn(...a) { __state.logs.push(a.map(String).join(" ")); },
+    error(...a) { __state.logs.push(a.map(String).join(" ")); },
+    debug() {}, trace() {}, time() {}, timeEnd() {}, group() {}, groupCollapsed() {}, groupEnd() {}, table() {}, dir() {}, assert() {}, count() {}, clear() {}
+  };
+
+  __state.serializeDom = function() {
+    if (!__state.mutated) return "";
+    function hasDescHtml(n, depth) {
+      if (!n || depth > 8) return false;
+      const ks = n.childNodes || [];
+      for (const k of ks) {
+        if (k._innerHTML || hasDescHtml(k, depth + 1)) return true;
+      }
+      return false;
+    }
+    const out = [];
+    const seen = new Set();
+    function walk(node) {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (node.nodeType === 3) {
+        if (node._text) out.push(node._text);
+        return;
+      }
+      const kids = node.childNodes || [];
+      if (node._innerHTML && !hasDescHtml(node, 0)) {
+        out.push(node._innerHTML);
+        return;
+      }
+      if (kids.length > 0) {
+        for (const k of kids) walk(k);
+      } else if (node._innerHTML) {
+        out.push(node._innerHTML);
+      } else if (node._text) {
+        out.push(node._text);
+      }
+    }
+    walk(__body);
+    return out.join(" ").replace(/<style[\\s\\S]*?<\\/style>/gi, " ").replace(/<script[\\s\\S]*?<\\/script>/gi, " ");
+  };
+
+  const w = globalThis;
+  Object.assign(w, {
+    window: w, self: w, top: w, parent: w, frames: w,
+    document, location, navigator, screen, crypto, performance, console, Intl,
+    history: { length: 1, state: null, pushState(s, t, u) { this.state = s; this.length++; }, replaceState(s, t, u) { this.state = s; }, back() {}, forward() {}, go() {} },
+    localStorage: __makeStorage(), sessionStorage: __makeStorage(),
+    innerWidth: __cfg.vw || 1920, innerHeight: __cfg.vh || 1080,
+    outerWidth: __cfg.vw || 1920, outerHeight: __cfg.vh || 1080,
+    screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, devicePixelRatio: 1,
+    setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame,
+    fetch, XMLHttpRequest, Worker, SharedWorker: Worker,
+    Event, CustomEvent, MessageEvent, EventTarget, Node, Element, HTMLElement, DocumentFragment, FontFace,
+    HTMLDivElement: HTMLElement, HTMLSpanElement: HTMLElement, HTMLCanvasElement: HTMLElement,
+    HTMLIFrameElement: HTMLElement, HTMLVideoElement: HTMLElement, HTMLAudioElement: HTMLElement,
+    HTMLMediaElement: HTMLElement, HTMLImageElement: HTMLElement, HTMLScriptElement: HTMLElement,
+    SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: function Window() {}, Document: function Document() {}, HTMLDocument: function HTMLDocument() {}, Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
+    URL, URLSearchParams, atob, btoa,
+    OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,
+    MutationObserver: ObserverStub, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
+    AbortController: function() { this.signal = { aborted: false, addEventListener() {} }; this.abort = () => { this.signal.aborted = true; }; },
+    Blob: function(parts, opts) { this.parts = parts || []; this.type = (opts && opts.type) || ""; this.size = 0; },
+    Image: function() { return new Element("IMG", "", 0); },
+    TextEncoder: function() { this.encode = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; }; },
+    TextDecoder: function() { this.decode = b => { const a = new Uint8Array(b.buffer || b); let s = ""; for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return s; }; },
+    CSS: { supports() { return true; } },
+    matchMedia(q) { return { matches: false, media: String(q), addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }; },
+    getComputedStyle(el) { return (el && el.style) ? el.style : __makeStyle(); },
+    addEventListener(t, fn) { document.addEventListener(t, fn); },
+    removeEventListener(t, fn) { document.removeEventListener(t, fn); },
+    dispatchEvent(ev) { return document.dispatchEvent(ev); }
+  });
+})(
+"""
+    "${s}${cfg_json});"
+}
