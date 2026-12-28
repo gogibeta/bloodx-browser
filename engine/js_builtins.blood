@@ -1812,6 +1812,7 @@ pub fn vm_call_native(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pr
             return flow_ok(move JsVal.Num { v: ms })
         }
         if name == "date.toISOString" { return flow_ok(move JsVal.Str { v: "2026-12-28T03:00:00.000Z" }) }
+        if name == "date.toUTCString" || name == "date.toGMTString" { return flow_ok(move JsVal.Str { v: "Mon, 28 Dec 2026 12:05:00 GMT" }) }
         if name == "date.toString" || name == "date.toTimeString" {
             return flow_ok(move JsVal.Str { v: "Sun Dec 27 2026 22:00:00 GMT-0500 (${profile.timezone})" })
         }

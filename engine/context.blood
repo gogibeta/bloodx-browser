@@ -591,5 +591,13 @@ pub fn context_trace_summary(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "no_ctx" }
     let idx = eng.active_idx
     let vm = eng.contexts[idx].vm
-    "steps=${std.text.show(vm.steps)}/${std.text.show(vm.max_steps)} objs=${std.text.show(vm.objects.len())} funcs=${std.text.show(vm.funcs.len())} timers=${std.text.show(vm.timers.len())} micro=${std.text.show(vm.microtasks.len())} http=${std.text.show(vm.pending_http.len())} cookies=${std.text.show(vm.written_cookies.len())} nav=\"${vm.pending_nav_url}\" err=\"${vm.last_err}\""
+    "steps=${std.text.show(vm.steps)}/${std.text.show(vm.max_steps)} bc_ops=${std.text.show(vm.bc_ops)} bc_calls=${std.text.show(vm.bc_calls)} ast_calls=${std.text.show(vm.ast_calls)} chunks=${std.text.show(vm.chunks.len())} objs=${std.text.show(vm.objects.len())} funcs=${std.text.show(vm.funcs.len())} timers=${std.text.show(vm.timers.len())} micro=${std.text.show(vm.microtasks.len())} http=${std.text.show(vm.pending_http.len())} cookies=${std.text.show(vm.written_cookies.len())}[${std.text.join(vm.written_cookies, " ; ")}] nav=\"${vm.pending_nav_url}\" err=\"${vm.last_err}\""
+}
+
+pub fn context_set_js_budget(mut eng: BrowserEngine, max_steps: u64, budget_ms: u64) {
+    let cid = eng.active_idx
+    if cid >= eng.contexts.len() { return }
+    let vm = eng.contexts[cid].vm
+    vm_set_budget(mut vm, max_steps, budget_ms)
+    eng.contexts[cid].vm = vm
 }

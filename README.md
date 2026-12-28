@@ -5,8 +5,8 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-4.0%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.8%20MB-brightgreen)](#numbers)
+[![Binary](https://img.shields.io/badge/binary-4.1%20MB-orange)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~2.6%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,7 +26,7 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 4.2 MB Linux x86-64 binary, ~2.8 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 4.1 MB Linux x86-64 binary, ~2.6 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction in
   ~144–432 ms; local extraction of 12,000 rows in ~9 ms.
@@ -249,14 +249,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 4.2 MB |
-| Idle RAM (PSS) | ~2.8 MB |
+| Binary | 4.1 MB |
+| Idle RAM (PSS) | ~2.6 MB |
 | MCP tools | 78 |
-| Native 40-site suite | 30 PASS / 1 PARTIAL / 9 FAIL, median 166 ms (p95 10,338 ms) |
-| Google Search | 0/3 (enablejs gate: `b8` unpacks 12,393B; encrypted bytecode VM hits 6M AST step cap) |
-| CreepJS | does not finish computing (1,032 funcs parsed; `getOfflineAudioContext`/`getCanvasWebgl` hit 6M AST step cap) |
+| Native 40-site suite | 31 PASS / 1 PARTIAL / 8 FAIL, median 163 ms (p95 9,217 ms) |
+| Google Search | 0/3 (enablejs shell, 419 chars) |
+| CreepJS | does not finish computing (FP ID: Computing...) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 121 Blood unit + 976 integration (1,097 executed, 0 failed) |
+| Tests | 127 Blood unit + 976 integration (1,103 executed, 0 failed) |
 
 ## Current limits
 
@@ -337,7 +337,7 @@ bloodx-browser/
 
 ```bash
 BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood test          # 121 pure-Blood tests
+BLOOD_CC=clang-19 blood test          # 127 pure-Blood tests
 ./scripts/run_all_tests.sh            # + 976 native integration tests
 ```
 

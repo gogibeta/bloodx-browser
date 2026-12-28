@@ -86,6 +86,9 @@ pub struct JsFunc {
     pub env_id: u64,
     pub is_arrow: bool,
     pub is_async: bool,
+    pub bc_id: i64,
+    pub uses_arguments: bool,
+    pub has_yield: bool,
 }
 
 pub struct JsPromiseReaction {
@@ -223,6 +226,10 @@ pub struct JsVm {
     pub written_cookies: Vec<str>,
     pub in_gen: bool,
     pub gen_yields: Vec<JsVal>,
+    pub chunks: Vec<JsChunk>,
+    pub bc_ops: u64,
+    pub bc_calls: u64,
+    pub ast_calls: u64,
 }
 
 pub fn flow_ok(move v: JsVal) -> EvalFlow {
@@ -253,6 +260,19 @@ pub fn js_obj_empty(move kind: JsObjKind, proto: i64) -> JsObject {
 }
 
 pub fn vm_alloc_obj(mut vm: JsVm, move kind: JsObjKind, proto: i64) -> u64 {
+    // Allocation budget: a runaway page script must not OOM the process
+    // before the wall-clock/step budget fires (Amazon bytecode loop
+    // allocated >7 GB RSS). Past the cap, stop execution and reuse the
+    // last object id instead of growing the arena.
+    if vm.objects.len() >= 150000 {
+        vm.steps = vm.max_steps
+        vm.last_err = "OBJECT_BUDGET_EXCEEDED"
+        return vm.objects.len() - 1
+    }
+    if (vm.objects.len() & 65535) == 0 && vm.objects.len() > 0 && std.perf.now_ns() > vm.deadline_ns {
+        vm.steps = vm.max_steps
+        vm.last_err = "WALL_CLOCK_BUDGET_EXCEEDED"
+    }
     let id = vm.objects.len()
     vm.objects.push(js_obj_empty(move kind, proto))
     id
@@ -850,7 +870,20 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
         .Empty => flow_ok(move JsVal.Undefined),
         .Expr => vm_eval_expr(mut vm, mut realm, mut doc, profile, st.a, env_id, this_val),
         .Block => {
-            let block_env = vm_new_env(mut vm, env_id.to_i64())
+            let needs_env = false
+            loop (bi: u64 = 0) {
+                if bi >= st.stmts.len() { break }
+                let bsid = st.stmts[bi]
+                if bsid < vm.ast.stmts.len() {
+                    let bk = vm.ast.stmts[bsid].kind
+                    if (bk is .VarDecl) || (bk is .FuncDecl) || (bk is .ClassDecl) {
+                        needs_env = true
+                        break
+                    }
+                }
+                continue(bi + 1)
+            }
+            let block_env = if needs_env { vm_new_env(mut vm, env_id.to_i64()) } else { env_id }
             vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, st.stmts, block_env, this_val)
         },
         .VarDecl => {
@@ -1111,7 +1144,7 @@ fn vm_exec_stmt(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile:
                 .Obj { id } => id,
                 _ => {
                     let fid = vm.funcs.len()
-                    vm.funcs.push(JsFunc { name: st.text.clone(), params: [], rest_param: "", defaults: [], body_stmts: [], env_id: env_id, is_arrow: false, is_async: false })
+                    vm.funcs.push(JsFunc { name: st.text.clone(), params: [], rest_param: "", defaults: [], body_stmts: [], env_id: env_id, is_arrow: false, is_async: false, bc_id: -1, uses_arguments: false, has_yield: false })
                     let oid = vm_alloc_obj(mut vm, move JsObjKind.Func, vm.func_proto.to_i64())
                     vm.objects[oid].func_id = fid
                     oid
@@ -1436,6 +1469,7 @@ pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
         },
         .FuncExpr => {
             let fid = vm.funcs.len()
+            let (uses_args, has_yld) = vm_scan_func_flags(vm.ast, ex.body_stmts)
             vm.funcs.push(JsFunc {
                 name: ex.text.clone(),
                 params: ex.params.clone(),
@@ -1445,11 +1479,16 @@ pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
                 env_id: env_id,
                 is_arrow: ex.flag,
                 is_async: ex.flag2,
+                bc_id: -2,
+                uses_arguments: uses_args,
+                has_yield: has_yld,
             })
             let oid = vm_alloc_obj(mut vm, move JsObjKind.Func, vm.func_proto.to_i64())
             vm.objects[oid].func_id = fid
-            let fproto = vm_alloc_plain(mut vm)
-            vm_obj_set(mut vm, oid, "prototype", move JsVal.Obj { id: fproto })
+            if !ex.flag {
+                let fproto = vm_alloc_plain(mut vm)
+                vm_obj_set(mut vm, oid, "prototype", move JsVal.Obj { id: fproto })
+            }
             vm_obj_set(mut vm, oid, "name", move JsVal.Str { v: ex.text })
             vm_obj_set(mut vm, oid, "length", move JsVal.Num { v: ex.params.len().to_f64() })
             flow_ok(move JsVal.Obj { id: oid })
@@ -1555,8 +1594,7 @@ pub fn vm_eval_expr(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
             }
             let kv = vm_eval_expr(mut vm, mut realm, mut doc, profile, ex.b, env_id, this_val)
             if kv.kind is .Throw { return kv }
-            let kstr = js_to_str(vm, kv.val)
-            let prop = vm_get_property(mut vm, mut realm, mut doc, profile, ov.val, kstr)
+            let prop = vm_get_elem_fast(mut vm, mut realm, mut doc, profile, ov.val, kv.val)
             flow_ok(move prop)
         },
         .Call => {
@@ -1849,8 +1887,7 @@ fn vm_assign_target(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, prof
         .Index => {
             let ov = vm_eval_expr(mut vm, mut realm, mut doc, profile, te.a, env_id, this_val.clone())
             let kv = vm_eval_expr(mut vm, mut realm, mut doc, profile, te.b, env_id, this_val)
-            let kstr = js_to_str(vm, kv.val)
-            vm_set_property(mut vm, mut realm, mut doc, profile, ov.val, kstr, val.clone())
+            vm_set_elem_fast(mut vm, mut realm, mut doc, profile, ov.val, kv.val, val.clone())
             true
         },
         _ => false,
@@ -1877,6 +1914,20 @@ pub fn vm_call_value(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
         .Func => {
             let fid = vm.objects[cid].func_id
             if fid >= vm.funcs.len() { return flow_ok(move JsVal.Undefined) }
+            // Fast path: compile & execute via flat bytecode VM (zero JsEnv / zero arguments alloc)
+            if !vm.funcs[fid].is_async {
+                let bc_id = bc_try_compile_func(mut vm, fid)
+                if bc_id >= 0 {
+                    let cenv = vm.funcs[fid].env_id
+                    vm.bc_calls += 1
+                    vm.call_depth += 1
+                    let bres = bc_exec_chunk(mut vm, mut realm, mut doc, profile, bc_id.to_u64(), cenv, this_val, args)
+                    vm.call_depth -= 1
+                    if bres.kind is .Return { return flow_ok(move bres.val) }
+                    return bres
+                }
+            }
+            vm.ast_calls += 1
             let f = vm.funcs[fid].clone()
             let call_env = vm_new_env(mut vm, f.env_id.to_i64())
             // Bind parameters + defaults + rest
@@ -1902,27 +1953,37 @@ pub fn vm_call_value(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, pro
                 let roid = vm_alloc_array(mut vm, move rest_items)
                 vm_env_define(mut vm, call_env, f.rest_param.clone(), move JsVal.Obj { id: roid }, false)
             }
-            // Bind `arguments` array
-            let arg_oid = vm_alloc_array(mut vm, args.clone())
-            vm_env_define(mut vm, call_env, "arguments", move JsVal.Obj { id: arg_oid }, false)
+            // Only allocate `arguments` array if the function body actually references it!
+            if f.uses_arguments {
+                let arg_oid = vm_alloc_array(mut vm, args.clone())
+                vm_env_define(mut vm, call_env, "arguments", move JsVal.Obj { id: arg_oid }, false)
+            }
 
-            let prev_in_gen = vm.in_gen
-            let prev_yields = vm.gen_yields.clone()
-            vm.in_gen = true
-            vm.gen_yields = []
-            vm.call_depth += 1
-            let res = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, f.body_stmts, call_env, this_val)
-            vm.call_depth -= 1
-            let yielded = vm.gen_yields.clone()
-            vm.in_gen = prev_in_gen
-            vm.gen_yields = prev_yields
-            if !yielded.is_empty() {
-                let g_arr = vm_alloc_array(mut vm, move yielded)
-                let gen_o = vm_alloc_plain(mut vm)
-                vm_obj_set(mut vm, gen_o, "__items", move JsVal.Obj { id: g_arr })
-                vm_obj_set(mut vm, gen_o, "__idx", move JsVal.Num { v: 0.0 })
-                vm_obj_set(mut vm, gen_o, "next", vm_alloc_native(mut vm, "gen.next"))
-                return flow_ok(move JsVal.Obj { id: gen_o })
+            let res = if f.has_yield {
+                let prev_in_gen = vm.in_gen
+                let prev_yields = vm.gen_yields.clone()
+                vm.in_gen = true
+                vm.gen_yields = []
+                vm.call_depth += 1
+                let r = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, f.body_stmts, call_env, this_val)
+                vm.call_depth -= 1
+                let yielded = vm.gen_yields.clone()
+                vm.in_gen = prev_in_gen
+                vm.gen_yields = prev_yields
+                if !yielded.is_empty() {
+                    let g_arr = vm_alloc_array(mut vm, move yielded)
+                    let gen_o = vm_alloc_plain(mut vm)
+                    vm_obj_set(mut vm, gen_o, "__items", move JsVal.Obj { id: g_arr })
+                    vm_obj_set(mut vm, gen_o, "__idx", move JsVal.Num { v: 0.0 })
+                    vm_obj_set(mut vm, gen_o, "next", vm_alloc_native(mut vm, "gen.next"))
+                    return flow_ok(move JsVal.Obj { id: gen_o })
+                }
+                r
+            } else {
+                vm.call_depth += 1
+                let r = vm_exec_stmt_list(mut vm, mut realm, mut doc, profile, f.body_stmts, call_env, this_val)
+                vm.call_depth -= 1
+                r
             }
 
             let ret_val = match res.kind {
@@ -2000,8 +2061,8 @@ pub fn vm_new() -> JsVm {
         now_ms: 1766880000000,
         prng: 88172645463325252,
         steps: 0,
-        max_steps: 6000000,
-        deadline_ns: std.perf.now_ns() + 10000000000,
+        max_steps: 200000000,
+        deadline_ns: std.perf.now_ns() + 12000000000,
         last_err: "",
         call_depth: 0,
         pending_nav_url: "",
@@ -2017,6 +2078,10 @@ pub fn vm_new() -> JsVm {
         written_cookies: [],
         in_gen: false,
         gen_yields: [],
+        chunks: [],
+        bc_ops: 0,
+        bc_calls: 0,
+        ast_calls: 0,
     }
 }
 
@@ -2066,4 +2131,101 @@ pub fn vm_ensure_module_evaluated(mut vm: JsVm, mut realm: JsRealm, mut doc: Dom
 pub fn vm_run_module(mut vm: JsVm, mut realm: JsRealm, mut doc: DomDocument, profile: IdentityProfile, url: str, code: str) -> u64 {
     vm_register_module(mut vm, url.clone(), code)
     vm_ensure_module_evaluated(mut vm, mut realm, mut doc, profile, url)
+}
+
+fn vm_scan_expr_flags(ast: AstArena, eid: u64, mut uses_args: bool, mut has_yld: bool, depth: u64) {
+    if eid == JS_NO_NODE || eid >= ast.exprs.len() || depth > 64 || (uses_args && has_yld) { return }
+    let k = ast.exprs[eid].kind
+    if (k is .Ident) && (ast.exprs[eid].text == "arguments" || ast.exprs[eid].text == "eval") {
+        uses_args = true
+        return
+    }
+    if k is .Yield { has_yld = true }
+    if k is .FuncExpr { return } // inner function has its own arguments/yield
+    if ast.exprs[eid].a != JS_NO_NODE { vm_scan_expr_flags(ast, ast.exprs[eid].a, mut uses_args, mut has_yld, depth + 1) }
+    if ast.exprs[eid].b != JS_NO_NODE { vm_scan_expr_flags(ast, ast.exprs[eid].b, mut uses_args, mut has_yld, depth + 1) }
+    if ast.exprs[eid].c != JS_NO_NODE { vm_scan_expr_flags(ast, ast.exprs[eid].c, mut uses_args, mut has_yld, depth + 1) }
+    loop (i: u64 = 0) {
+        if i >= ast.exprs[eid].args.len() { break }
+        vm_scan_expr_flags(ast, ast.exprs[eid].args[i], mut uses_args, mut has_yld, depth + 1)
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= ast.exprs[eid].props.len() { break }
+        vm_scan_expr_flags(ast, ast.exprs[eid].props[i].val_expr, mut uses_args, mut has_yld, depth + 1)
+        continue(i + 1)
+    }
+}
+
+fn vm_scan_stmt_flags(ast: AstArena, sid: u64, mut uses_args: bool, mut has_yld: bool, depth: u64) {
+    if sid == JS_NO_NODE || sid >= ast.stmts.len() || depth > 64 || (uses_args && has_yld) { return }
+    let k = ast.stmts[sid].kind
+    match k {
+        .Expr | .Return | .Throw => vm_scan_expr_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1),
+        .Block => {
+            loop (i: u64 = 0) {
+                if i >= ast.stmts[sid].stmts.len() { break }
+                vm_scan_stmt_flags(ast, ast.stmts[sid].stmts[i], mut uses_args, mut has_yld, depth + 1)
+                continue(i + 1)
+            }
+        },
+        .VarDecl => {
+            loop (i: u64 = 0) {
+                if i >= ast.stmts[sid].decls.len() { break }
+                vm_scan_expr_flags(ast, ast.stmts[sid].decls[i].init, mut uses_args, mut has_yld, depth + 1)
+                continue(i + 1)
+            }
+        },
+        .If => {
+            vm_scan_expr_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].b, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].c, mut uses_args, mut has_yld, depth + 1)
+        },
+        .While | .DoWhile | .ForIn => {
+            vm_scan_expr_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].b, mut uses_args, mut has_yld, depth + 1)
+        },
+        .For => {
+            vm_scan_stmt_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_expr_flags(ast, ast.stmts[sid].b, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_expr_flags(ast, ast.stmts[sid].c, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].d, mut uses_args, mut has_yld, depth + 1)
+        },
+        .Try => {
+            vm_scan_stmt_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].b, mut uses_args, mut has_yld, depth + 1)
+            vm_scan_stmt_flags(ast, ast.stmts[sid].c, mut uses_args, mut has_yld, depth + 1)
+        },
+        .Switch => {
+            vm_scan_expr_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1)
+            loop (ci: u64 = 0) {
+                if ci >= ast.stmts[sid].cases.len() { break }
+                loop (si: u64 = 0) {
+                    if si >= ast.stmts[sid].cases[ci].stmts.len() { break }
+                    vm_scan_stmt_flags(ast, ast.stmts[sid].cases[ci].stmts[si], mut uses_args, mut has_yld, depth + 1)
+                    continue(si + 1)
+                }
+                continue(ci + 1)
+            }
+        },
+        .Labeled => vm_scan_stmt_flags(ast, ast.stmts[sid].a, mut uses_args, mut has_yld, depth + 1),
+        _ => {},
+    }
+}
+
+fn vm_scan_func_flags(ast: AstArena, body: Vec<u64>) -> (bool, bool) {
+    let uses_args = false
+    let has_yld = false
+    loop (i: u64 = 0) {
+        if i >= body.len() { break }
+        vm_scan_stmt_flags(ast, body[i], mut uses_args, mut has_yld, 0)
+        continue(i + 1)
+    }
+    (uses_args, has_yld)
+}
+
+pub fn vm_set_budget(mut vm: JsVm, max_steps: u64, budget_ms: u64) {
+    if max_steps > 0 { vm.max_steps = max_steps }
+    let ms = if budget_ms > 0 { budget_ms } else { 12000 }
+    vm.deadline_ns = std.perf.now_ns() + ms * 1_000_000
 }
