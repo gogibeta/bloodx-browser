@@ -9,7 +9,7 @@ pub fn run_doctor() needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env 
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let fb_ws = try { cdp.discover_ws_url(s.fallback_host, s.fallback_port)? } catch { _ => "" }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    let line = "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.20.0\",\"engine\":\"bloodx-native\",\"path\":\"native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"fallback_cdp\":${cdp.json_quote(fb_ws)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}\n"
+    let line = "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.21.0\",\"engine\":\"bloodx-native\",\"path\":\"native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"fallback_endpoint\":${cdp.json_quote("${s.fallback_host}:${std.text.show(s.fallback_port)}")},\"fallback_cdp\":${cdp.json_quote(fb_ws)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}\n"
     std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
 }
 
@@ -41,7 +41,7 @@ pub fn run_local_bench() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoE
     let mouse_us = (std.perf.now_ns() - t2) / 1_000
 
     let mem = read_self_mem()
-    let report = "{\"bench\":\"bloodx-0.20.0\",\"engine\":\"bloodx-native\",\"rows_extracted\":${std.text.show(rows.len())},\"extract_12k_ms\":${std.text.show(extract_ms)},\"mouse_paths_1000_pts\":${std.text.show(total_pts)},\"mouse_1000_us\":${std.text.show(mouse_us)},\"pss_kb_after\":${std.text.show(mem.pss_kb)},\"rss_kb_after\":${std.text.show(mem.rss_kb)}}\n"
+    let report = "{\"bench\":\"bloodx-0.21.0\",\"engine\":\"bloodx-native\",\"rows_extracted\":${std.text.show(rows.len())},\"extract_12k_ms\":${std.text.show(extract_ms)},\"mouse_paths_1000_pts\":${std.text.show(total_pts)},\"mouse_1000_us\":${std.text.show(mouse_us)},\"pss_kb_after\":${std.text.show(mem.pss_kb)},\"rss_kb_after\":${std.text.show(mem.rss_kb)}}\n"
     std.sys.Stdio.write_out(std.bytes.of_str(report).view_of())?
 }
 

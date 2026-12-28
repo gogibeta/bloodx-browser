@@ -154,6 +154,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
         let id_val = ""
         let cls_val = ""
         let href_val = ""
+        let src_val = ""
+        let nonce_val = ""
         let type_val = ""
         let name_val = ""
         let val_attr = nd.value.clone()
@@ -175,6 +177,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             if ak == "id" { id_val = a.value.clone() }
             else if ak == "class" { cls_val = a.value.clone() }
             else if ak == "href" { href_val = a.value.clone() }
+            else if ak == "src" { src_val = a.value.clone() }
+            else if ak == "nonce" { nonce_val = a.value.clone() }
             else if ak == "type" { type_val = a.value.clone() }
             else if ak == "name" { name_val = a.value.clone() }
             else if ak == "value" && val_attr.is_empty() { val_attr = a.value.clone() }
@@ -217,6 +221,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             if !txt.is_empty() { obj = "${obj},\"text\":\"${json_esc(txt)}\"" }
             if s_idx >= 0 { obj = "${obj},\"scriptIdx\":${std.text.show(s_idx)}" }
             if !href_val.is_empty() { obj = "${obj},\"href\":\"${json_esc(href_val)}\"" }
+            if !src_val.is_empty() { obj = "${obj},\"src\":\"${json_esc(src_val)}\"" }
+            if !nonce_val.is_empty() { obj = "${obj},\"nonce\":\"${json_esc(nonce_val)}\"" }
             if !type_val.is_empty() { obj = "${obj},\"type\":\"${json_esc(type_val)}\"" }
             if !name_val.is_empty() { obj = "${obj},\"name\":\"${json_esc(name_val)}\"" }
             if !val_attr.is_empty() { obj = "${obj},\"value\":\"${json_esc(val_attr)}\"" }
