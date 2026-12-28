@@ -463,8 +463,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this._domId = domId || 0;
       this.style = __makeStyle();
       this.dataset = Object.create(null);
-      this.width = upper === "CANVAS" ? 300 : 120;
-      this.height = upper === "CANVAS" ? 150 : 24;
+      const isRoot = upper === "HTML" || upper === "BODY";
+      this.width = upper === "CANVAS" ? 300 : (isRoot ? (__cfg.innerW || 1920) : 120);
+      this.height = upper === "CANVAS" ? 150 : (isRoot ? (__cfg.innerH || 963) : 24);
       this.offsetWidth = this.width;
       this.offsetHeight = this.height;
       this.clientWidth = this.width;
@@ -625,9 +626,34 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return this.tagName === s.toUpperCase();
     }
     closest(sel) { let c = this; while (c) { if (c.matches && c.matches(sel)) return c; c = c.parentNode; } return null; }
-    querySelector(sel) { return document.querySelector(sel); }
-    querySelectorAll(sel) { return document.querySelectorAll(sel); }
-    getElementsByTagName(t) { return document.getElementsByTagName(t); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of (n.childNodes || [])) {
+          if (c.nodeType === 1) {
+            if (c.matches && c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    getElementsByTagName(t) {
+      const up = String(t || "*").toUpperCase();
+      const out = [];
+      const walk = (n) => {
+        for (const c of (n.childNodes || [])) {
+          if (c.nodeType === 1) {
+            if (up === "*" || c.tagName === up) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
     getBoundingClientRect() {
       const st = this._attrs && this._attrs.style ? String(this._attrs.style) : "";
       const parseStyle = (prop) => {
@@ -828,7 +854,52 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   class Attr extends Node { constructor(n, v) { super(2, String(n || "")); this.name = String(n || ""); this.value = String(v || ""); } }
   class NodeList extends Array {}
   class HTMLCollection extends Array {}
-  class DOMTokenList { constructor() { this._s = new Set(); } add(...a){a.forEach(x=>this._s.add(x));} remove(...a){a.forEach(x=>this._s.delete(x));} contains(x){return this._s.has(x);} }
+  class DOMTokenList {
+    constructor() { this._s = new Set(); }
+    get length() { return this._s.size; }
+    get value() { return Array.from(this._s).join(" "); }
+    set value(v) { this._s = new Set(String(v || "").trim().split(/\\s+/).filter(Boolean)); }
+    add(...a) { a.forEach(x => { if (x) this._s.add(String(x)); }); }
+    remove(...a) { a.forEach(x => this._s.delete(String(x))); }
+    contains(x) { return this._s.has(String(x)); }
+    toggle(x, force) { const k = String(x); if (force === true) { this._s.add(k); return true; } if (force === false) { this._s.delete(k); return false; } if (this._s.has(k)) { this._s.delete(k); return false; } this._s.add(k); return true; }
+    replace(a, b) { if (!this._s.has(String(a))) return false; this._s.delete(String(a)); this._s.add(String(b)); return true; }
+    item(i) { return Array.from(this._s)[i] || null; }
+    forEach(fn, thisArg) { Array.from(this._s).forEach((v, i) => fn.call(thisArg, v, i, this)); }
+    toString() { return this.value; }
+    [Symbol.iterator]() { return this._s.values(); }
+  }
+  class DOMException extends Error {
+    constructor(message, name) {
+      super(message == null ? "" : String(message));
+      this.name = name == null ? "Error" : String(name);
+      const codes = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, DataCloneError: 25 };
+      this.code = codes[this.name] || 0;
+    }
+  }
+  DOMException.INDEX_SIZE_ERR = 1; DOMException.NOT_FOUND_ERR = 8; DOMException.NOT_SUPPORTED_ERR = 9;
+  DOMException.INVALID_STATE_ERR = 11; DOMException.SYNTAX_ERR = 12; DOMException.SECURITY_ERR = 18;
+  DOMException.NETWORK_ERR = 19; DOMException.ABORT_ERR = 20; DOMException.QUOTA_EXCEEDED_ERR = 22; DOMException.DATA_CLONE_ERR = 25;
+  class PerformanceObserver {
+    constructor(cb) { this._cb = cb; }
+    observe() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+  PerformanceObserver.supportedEntryTypes = ["mark", "measure", "navigation", "resource", "paint", "longtask"];
+  class ReadableStream {
+    constructor(src) { this._src = src || {}; this.locked = false; }
+    getReader() { this.locked = true; return { read: () => Promise.resolve({ done: true, value: undefined }), releaseLock: () => { this.locked = false; }, cancel: () => Promise.resolve() }; }
+    cancel() { return Promise.resolve(); }
+    pipeTo() { return Promise.resolve(); }
+    pipeThrough(t) { return t && t.readable ? t.readable : this; }
+    tee() { return [this, new ReadableStream()]; }
+  }
+  class OffscreenCanvas {
+    constructor(w, h) { this.width = w || 300; this.height = h || 150; }
+    getContext(t) { return new Element("CANVAS", "", 0).getContext(t); }
+    convertToBlob() { return Promise.resolve(new Blob([], { type: "image/png" })); }
+  }
   class DocumentFragment extends Node {
     constructor() { super(11, "#document-fragment"); }
     cloneNode(deep) {
@@ -1032,6 +1103,15 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     scrollingElement: __docEl,
     importNode(node, deep) { return node && node.cloneNode ? node.cloneNode(!!deep) : new Element("DIV", "", 0); },
     adoptNode(node) { return node; },
+    open() { return document; },
+    close() {},
+    write(...args) {
+      const html = args.map(x => String(x == null ? "" : x)).join("");
+      if (!html) return;
+      const frag = __parseHtmlFragment(html);
+      __body.appendChild(frag);
+    },
+    writeln(...args) { document.write(...args, "\\n"); },
     createTreeWalker(root, whatToShow, filter) {
       const list = [];
       function collect(n) {
@@ -2464,7 +2544,48 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     TextEncoder: function() { this.encode = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; }; },
     TextDecoder: function() { this.decode = b => { const a = new Uint8Array(b.buffer || b); let s = ""; for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return s; }; },
     CSS: { supports() { return true; } },
-    matchMedia(q) { return { matches: false, media: String(q), addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }; },
+    crossOriginIsolated: false,
+    DOMException,
+    PerformanceObserver,
+    ReadableStream,
+    OffscreenCanvas,
+    speechSynthesis: {
+      pending: false, speaking: false, paused: false, onvoiceschanged: null,
+      getVoices() {
+        const names = Array.isArray(__cfg.voices) && __cfg.voices.length ? __cfg.voices : ["English (America)", "English (Great Britain)", "Spanish (Spain)", "French (France)"];
+        return names.map((n, i) => ({ name: String(n), lang: i === 0 ? "en-US" : (i === 1 ? "en-GB" : "en-US"), localService: true, default: i === 0, voiceURI: String(n) }));
+      },
+      speak() {}, cancel() {}, pause() {}, resume() {}, addEventListener() {}, removeEventListener() {}
+    },
+    matchMedia(q) {
+      const raw = String(q || "").trim();
+      const low = raw.toLowerCase();
+      let m = false;
+      if (low === "" || low === "all" || low === "screen") m = true;
+      else if (low.includes("pointer: fine") || low.includes("any-pointer: fine")) m = true;
+      else if (low.includes("hover: hover") || low.includes("any-hover: hover")) m = true;
+      else if (low.includes("prefers-color-scheme: dark")) m = true;
+      else if (low.includes("prefers-reduced-motion: no-preference")) m = true;
+      else if (low.includes("color-gamut: srgb")) m = true;
+      else if (low.includes("display-mode: browser")) m = true;
+      else if (low.includes("orientation: landscape")) m = __innerW >= __innerH;
+      else if (low.includes("orientation: portrait")) m = __innerH > __innerW;
+      else {
+        const minW = low.match(/min-width\\s*:\\s*([0-9.]+)px/);
+        const maxW = low.match(/max-width\\s*:\\s*([0-9.]+)px/);
+        const minH = low.match(/min-height\\s*:\\s*([0-9.]+)px/);
+        const maxH = low.match(/max-height\\s*:\\s*([0-9.]+)px/);
+        if (minW || maxW || minH || maxH) {
+          m = true;
+          if (minW && __innerW < parseFloat(minW[1])) m = false;
+          if (maxW && __innerW > parseFloat(maxW[1])) m = false;
+          if (minH && __innerH < parseFloat(minH[1])) m = false;
+          if (maxH && __innerH > parseFloat(maxH[1])) m = false;
+        }
+      }
+      if (low.startsWith("not ")) m = !m;
+      return { matches: m, media: raw, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} };
+    },
     getComputedStyle(el) { return (el && el.style) ? el.style : __makeStyle(); },
     scrollTo(xOrOpts, y) {
       if (xOrOpts && typeof xOrOpts === "object") {
