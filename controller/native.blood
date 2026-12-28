@@ -152,7 +152,7 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
     loop (hi: u64 = 0) {
         if hi >= hdrs.len() { break }
-        req = try { req.with_header(hdrs[hi].name, hdrs[hi].value)? } catch { _ => req }
+        req = try { req.clone().with_header(hdrs[hi].name, hdrs[hi].value)? } catch { _ => req }
         continue(hi + 1)
     }
     let resp = try { http.Client.execute(req)? } catch {
