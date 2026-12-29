@@ -125,7 +125,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     get origin() { return __locParsed.origin; },
     assign(u) { __state.navUrl = __parseUrl(u, __locParsed.href).href; },
     replace(u) { __state.navUrl = __parseUrl(u, __locParsed.href).href; },
-    reload() { __state.navUrl = __locParsed.href; },
+    reload() { __state.navUrl = "__RELOAD__:" + __locParsed.href; },
     toString() { return __locParsed.href; }
   };
 
@@ -2560,6 +2560,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     } else if (init && init.body != null) {
       body = String(init.body);
     }
+    if (!contentType && init && init.headers) {
+      if (typeof init.headers.get === "function") {
+        const ct = init.headers.get("content-type");
+        if (ct) contentType = String(ct);
+      } else if (typeof init.headers === "object") {
+        for (const k of Object.keys(init.headers)) {
+          if (String(k).toLowerCase() === "content-type") { contentType = String(init.headers[k]); break; }
+        }
+      }
+    }
     const id = __state.nextHttpId++;
     __state.httpReqs.push({ id, method, url: __parseUrl(url, location.href).href, body, contentType });
     return new Promise((resolve, reject) => {
@@ -2568,17 +2578,24 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   }
 
   class XMLHttpRequest extends EventTarget {
-    constructor() { super(); this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; }
-    open(m, u) { this._m = m; this._u = u; this.readyState = 1; }
-    setRequestHeader() {}
+    constructor() { super(); this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; this._hdrs = Object.create(null); }
+    open(m, u) { this._m = m; this._u = u; this._hdrs = Object.create(null); this.readyState = 1; }
+    setRequestHeader(k, v) { if (k != null) this._hdrs[String(k)] = String(v == null ? "" : v); }
     send(b) {
-      fetch(this._u, { method: this._m || "GET", body: b || "" }).then(res => res.text().then(txt => {
+      fetch(this._u, { method: this._m || "GET", body: b || "", headers: this._hdrs }).then(res => res.text().then(txt => {
         this.status = res.status; this.responseText = txt; this.response = txt; this.readyState = 4;
         if (typeof this.onreadystatechange === "function") this.onreadystatechange();
+        this.dispatchEvent(new Event("readystatechange"));
         if (typeof this.onload === "function") this.onload();
+        this.dispatchEvent(new Event("load"));
+        this.dispatchEvent(new Event("loadend"));
       })).catch(() => {
         this.readyState = 4; this.status = 0;
+        if (typeof this.onreadystatechange === "function") this.onreadystatechange();
+        this.dispatchEvent(new Event("readystatechange"));
         if (typeof this.onerror === "function") this.onerror();
+        this.dispatchEvent(new Event("error"));
+        this.dispatchEvent(new Event("loadend"));
       });
     }
     getAllResponseHeaders() { return ""; }
