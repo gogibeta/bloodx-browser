@@ -2584,16 +2584,12 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     send(b) {
       fetch(this._u, { method: this._m || "GET", body: b || "", headers: this._hdrs }).then(res => res.text().then(txt => {
         this.status = res.status; this.responseText = txt; this.response = txt; this.readyState = 4;
-        if (typeof this.onreadystatechange === "function") this.onreadystatechange();
         this.dispatchEvent(new Event("readystatechange"));
-        if (typeof this.onload === "function") this.onload();
         this.dispatchEvent(new Event("load"));
         this.dispatchEvent(new Event("loadend"));
       })).catch(() => {
         this.readyState = 4; this.status = 0;
-        if (typeof this.onreadystatechange === "function") this.onreadystatechange();
         this.dispatchEvent(new Event("readystatechange"));
-        if (typeof this.onerror === "function") this.onerror();
         this.dispatchEvent(new Event("error"));
         this.dispatchEvent(new Event("loadend"));
       });

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.50.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.51.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 
 import http.server
 import json
@@ -201,7 +201,7 @@ def test_3_fast_fail_bot_wall_skips_v8_spin():
 
 def test_4_version_0460():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15, env=clean_env())
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.50.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.51.0", r.stdout
     print("PASS test_4_version_0460")
 
 
@@ -214,4 +214,4 @@ if __name__ == "__main__":
     ]
     for fn in tests:
         fn()
-    print(f"ALL {len(tests)}/{len(tests)} v0.50.0 REGRESSION TESTS PASSED")
+    print(f"ALL {len(tests)}/{len(tests)} v0.51.0 REGRESSION TESTS PASSED")

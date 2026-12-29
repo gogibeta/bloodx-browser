@@ -1171,6 +1171,7 @@ fn native_run_v8blood_page(
             return ""
         }
     }
+    let _ = v8bridge.v8_session_run_script(mut sess, "document.readyState='loading';", "bloodx:ready_loading.js", false)
     loop (si: u64 = 0) {
         if si >= s.init_scripts.len() { break }
         let _ = v8bridge.v8_session_run_script(mut sess, s.init_scripts[si], "init.js", false)
