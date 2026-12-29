@@ -1084,6 +1084,31 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!this._content) this._content = __parseHtmlFragment(this._innerHTML || "");
       return this._content;
     }
+    submit() {
+      if (this.tagName !== "FORM") return;
+      const ev = new Event("submit", { bubbles: true, cancelable: true });
+      this.dispatchEvent(ev);
+      if (ev.defaultPrevented) return;
+      const method = String((this._attrs && this._attrs.method) || "GET").toUpperCase();
+      const action = String((this._attrs && this._attrs.action) || location.pathname || "/");
+      const params = new URLSearchParams();
+      const fields = this.querySelectorAll("input, textarea, select");
+      for (let i = 0; i < fields.length; i++) {
+        const f = fields[i];
+        const nm = (f._attrs && f._attrs.name) || f.name || "";
+        if (!nm || (f._attrs && "disabled" in f._attrs)) continue;
+        const tp = String((f._attrs && f._attrs.type) || "").toLowerCase();
+        if ((tp === "checkbox" || tp === "radio") && !f.checked) continue;
+        if (tp === "submit" || tp === "button" || tp === "reset") continue;
+        const val = f.value != null ? String(f.value) : String((f._attrs && f._attrs.value) || "");
+        params.append(nm, val);
+      }
+      if (method === "GET") {
+        const qs = params.toString();
+        const sep = action.indexOf("?") >= 0 ? "&" : "?";
+        location.href = qs ? (action + sep + qs) : action;
+      }
+    }
   }
   const __ceUpgradeStack = [];
   const __openPopovers = new Set();
@@ -1235,9 +1260,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     constructor(type, name, data) { super(type, name); const s = String(data == null ? "" : data); this.data = s; this._text = s; }
     get length() { return this.data.length; }
     get nodeValue() { return this.data; }
-    set nodeValue(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; }
+    set nodeValue(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; __state.mutated = true; }
     get textContent() { return this.data; }
-    set textContent(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; }
+    set textContent(v) { const s = String(v == null ? "" : v); this.data = s; this._text = s; __state.mutated = true; }
     cloneNode() { return this.nodeType === 8 ? new Comment(this.data) : new Text(this.data); }
   }
   class Text extends CharacterData { constructor(d) { super(3, "#text", d); } }

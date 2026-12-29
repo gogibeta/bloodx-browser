@@ -29,7 +29,7 @@ server with 78 tools over stdio or multi-session HTTP.
 - **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.3 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  224 ms median across the 40-site suite (33 PASS / 2 PARTIAL / 5 FAIL, zero environment variables; fresh-profile rerun 33/2/5, median 251 ms); local extraction of 12,000 rows in ~4 ms.
+  293 ms median across the 40-site suite (33 PASS / 2 PARTIAL / 5 FAIL, zero environment variables; fresh-profile rerun 32/2/6, median 264 ms); local extraction of 12,000 rows in ~4–7 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -252,13 +252,13 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 | Metric | Value |
 | --- | --- |
 | Binary | 9,714,072 B (9.7 MB) |
-| Idle RAM (PSS) | 4,228–4,337 KB (~4.3 MB) zero-env `doctor`; ~6,478–6,585 KB after 12k-row `bench`; 40-site suite-end ~82,681–82,786 KB |
+| Idle RAM (PSS) | 4,169–4,316 KB (~4.2 MB) zero-env `doctor`; ~6,625–6,823 KB after 12k-row `bench`; 40-site suite-end ~80,858–81,368 KB |
 | MCP tools | 78 |
-| Native 40-site suite (zero env vars) | 33 PASS / 2 PARTIAL / 5 FAIL, median 224 ms, p95 5,687 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 33/2/5, median 251 ms, p95 5,722 ms) |
-| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` and Chrome 134 header order over the pooled Chrome-cohort H2 connection (streams 1 → 5 → 7 reused, ALPS `application_settings` client EncryptedExtensions sent), then usually `/sorry` 429 (intermittent in the latest live run: 0/3 fresh-profile queries, warm homepage→search hit `/sorry`, same-profile repeat 2/4 SERP; multi-origin H2 pool active=2 reused=4 next_sid=11, cross-host streams tagged `www.gstatic.com:1`; TLS 1.3 PSK session resumption verified live) |
-| CreepJS | FP ID rendered in extracted text (35,518 chars zero-env; 0% like headless / 0% headless / 0% stealth) |
+| Native 40-site suite (zero env vars) | 33 PASS / 2 PARTIAL / 5 FAIL, median 293 ms, p95 3,966 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 32/2/6, median 264 ms, p95 3,803 ms) |
+| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` and Chrome 134 header order over the pooled Chrome-cohort H2 connection (streams 1 → 5 → 7 reused, ALPS `application_settings` client EncryptedExtensions sent), then usually `/sorry` 429 (latest live run: 0/3 fresh-profile direct queries, homepage form `submit()` did not navigate via MCP `evaluate` 0/3, Enter-key form flow hit `/sorry`, warm homepage→direct search returned SERP once, same-profile repeat 0/4; multi-origin H2 pool active=2 reused=4 next_sid=11, cross-host streams tagged `www.gstatic.com:1`; TLS 1.3 PSK session resumption verified live) |
+| CreepJS | FP ID rendered in extracted text (35,529 chars zero-env; 0% like headless / 0% headless / 0% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 regressions (1,216 + 10 agentic + headless/headed + static, 0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 regressions (1,220 + 10 agentic + headless/headed + static, 0 failed) |
 
 ## Current limits
 

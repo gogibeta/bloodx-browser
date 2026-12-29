@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.32.0 Headless vs Headed Parity Verification.
+"""BloodX v0.33.0 Headless vs Headed Parity Verification.
 Runs identical flows (CreepJS, real-site matrix subset, agentic form/click/type,
 and PNG screenshot dimensions + non-blank SHA-256) in BOTH:
   - Headless mode: `./bin/bloodx mcp` (stdio)
@@ -120,7 +120,7 @@ def main():
     )
 
     with open(LOG_PATH, "w") as f:
-        f.write("=== BloodX v0.32.0 Headless vs Headed Parity Log ===\n")
+        f.write("=== BloodX v0.33.0 Headless vs Headed Parity Log ===\n")
         f.write(f"ok={ok} refs_match={refs_match} png_sha256_match={png_match} coherence_match={coh_match} headed_live_view_bytes={live_view_len}\n\n")
         f.write("--- HEADLESS ---\n" + json.dumps(res_hl, indent=2) + "\n\n")
         f.write("--- HEADED ---\n" + json.dumps(res_hd, indent=2) + "\n")

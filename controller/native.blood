@@ -838,7 +838,7 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
     }
 }
 
-fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) -> bool needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
+fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64, ssr_rich: bool) -> bool needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     let critical_reqs: u64 = 0
     let svg_reqs: u64 = 0
@@ -849,16 +849,17 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     let deferred_dropped: u64 = 0
     let last_progress_ms: u64 = (std.perf.now_ns() - t0) / 1_000_000
     let script_exec_ms: u64 = 0
+    let script_bytes_total: u64 = 0
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         rounds_done = round
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
         let raw_ms = (std.perf.now_ns() - t0) / 1_000_000
-        let credit_ms: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+        let credit_ms: u64 = if script_exec_ms > 1200 { 1200 } else { script_exec_ms }
         let cur_ms: u64 = if raw_ms > credit_ms { raw_ms - credit_ms } else { 0 }
-        let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
-        let drain_cap_ms: u64 = if active_chain { 5400 } else if total_reqs > 0 { 2500 } else { 2200 }
-        if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
+        let active_chain = !ssr_rich && prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
+        let drain_cap_ms: u64 = if active_chain { 5400 } else if ssr_rich { 2100 } else if total_reqs > 0 { 2500 } else { 2200 }
+        if cur_ms > drain_cap_ms || (!active_chain && raw_ms > 4200) { exit_reason = "time_cap"; break }
         if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
@@ -901,10 +902,10 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         loop (pi: u64 = 0) {
             if pi >= ordered.len() || total_reqs >= 80 { break }
             let raw_el_ms = (std.perf.now_ns() - t0) / 1_000_000
-            let in_credit: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+            let in_credit: u64 = if script_exec_ms > 1200 { 1200 } else { script_exec_ms }
             let elapsed_ms: u64 = if raw_el_ms > in_credit { raw_el_ms - in_credit } else { 0 }
-            let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5600 } else { drain_cap_ms }
-            if elapsed_ms > eff_cap { exit_reason = "inner_time_cap"; break }
+            let eff_cap: u64 = if !ssr_rich && (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5600 } else { drain_cap_ms }
+            if elapsed_ms > eff_cap || (!active_chain && raw_el_ms > 4200) { exit_reason = "inner_time_cap"; break }
             let req = ordered[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -927,7 +928,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 for su in seen_scripts { if su == target_u { already_ran = true; break } }
                 if already_ran {
                     v8bridge.v8_session_resolve_script(sess, req.id, true, target_u, "")
-                } else if elapsed_ms < 2200 {
+                } else if elapsed_ms < 2200 && script_bytes_total < 9437184 {
                     round_critical += 1
                     critical_reqs += 1
                     round_resolved += 1
@@ -940,10 +941,11 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     let t_e0 = std.perf.now_ns()
                     v8bridge.v8_session_resolve_script(sess, req.id, ok_sz, target_u, if ok_sz { res.html } else { "" })
                     let exec_ms = (std.perf.now_ns() - t_e0) / 1_000_000
+                    script_bytes_total += res.html.len()
                     if res.html.len() > 524288 { script_exec_ms += exec_ms }
                     if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() {
                         let r_now = (std.perf.now_ns() - t0) / 1_000_000
-                        let cr_now: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+                        let cr_now: u64 = if script_exec_ms > 1200 { 1200 } else { script_exec_ms }
                         last_progress_ms = if r_now > cr_now { r_now - cr_now } else { 0 }
                     }
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())} fetch_ms=${std.text.show(fetch_ms)} exec_ms=${std.text.show(exec_ms)}") }
@@ -1010,7 +1012,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
     let wrapped_expr = "(0, eval)(${cdp.json_quote(expr)})"
     let r = v8bridge.v8_session_run_script(mut sess, wrapped_expr, "eval.js", false)
     let page_url = if s.current_url.is_empty() { "about:blank" } else { s.current_url.clone() }
-    native_v8_drain_network(mut s, mut sess, page_url, false, t0)
+    native_v8_drain_network(mut s, mut sess, page_url, false, t0, false)
     v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
     let nav_parts = engine.parse_url(page_url)
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
@@ -1134,7 +1136,8 @@ fn native_run_v8blood_page(
     }
     // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
     v8bridge.v8_session_drain_event_loop(mut sess, true, 32)
-    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0)
+    let ssr_rich = engine.context_document_text(s.native_ctx).len() >= 1500
+    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
     if had_net {
         v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
     }
@@ -1494,7 +1497,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let op_json = "{\"action\":\"${op_act}\",\"selector\":${cdp.json_quote(raw_sel)}}"
             let res_json = v8bridge.v8_session_agent_action(sess, op_json)
             let t0 = std.perf.now_ns()
-            native_v8_drain_network(mut s, mut sess, s.current_url, false, t0)
+            native_v8_drain_network(mut s, mut sess, s.current_url, false, t0, false)
             v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
             let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
             let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
