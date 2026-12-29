@@ -1452,6 +1452,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const tUpper = String(item.tag || "DIV").toUpperCase();
       let el;
       if (tUpper === "#COMMENT") { el = new Comment(item.text || ""); }
+      else if (tUpper === "#TEXT") { el = new Text(item.text || ""); }
       else if (tUpper === "HTML") { el = __docEl; }
       else if (tUpper === "HEAD") { el = __head; }
       else if (tUpper === "BODY") { el = __body; }

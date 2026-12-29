@@ -159,6 +159,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
     let limit = if doc.nodes.len() > 8000 { 8000 } else { doc.nodes.len() }
     let script_seq: i64 = 0
     let comment_cnt: u64 = 0
+    let text_cnt: u64 = 0
+    let elem_cnt: u64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
         if nd.tag == "#comment" {
@@ -167,6 +169,15 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 let ctxt = utf8_prefix(nd.text, 64)
                 let cobj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#comment\",\"text\":\"${json_esc(ctxt)}\"}"
                 elems.push(cobj)
+            }
+            continue
+        }
+        if nd.tag == "#text" {
+            if text_cnt < 800 && !nd.text.trim().is_empty() {
+                text_cnt += 1
+                let ttxt = utf8_prefix(nd.text, 160)
+                let tobj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#text\",\"text\":\"${json_esc(ttxt)}\"}"
+                elems.push(tobj)
             }
             continue
         }
@@ -223,7 +234,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
         }
         let is_interactive = nd.tag == "a" || nd.tag == "button" || nd.tag == "input" || nd.tag == "select" || nd.tag == "textarea" || nd.tag == "option" || nd.tag == "form" || nd.tag == "label" || nd.tag == "iframe" || !role_val.is_empty() || !tabindex_val.is_empty()
         let keep = nd.tag != "style" && nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
-        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elems.len() < 260) {
+        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elem_cnt < 1000) {
+            elem_cnt += 1
             let txt_raw = nd.text.clone()
             if txt_raw.is_empty() && !nd.children.is_empty() {
                 let parts: Vec<str> = []

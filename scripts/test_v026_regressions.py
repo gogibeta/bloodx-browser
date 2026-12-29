@@ -112,7 +112,7 @@ def test_4_version_0260_and_drain_exit_telemetry():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.27.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.28.0", r.stdout
     rc, out, err = run_html("<!doctype html><html><body><script>document.title='ok';</script><p>hi</p></body></html>", {"BLOODX_JS_TRACE": "1"})
     assert rc == 0 and "drain-exit reason=" in err and "deferred_dropped=" in err, f"err={err!r}"
 

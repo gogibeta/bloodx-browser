@@ -840,7 +840,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
         let cur_ms = (std.perf.now_ns() - t0) / 1_000_000
         let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
-        let drain_cap_ms: u64 = if active_chain { 5200 } else if total_reqs > 0 { 3400 } else { 2600 }
+        let drain_cap_ms: u64 = if active_chain { 5200 } else if total_reqs > 0 { 2900 } else { 2200 }
         if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
         if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
@@ -1041,7 +1041,7 @@ fn native_run_v8blood_page(
     let ext_fetched: u64 = 0
     loop (ti: u64 = 0) {
         if ti >= script_tags.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 3200 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 2400 { break }
         let tag = script_tags[ti]
         if !is_js_script_type(tag.script_type) {
             continue(ti + 1)
@@ -1087,7 +1087,7 @@ fn native_run_v8blood_page(
     }
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 3400 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 2600 { break }
         v8bridge.v8_session_set_current_script(sess, deferred_idxs[di])
         let r = v8bridge.v8_session_run_script(mut sess, deferred_codes[di], deferred_urls[di], false)
         v8bridge.v8_session_set_current_script(sess, -1)
@@ -1096,7 +1096,7 @@ fn native_run_v8blood_page(
     }
     loop (ai: u64 = 0) {
         if ai >= async_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 2400 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 1800 { break }
         v8bridge.v8_session_set_current_script(sess, async_idxs[ai])
         let r = v8bridge.v8_session_run_script(mut sess, async_codes[ai], async_urls[ai], false)
         v8bridge.v8_session_set_current_script(sess, -1)
