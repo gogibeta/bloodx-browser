@@ -3162,8 +3162,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
 
   function __validateAndSubmitForm(form) {
     const errs = [];
-    const pairs = [];
-    (function collect(n) {
+    (function validate(n) {
       if (!n) return;
       if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA") && !n.disabled) {
         const ty = String(n._attrs.type || n.type || "text").toLowerCase();
@@ -3180,6 +3179,20 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (ty === "email" && val.trim() && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$$/.test(val.trim())) {
           errs.push({ field: nm || "email", message: "Please include an '@' in the email address." });
         }
+      }
+      for (const c of (n.childNodes || [])) validate(c);
+    })(form);
+    if (errs.length > 0) return { submitted: false, validation_errors: errs };
+    const allow = __fire(form, "submit", Event, { bubbles: true, cancelable: true });
+    if (!allow) return { submitted: true, prevented: true, validation_errors: [] };
+    // HTML5 §4.10.21.3: construct entry list AFTER submit listeners run so mutated/appended hidden inputs are included.
+    const pairs = [];
+    (function collect(n) {
+      if (!n) return;
+      if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA") && !n.disabled) {
+        const ty = String(n._attrs.type || n.type || "text").toLowerCase();
+        const nm = n._attrs.name || n.name || "";
+        const val = n.value != null ? String(n.value) : "";
         if (nm) {
           if (ty === "checkbox" || ty === "radio") {
             if (n.checked) pairs.push([nm, val || "on"]);
@@ -3190,9 +3203,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       for (const c of (n.childNodes || [])) collect(c);
     })(form);
-    if (errs.length > 0) return { submitted: false, validation_errors: errs };
-    const allow = __fire(form, "submit", Event, { bubbles: true, cancelable: true });
-    if (!allow) return { submitted: true, prevented: true, validation_errors: [] };
     const method = String(form._attrs.method || "GET").toUpperCase();
     const action = form._attrs.action || location.href;
     const qs = pairs.map(p => encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1])).join("&");

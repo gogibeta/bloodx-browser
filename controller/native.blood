@@ -964,7 +964,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             if is_low { deferred.push(rq.clone()) } else { ordered.push(rq.clone()) }
             continue(oi + 1)
         }
-        let keep_low = cur_ms < 900 && round < 2
+        let keep_low = !ssr_rich && cur_ms < 900 && round < 2
         if keep_low {
             loop (di: u64 = 0) {
                 if di >= deferred.len() { break }
@@ -1242,18 +1242,20 @@ fn native_run_v8blood_page(
         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] async[${std.text.show(ai)}] len=${std.text.show(async_codes[ai].len())} ok=${if r.ok { "1" } else { "0" }} err=${r.error}") }
         continue(ai + 1)
     }
-    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop (js_t0 excludes cold RTT)
-    let pre_el = (std.perf.now_ns() - js_t0) / 1_000_000
-    v8bridge.v8_session_drain_event_loop(mut sess, true, 4096, pre_el < 1600)
+    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop.
+    // js_t0 isolates script/defer/async loops from cold RTT; total drain wall caps stay anchored to hop t0
+    // and SSR-rich pages skip speculative long timers and low-priority beacons to preserve median/p95 speed.
     let ssr_rich = engine.context_document_text(s.native_ctx).len() >= 1500
-    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, ssr_rich)
+    let pre_el = (std.perf.now_ns() - t0) / 1_000_000
+    v8bridge.v8_session_drain_event_loop(mut sess, true, 4096, !ssr_rich && pre_el < 1600)
+    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
     if had_net {
-        let mid_el = (std.perf.now_ns() - js_t0) / 1_000_000
+        let mid_el = (std.perf.now_ns() - t0) / 1_000_000
         v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && mid_el < 1600)
-        if (std.perf.now_ns() - js_t0) / 1_000_000 < 2400 {
-            let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, ssr_rich)
+        if (std.perf.now_ns() - t0) / 1_000_000 < 2400 {
+            let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
             if had_net2 {
-                let end_el = (std.perf.now_ns() - js_t0) / 1_000_000
+                let end_el = (std.perf.now_ns() - t0) / 1_000_000
                 v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && end_el < 1600)
             }
         }
@@ -1378,15 +1380,22 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
-        if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
-            wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, hop_t0)
-        }
-        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
-        let js_nav = if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
+        let pre_title = engine.context_document_title(s.native_ctx)
+        let pre_ch = engine.classify_page(out.final_url, out.status, pre_title, init_text, out.html)
+        let js_nav = if pre_ch.fast_fail {
             native_dispose_v8_session(mut s)
             ""
         } else {
-            native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, hop_t0)
+            if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
+                wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, hop_t0)
+            }
+            let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+            if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
+                native_dispose_v8_session(mut s)
+                ""
+            } else {
+                native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, hop_t0)
+            }
         }
         if !js_nav.is_empty() && js_hop < 4 {
             let next_u = engine.resolve_url(out.final_url, js_nav)
@@ -1638,6 +1647,13 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let post_url = try { cur.field("form_post")?.field("url")?.as_str()? } catch { _ => "" }
             let post_body = try { cur.field("form_post")?.field("body")?.as_str()? } catch { _ => "" }
             let post_ct = try { cur.field("form_post")?.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
+            let clk_cookies = v8bridge.v8_session_take_cookies(sess)
+            let clk_host = engine.parse_url(s.current_url).host
+            loop (cci: u64 = 0) {
+                if cci >= clk_cookies.len() { break }
+                engine.jar_ingest_set_cookie(mut s.cookie_jar, clk_cookies[cci], clk_host)
+                continue(cci + 1)
+            }
             let dlgs = v8bridge.v8_session_take_dialogs(sess)
             if dlgs != "[]" { engine.context_push_dialog(mut s.native_ctx, dlgs) }
             s.v8_sess = .Some(sess)
@@ -1763,8 +1779,20 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
+            s.v8_sess = .None
             let op_json = "{\"action\":\"press_key\",\"key\":${cdp.json_quote(k)},\"selector\":${cdp.json_quote(raw_sel)}}"
             let res_json = v8bridge.v8_session_agent_action(sess, op_json)
+            let pk_t0 = std.perf.now_ns()
+            native_v8_drain_network(mut s, mut sess, s.current_url, false, pk_t0, false)
+            v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
+            let pk_cookies = v8bridge.v8_session_take_cookies(sess)
+            let pk_host = engine.parse_url(s.current_url).host
+            loop (pkci: u64 = 0) {
+                if pkci >= pk_cookies.len() { break }
+                engine.jar_ingest_set_cookie(mut s.cookie_jar, pk_cookies[pkci], pk_host)
+                continue(pkci + 1)
+            }
+            s.v8_sess = .Some(sess)
             let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
             let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
             let navigated = false
