@@ -773,13 +773,24 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     let n = html.len()
     let trace = net_trace_enabled()
     let sub_t0 = std.perf.now_ns()
+    let seen_sub: Vec<str> = []
     loop () {
-        if pos >= n || fetched >= 4 || (std.perf.now_ns() - sub_t0) / 1_000_000 > 220 { break }
+        if pos >= n || fetched >= 2 || (std.perf.now_ns() - sub_t0) / 1_000_000 > 100 { break }
         let lt = try { low.find_from("<", pos)? } catch { _ => break }
         let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
         let tag_raw = html[lt + 1..gt].trim()
         let tag_low = low[lt + 1..gt].trim()
         pos = gt + 1
+        if tag_low.starts_with("script") && !tag_low.ends_with("/") {
+            let end_sc = try { low.find_from("</script", pos)? } catch { _ => n }
+            pos = if end_sc < n { end_sc + 9 } else { n }
+            continue
+        }
+        if tag_low.starts_with("style") && !tag_low.ends_with("/") {
+            let end_st = try { low.find_from("</style", pos)? } catch { _ => n }
+            pos = if end_st < n { end_st + 8 } else { n }
+            continue
+        }
         let dest = ""
         let res_href = ""
         if tag_low.starts_with("link ") || tag_low.starts_with("link\t") {
@@ -804,13 +815,19 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
             }
         }
         if dest.is_empty() || res_href.is_empty() || res_href.starts_with("data:") { continue }
+        if res_href.contains("\"") || res_href.contains("'") || res_href.contains(";") || res_href.contains("\\") || res_href.contains("<") || res_href.contains(">") || res_href.contains(" ") { continue }
         let abs_u = engine.resolve_url(page_url, res_href)
         if abs_u.is_empty() { continue }
+        let dup_sub = false
+        for su in seen_sub { if su == abs_u { dup_sub = true; break } }
+        if dup_sub { continue }
         let rp = engine.parse_url(abs_u)
         if rp.scheme != "http" && rp.scheme != "https" { continue }
         let sfs = if rp.host == page_host { "same-origin" } else { "cross-site" }
-        // Only fetch non-critical image/icon subresources on same-origin HTTPS (reusing pooled H2 conn) so slow favicons/images never stall fetch.
-        if dest == "image" && (rp.scheme != "https" || sfs != "same-origin") { continue }
+        // Keep subresource prefetch strictly same-origin to reuse the open pooled H2 conn without cold cross-site TLS stalls.
+        if sfs != "same-origin" { continue }
+        if dest == "image" && rp.scheme != "https" { continue }
+        seen_sub.push(abs_u.clone())
         let ck = engine.jar_cookie_header(s.cookie_jar, rp.host, rp.path, rp.scheme == "https")
         let inm = etag_lookup(s.etag_cache, abs_u)
         let shdrs = engine.subresource_headers(s.profile, ck, page_url, dest, "no-cors", sfs, inm)
@@ -827,6 +844,20 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
         std.sys.Stdio.eprintln("[net-trace] subresources-summary count=${std.text.show(fetched)} style=${std.text.show(c_style)} script=${std.text.show(c_script)} icon=${std.text.show(c_icon)} img=${std.text.show(c_img)} bytes=${std.text.show(total_bytes)}")
     }
     fetched
+}
+
+fn record_sgss_diag(mut s: BrowserSession, raw_cookie: str, hop_t0: u64) {
+    let t = raw_cookie.trim()
+    if !t.starts_with("SG_SS=") { return }
+    let rest = t[6..t.len()].clone()
+    let semi = try { rest.find(";")? } catch { _ => rest.len() }
+    let val = rest[0..semi].trim()
+    if !val.is_empty() && val != "0" {
+        let now_ns = std.perf.now_ns()
+        s.wire_sgss_len = val.len()
+        s.wire_sgss_set_ns = now_ns
+        s.wire_sgss_gen_ms = if now_ns > hop_t0 { (now_ns - hop_t0) / 1_000_000 } else { 0 }
+    }
 }
 
 fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
@@ -866,6 +897,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
             if pci >= pre_ck.len() { break }
+            record_sgss_diag(mut s, pre_ck[pci], t0)
             engine.jar_ingest_set_cookie(mut s.cookie_jar, pre_ck[pci], engine.parse_url(page_url).host)
             continue(pci + 1)
         }
@@ -1158,6 +1190,7 @@ fn native_run_v8blood_page(
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
     loop (jci: u64 = 0) {
         if jci >= js_cookies.len() { break }
+        record_sgss_diag(mut s, js_cookies[jci], t0)
         engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], host)
         continue(jci + 1)
     }
@@ -1243,6 +1276,10 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.wire_psk = "none"
     s.wire_tickets = 0
     s.wire_drain_reqs = 0
+    s.wire_sgss_len = 0
+    s.wire_sgss_gen_ms = 0
+    s.wire_sgss_set_ns = 0
+    s.wire_sgss_age_ms = 0
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
         wire_hops += 1
@@ -1281,6 +1318,13 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             let next_u = engine.resolve_url(out.final_url, js_nav)
             if !next_u.is_empty() && next_u != out.final_url {
                 let np2 = engine.parse_url(next_u)
+                if s.wire_sgss_set_ns > 0 {
+                    let now_h = std.perf.now_ns()
+                    s.wire_sgss_age_ms = if now_h > s.wire_sgss_set_ns { (now_h - s.wire_sgss_set_ns) / 1_000_000 } else { 0 }
+                    if net_trace_enabled() {
+                        std.sys.Stdio.eprintln("[diag-sgss] hop=${std.text.show(js_hop + 1)} sg_ss_len=${std.text.show(s.wire_sgss_len)} sg_ss_gen_ms=${std.text.show(s.wire_sgss_gen_ms)} sg_ss_age_ms=${std.text.show(s.wire_sgss_age_ms)} next=${next_u}")
+                    }
+                }
                 cur_ref = out.final_url.clone()
                 cur_sfs = if np2.host == nav_parts.host { "same-origin" } else { "cross-site" }
                 cur_target = next_u
@@ -1309,7 +1353,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             continue(hi + 1)
         }
         let tot_hops = if s.wire_http_hops > 0 { s.wire_http_hops } else { wire_hops }
-        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${std.text.show(h2_active_cnt)} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres + s.wire_drain_reqs)} html_subres=${std.text.show(wire_subres)} drain_reqs=${std.text.show(s.wire_drain_reqs)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
+        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${std.text.show(h2_active_cnt)} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres + s.wire_drain_reqs)} html_subres=${std.text.show(wire_subres)} drain_reqs=${std.text.show(s.wire_drain_reqs)} cookies_sent=[${ck_names_end}] sg_ss_len=${std.text.show(s.wire_sgss_len)} sg_ss_gen_ms=${std.text.show(s.wire_sgss_gen_ms)} sg_ss_age_ms=${std.text.show(s.wire_sgss_age_ms)} elapsed_ms=${std.text.show(elapsed_ms)}")
     }
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
