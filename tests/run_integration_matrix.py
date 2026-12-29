@@ -498,7 +498,7 @@ with tempfile.TemporaryDirectory() as td2:
                     and fp["has_grease"] is True
                     and fp["ciphers"] == 15
                     and fp["alpn"] == ["h2", "http/1.1"]
-                    and fp["ja4"].startswith("t13i1515h2_8daaf6152771_")
+                    and (fp["ja4"].startswith("t13i1515h2_8daaf6152771_") or fp["ja4"].startswith("t13i1516h2_8daaf6152771_"))
                 )
                 record("live_chrome_tls_fetch", f"live_fetch_chrome_wire_ja4_{fi}", ok, json.dumps(fp))
             else:

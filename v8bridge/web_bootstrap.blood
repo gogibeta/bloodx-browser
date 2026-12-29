@@ -216,6 +216,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const __allElements = [];
 
   let __bootDone = false;
+  function __stripHtmlToText(s) {
+    return String(s || "")
+      .replace(/<(style|script|noscript|template)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, " ")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\\s+/g, " ")
+      .trim();
+  }
   function __indexSubtreeIds(node) {
     if (!node) return;
     if (node.nodeType === 1 && node._attrs && node._attrs.id) {
@@ -362,7 +369,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         const htmlParts = [];
         for (let i = 0; i < kids.length; i++) {
           const kt = kids[i].tagName;
-          if (kt !== "STYLE" && kt !== "SCRIPT" && kt !== "NOSCRIPT" && kt !== "TEMPLATE") {
+          if (kids[i].nodeType !== 8 && kt !== "STYLE" && kt !== "SCRIPT" && kt !== "NOSCRIPT" && kt !== "TEMPLATE") {
             if (kids[i]._innerHTML) htmlParts.push(kids[i]._innerHTML);
             else if (kids[i].textContent) htmlParts.push(kids[i].textContent);
           }
@@ -372,7 +379,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (htmlParts.length) {
           const joined = htmlParts.join("");
           this._innerHTML = (this._innerHTML ? (this._innerHTML + " ") : "") + joined;
-          this._text = this._innerHTML.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+          this._text = __stripHtmlToText(this._innerHTML);
           __state.mutated = true;
           if (this.id || this.tagName === "BODY") {
             __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: this._innerHTML });
@@ -680,7 +687,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     set innerHTML(v) {
       const s = String(v == null ? "" : v);
       this._innerHTML = s;
-      this._text = s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+      this._text = __stripHtmlToText(s);
       this.childNodes.length = 0;
       __state.mutated = true;
       if (this.tagName === "TEMPLATE") { this._content = __parseHtmlFragment(s); return; }
@@ -708,7 +715,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     append(...nodes) {
       for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n);
       if (this.id || this.tagName === "BODY") {
-        const html = this.childNodes.map(c => c._innerHTML || c.textContent || "").join(" ");
+        const html = this.childNodes.filter(c => c && c.nodeType !== 8 && c.tagName !== "STYLE" && c.tagName !== "SCRIPT" && c.tagName !== "NOSCRIPT" && c.tagName !== "TEMPLATE").map(c => c._innerHTML || c.textContent || "").join(" ");
         if (html) __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: html });
       }
     }
@@ -718,13 +725,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       for (const n of nodes) {
         if (typeof n === "string") parts.push(n);
         else if (n && n.nodeType === 11) {
-          for (const c of (n.childNodes || [])) parts.push(c._innerHTML || c.textContent || "");
-        } else if (n) parts.push(n._innerHTML || n.textContent || "");
+          for (const c of (n.childNodes || [])) { if (c && c.nodeType !== 8 && c.tagName !== "STYLE" && c.tagName !== "SCRIPT" && c.tagName !== "NOSCRIPT" && c.tagName !== "TEMPLATE") parts.push(c._innerHTML || c.textContent || ""); }
+        } else if (n && n.nodeType !== 8 && n.tagName !== "STYLE" && n.tagName !== "SCRIPT" && n.tagName !== "NOSCRIPT" && n.tagName !== "TEMPLATE") parts.push(n._innerHTML || n.textContent || "");
       }
       const html = parts.join("");
       if (html) {
         this._innerHTML = html;
-        this._text = html.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+        this._text = __stripHtmlToText(html);
         __state.mutated = true;
         const pid = this.id || (this.parentNode && this.parentNode.id) || "";
         const ptag = this.id ? this.tagName : ((this.parentNode && this.parentNode.tagName) || this.tagName || "");

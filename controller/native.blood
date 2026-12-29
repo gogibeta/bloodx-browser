@@ -192,7 +192,7 @@ fn net_trace_enabled() -> bool needs { std.sys.Env } {
     v.trim() == "1" || engine.ascii_lower(v.trim()) == "true"
 }
 
-fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
@@ -217,7 +217,12 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
             continue(hi + 1)
         }
         let verify = !tls_allow_insecure_localhost(parts.host)
-        let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, "GET", parts.path, req_props, "", verify)
+        let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, "GET", parts.path, req_props, "", verify, s.profile_dir)
+        s.wire_http_hops += 1
+        if cr.reused { s.wire_reused_cnt += 1 }
+        if cr.stream_id > 0 { s.wire_streams = if s.wire_streams.is_empty() { std.text.show(cr.stream_id) } else { "${s.wire_streams},${std.text.show(cr.stream_id)}" } }
+        if cr.psk_status == "resumed" || (cr.psk_status == "offered_rejected" && s.wire_psk == "none") { s.wire_psk = cr.psk_status.clone() }
+        s.wire_tickets += cr.tickets_saved
         if cr.ok {
             loop (ci: u64 = 0) {
                 if ci >= cr.set_cookies.len() { break }
@@ -327,11 +332,11 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
 // - https:// and hostname http:// via pure-Blood http.Client (TLS + DNS)
 // - http:// IP-literal/localhost via fast direct socket native_http_once
 // - data: (percent-encoded and base64) and about: natively
-pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     native_fetch_with_ref(mut s, url, "", "none")
 }
 
-pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str, init_sfs: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str, init_sfs: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let current = normalize_nav_url(url)
     let referer = init_referer.clone()
     let sec_fetch_site = if init_sfs.is_empty() { "none" } else { init_sfs.clone() }
@@ -417,7 +422,7 @@ pub fn native_http_request(
     custom_headers: Vec<engine.NavHeader>,
     body: str,
     referer: str,
-) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let m = engine.ascii_lower(method.trim())
     if m.is_empty() { m = "get" }
     let current = normalize_nav_url(url)
@@ -455,7 +460,11 @@ pub fn native_http_request(
             }
         }
         let verify = !tls_allow_insecure_localhost(parts.host)
-        let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, m_up, parts.path, req_props, body, verify)
+        let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, m_up, parts.path, req_props, body, verify, s.profile_dir)
+        if cr.reused { s.wire_reused_cnt += 1 }
+        if cr.stream_id > 0 { s.wire_streams = if s.wire_streams.is_empty() { std.text.show(cr.stream_id) } else { "${s.wire_streams},${std.text.show(cr.stream_id)}" } }
+        if cr.psk_status == "resumed" || (cr.psk_status == "offered_rejected" && s.wire_psk == "none") { s.wire_psk = cr.psk_status.clone() }
+        s.wire_tickets += cr.tickets_saved
         if cr.ok {
             loop (ci: u64 = 0) {
                 if ci >= cr.set_cookies.len() { break }
@@ -746,7 +755,7 @@ fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
 
 // Lean critical-subresource fetcher: ON by default (opt-out via BLOODX_SUBRESOURCES=0),
 // capped to 6 critical stylesheets/preloads/icon/image within 450ms (reusing open H2 conn).
-fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) -> u64 needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) -> u64 needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "1" }
     if sub_env == "0" || sub_env == "false" || sub_env == "off" || sub_env == "none" { return 0 }
     let low = engine.ascii_lower(html)
@@ -760,7 +769,7 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     let n = html.len()
     let trace = net_trace_enabled()
     loop () {
-        if pos >= n || fetched >= 4 || (std.perf.now_ns() - t0) / 1_000_000 > 250 { break }
+        if pos >= n || fetched >= 4 || (std.perf.now_ns() - t0) / 1_000_000 > 180 { break }
         let lt = try { low.find_from("<", pos)? } catch { _ => break }
         let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
         let tag_raw = html[lt + 1..gt].trim()
@@ -825,7 +834,7 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
     }
 }
 
-fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) -> bool needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) -> bool needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     let critical_reqs: u64 = 0
     let svg_reqs: u64 = 0
@@ -841,7 +850,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
         let cur_ms = (std.perf.now_ns() - t0) / 1_000_000
         let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
-        let drain_cap_ms: u64 = if active_chain { 5200 } else if total_reqs > 0 { 2900 } else { 2200 }
+        let drain_cap_ms: u64 = if active_chain { 4800 } else if total_reqs > 0 { 2500 } else { 1800 }
         if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
         if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
@@ -959,7 +968,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     total_reqs > 0
 }
 
-pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
     let t0 = std.perf.now_ns()
     let has_sess = match s.v8_sess { .Some(_) => true, .None => false }
     if !has_sess {
@@ -1016,7 +1025,7 @@ fn native_run_v8blood_page(
     enable_jit: bool,
     js_trace: bool,
     t0: u64,
-) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
     if s.native_ctx.contexts.is_empty() { return "" }
     let active_idx = s.native_ctx.active_idx
     let doc = s.native_ctx.contexts[active_idx].doc.clone()
@@ -1043,7 +1052,7 @@ fn native_run_v8blood_page(
     let ext_fetched: u64 = 0
     loop (ti: u64 = 0) {
         if ti >= script_tags.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 2400 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 1900 { break }
         let tag = script_tags[ti]
         if !is_js_script_type(tag.script_type) {
             continue(ti + 1)
@@ -1089,7 +1098,7 @@ fn native_run_v8blood_page(
     }
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 2600 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 2100 { break }
         v8bridge.v8_session_set_current_script(sess, deferred_idxs[di])
         let r = v8bridge.v8_session_run_script(mut sess, deferred_codes[di], deferred_urls[di], false)
         v8bridge.v8_session_set_current_script(sess, -1)
@@ -1098,7 +1107,7 @@ fn native_run_v8blood_page(
     }
     loop (ai: u64 = 0) {
         if ai >= async_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 1800 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 1400 { break }
         v8bridge.v8_session_set_current_script(sess, async_idxs[ai])
         let r = v8bridge.v8_session_run_script(mut sess, async_codes[ai], async_urls[ai], false)
         v8bridge.v8_session_set_current_script(sess, -1)
@@ -1182,6 +1191,11 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let pre_js_dom_text = ""
     let wire_hops: u64 = 0
     let wire_subres: u64 = 0
+    s.wire_http_hops = 0
+    s.wire_reused_cnt = 0
+    s.wire_streams = ""
+    s.wire_psk = "none"
+    s.wire_tickets = 0
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
         wire_hops += 1
@@ -1238,7 +1252,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let ck_names_end = engine.jar_cookie_names_redacted(s.cookie_jar, wp_end.host, wp_end.path, wp_end.scheme == "https")
         let h2_active = match s.h2_conn { .Some(c) => c.active, .None => false }
         let h2_next_sid: u64 = match s.h2_conn { .Some(c) => c.next_stream_id, .None => 0 }
-        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(wire_hops)} h2_pool_active=${if h2_active { "1" } else { "0" }} next_sid=${std.text.show(h2_next_sid)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
+        let tot_hops = if s.wire_http_hops > 0 { s.wire_http_hops } else { wire_hops }
+        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${if h2_active { "1" } else { "0" }} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
     }
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()

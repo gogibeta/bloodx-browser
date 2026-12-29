@@ -24,6 +24,8 @@ pub struct ChromeTlsHttpResult {
     pub err_detail: str
     pub reused: bool
     pub stream_id: u64
+    pub psk_status: str
+    pub tickets_saved: u64
 }
 
 pub struct H2PooledConn {
@@ -47,6 +49,21 @@ pub struct H2PooledConn {
     pub cipher_hex: str
     pub ja3_hash: str
     pub ja4: str
+    pub res_master: Vec<u8>
+    pub is_sha384: bool
+    pub cipher_u16: u64
+    pub profile_dir: str
+}
+
+struct TlsPskTicket {
+    found: bool
+    cipher_u16: u64
+    is_sha384: bool
+    lifetime: u64
+    age_add: u64
+    received_ms: u64
+    psk: Vec<u8>
+    ticket: Vec<u8>
 }
 
 pub fn h2_pool_close(mut pool: Option<H2PooledConn>) needs { std.sys.Net } {
@@ -99,6 +116,8 @@ fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
         err_detail: detail.clone(),
         reused: false,
         stream_id: 0,
+        psk_status: "none",
+        tickets_saved: 0,
     }
 }
 
@@ -169,6 +188,193 @@ fn tls_derive_secret(is_sha384: bool, secret: [u8], label: str, transcript: [u8]
     let th = tls_hash(is_sha384, transcript)
     tls_hkdf_expand_label(is_sha384, secret, label, th.view_of(), hlen)
 }
+
+fn hex_nibble(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u64() }
+    0
+}
+
+fn hex_to_bytes(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bs = std.bytes.of_str(hex)
+    let n = bs.len()
+    loop (i: u64 = 0) {
+        if i + 1 >= n { break }
+        let hi = hex_nibble(bs[i])
+        let lo = hex_nibble(bs[i + 1])
+        out.push(((hi << 4) | lo).to_u8())
+        continue(i + 2)
+    }
+    out
+}
+
+fn psk_empty_ticket() -> TlsPskTicket {
+    TlsPskTicket { found: false, cipher_u16: 0, is_sha384: false, lifetime: 0, age_add: 0, received_ms: 0, psk: [], ticket: [] }
+}
+
+fn psk_load_ticket(profile_dir: str, host: str, now_ms: u64) -> TlsPskTicket needs { std.sys.Fs } {
+    if profile_dir.is_empty() || host.is_empty() { return psk_empty_ticket() }
+    let raw = try { std.sys.Fs.read_text("${profile_dir}/tls_tickets.tsv")? } catch { _ => return psk_empty_ticket() }
+    let lines = raw.split("\n")
+    let best = psk_empty_ticket()
+    loop (i: u64 = 0) {
+        if i >= lines.len() { break }
+        let ln = lines[i].trim()
+        if ln.is_empty() { continue(i + 1) }
+        let cols = ln.split("\t")
+        if cols.len() >= 8 && cols[0] == host {
+            let cipher_u16 = try { std.num.parse_u64(cols[1])? } catch { _ => 0 }
+            let is_sha384 = cols[2] == "1"
+            let lifetime = try { std.num.parse_u64(cols[3])? } catch { _ => 0 }
+            let age_add = try { std.num.parse_u64(cols[4])? } catch { _ => 0 }
+            let received_ms = try { std.num.parse_u64(cols[5])? } catch { _ => 0 }
+            let psk = hex_to_bytes(cols[6])
+            let ticket = hex_to_bytes(cols[7])
+            let hlen: u64 = if is_sha384 { 48 } else { 32 }
+            let age_ms: u64 = if now_ms >= received_ms { now_ms - received_ms } else { 0 }
+            if psk.len() == hlen && !ticket.is_empty() && lifetime > 0 && age_ms < lifetime * 1000 && (cipher_u16 == 0x1301 || cipher_u16 == 0x1302 || cipher_u16 == 0x1303) {
+                best = TlsPskTicket { found: true, cipher_u16: cipher_u16, is_sha384: is_sha384, lifetime: lifetime, age_add: age_add, received_ms: received_ms, psk: psk, ticket: ticket }
+            }
+        }
+        continue(i + 1)
+    }
+    best
+}
+
+fn psk_save_ticket(profile_dir: str, host: str, cipher_u16: u64, is_sha384: bool, lifetime: u64, age_add: u64, now_ms: u64, psk: [u8], ticket: [u8]) needs { std.sys.Fs } {
+    if profile_dir.is_empty() || host.is_empty() || ticket.is_empty() || psk.is_empty() { return }
+    let path = "${profile_dir}/tls_tickets.tsv"
+    let existing = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    let kept: Vec<str> = []
+    if !existing.is_empty() {
+        let lines = existing.split("\n")
+        loop (i: u64 = 0) {
+            if i >= lines.len() { break }
+            let ln = lines[i].trim()
+            if !ln.is_empty() {
+                let cols = ln.split("\t")
+                if cols.len() >= 8 && cols[0] != host { kept.push(ln) }
+            }
+            continue(i + 1)
+        }
+    }
+    let psk_hex = engine.bytes_to_hex(psk)
+    let tkt_hex = engine.bytes_to_hex(ticket)
+    let row = "${host}\t${std.text.show(cipher_u16)}\t${if is_sha384 { "1" } else { "0" }}\t${std.text.show(lifetime)}\t${std.text.show(age_add)}\t${std.text.show(now_ms)}\t${psk_hex}\t${tkt_hex}"
+    kept.push(row)
+    let out = ""
+    let start: u64 = if kept.len() > 64 { kept.len() - 64 } else { 0 }
+    loop (j: u64 = start) {
+        if j >= kept.len() { break }
+        out = "${out}${kept[j]}\n"
+        continue(j + 1)
+    }
+    let _ = try { std.sys.write_text(path, out)?; true } catch { _ => false }
+}
+
+fn psk_parse_and_save_nst(profile_dir: str, host: str, cipher_u16: u64, is_sha384: bool, res_master: [u8], hs_data: [u8], now_ms: u64) -> u64 needs { std.sys.Fs } {
+    if profile_dir.is_empty() || res_master.len() == 0 { return 0 }
+    let saved: u64 = 0
+    let pos: u64 = 0
+    let n = hs_data.len()
+    let hlen: u64 = if is_sha384 { 48 } else { 32 }
+    loop () {
+        if pos + 4 > n { break }
+        let htype = hs_data[pos].to_u64()
+        let mlen = (hs_data[pos + 1].to_u64() << 16) | (hs_data[pos + 2].to_u64() << 8) | hs_data[pos + 3].to_u64()
+        pos += 4
+        if pos + mlen > n { break }
+        if htype == 4 && mlen >= 13 {
+            let b = pos
+            let lifetime = (hs_data[b].to_u64() << 24) | (hs_data[b + 1].to_u64() << 16) | (hs_data[b + 2].to_u64() << 8) | hs_data[b + 3].to_u64()
+            let age_add = (hs_data[b + 4].to_u64() << 24) | (hs_data[b + 5].to_u64() << 16) | (hs_data[b + 6].to_u64() << 8) | hs_data[b + 7].to_u64()
+            let nonce_len = hs_data[b + 8].to_u64()
+            let np = b + 9
+            if np + nonce_len + 2 <= pos + mlen {
+                let nonce = hs_data[np..np + nonce_len]
+                let tp = np + nonce_len
+                let tkt_len = (hs_data[tp].to_u64() << 8) | hs_data[tp + 1].to_u64()
+                if tp + 2 + tkt_len <= pos + mlen && tkt_len > 0 && lifetime > 0 {
+                    let ticket = hs_data[tp + 2..tp + 2 + tkt_len]
+                    let psk = tls_hkdf_expand_label(is_sha384, res_master, "resumption", nonce, hlen)
+                    if psk.len() == hlen {
+                        psk_save_ticket(profile_dir, host, cipher_u16, is_sha384, lifetime, age_add, now_ms, psk.view_of(), ticket)
+                        saved += 1
+                    }
+                }
+            }
+        }
+        pos += mlen
+    }
+    saved
+}
+
+fn psk_append_ext_and_binder(mut ch_rec: Vec<u8>, t: TlsPskTicket, now_ms: u64) -> bool {
+    if !t.found || ch_rec.len() < 46 { return false }
+    let p: u64 = 43
+    if p >= ch_rec.len() { return false }
+    let sid_len = ch_rec[p].to_u64()
+    p += 1 + sid_len
+    if p + 2 > ch_rec.len() { return false }
+    let cs_len = (ch_rec[p].to_u64() << 8) | ch_rec[p + 1].to_u64()
+    p += 2 + cs_len
+    if p + 1 > ch_rec.len() { return false }
+    let comp_len = ch_rec[p].to_u64()
+    p += 1 + comp_len
+    if p + 2 > ch_rec.len() { return false }
+    let exts_len_off = p
+    let old_exts_len = (ch_rec[exts_len_off].to_u64() << 8) | ch_rec[exts_len_off + 1].to_u64()
+    let hlen: u64 = if t.is_sha384 { 48 } else { 32 }
+    let tlen = t.ticket.len()
+    let id_entry_len = 2 + tlen + 4
+    let binders_len = 1 + hlen
+    let ext_data_len = 2 + id_entry_len + 2 + binders_len
+    let ext_total_len = 4 + ext_data_len
+    let new_exts_len = old_exts_len + ext_total_len
+    let old_hs_len = (ch_rec[6].to_u64() << 16) | (ch_rec[7].to_u64() << 8) | ch_rec[8].to_u64()
+    let new_hs_len = old_hs_len + ext_total_len
+    let old_rec_len = (ch_rec[3].to_u64() << 8) | ch_rec[4].to_u64()
+    let new_rec_len = old_rec_len + ext_total_len
+    if new_rec_len > 16384 { return false }
+    ch_rec[exts_len_off] = ((new_exts_len >> 8) & 0xFF).to_u8()
+    ch_rec[exts_len_off + 1] = (new_exts_len & 0xFF).to_u8()
+    ch_rec[6] = ((new_hs_len >> 16) & 0xFF).to_u8()
+    ch_rec[7] = ((new_hs_len >> 8) & 0xFF).to_u8()
+    ch_rec[8] = (new_hs_len & 0xFF).to_u8()
+    ch_rec[3] = ((new_rec_len >> 8) & 0xFF).to_u8()
+    ch_rec[4] = (new_rec_len & 0xFF).to_u8()
+
+    ch_rec.push(0x00u8); ch_rec.push(0x29u8)
+    ch_rec.push(((ext_data_len >> 8) & 0xFF).to_u8()); ch_rec.push((ext_data_len & 0xFF).to_u8())
+    ch_rec.push(((id_entry_len >> 8) & 0xFF).to_u8()); ch_rec.push((id_entry_len & 0xFF).to_u8())
+    ch_rec.push(((tlen >> 8) & 0xFF).to_u8()); ch_rec.push((tlen & 0xFF).to_u8())
+    loop (i: u64 = 0) { if i >= tlen { break }; ch_rec.push(t.ticket[i]); continue(i + 1) }
+    let age_ms: u64 = if now_ms >= t.received_ms { now_ms - t.received_ms } else { 0 }
+    let obf_age: u64 = (age_ms + t.age_add) & 0xFFFFFFFF
+    ch_rec.push(((obf_age >> 24) & 0xFF).to_u8())
+    ch_rec.push(((obf_age >> 16) & 0xFF).to_u8())
+    ch_rec.push(((obf_age >> 8) & 0xFF).to_u8())
+    ch_rec.push((obf_age & 0xFF).to_u8())
+
+    let trunc_end = ch_rec.len()
+    ch_rec.push(((binders_len >> 8) & 0xFF).to_u8()); ch_rec.push((binders_len & 0xFF).to_u8())
+    ch_rec.push(hlen.to_u8())
+    let binder_off = ch_rec.len()
+    loop (zi: u64 = 0) { if zi >= hlen { break }; ch_rec.push(0u8); continue(zi + 1) }
+
+    let z_h = tls_zeros(hlen)
+    let early = tls_hkdf_extract(t.is_sha384, z_h.view_of(), t.psk.view_of())
+    let bkey = tls_derive_secret(t.is_sha384, early.view_of(), "res binder", [])
+    let fkey = tls_hkdf_expand_label(t.is_sha384, bkey.view_of(), "finished", [], hlen)
+    let th_trunc = tls_hash(t.is_sha384, ch_rec.view_of()[5..trunc_end])
+    let binder = tls_hmac(t.is_sha384, fkey.view_of(), th_trunc.view_of())
+    if binder.len() != hlen { return false }
+    loop (bi: u64 = 0) { if bi >= hlen { break }; ch_rec[binder_off + bi] = binder[bi]; continue(bi + 1) }
+    true
+}
+
 
 fn tls_zeros(n: u64) -> Vec<u8> {
     let z: Vec<u8> = []
@@ -898,7 +1104,7 @@ ${hl}"; h2_hdr_parsed = true }
         return ChromeTlsHttpResult {
             ok: true, fallback_to_legacy: false, status: h2_status, headers_raw: h2_hs, body: h2_body,
             content_type: h2_ct, content_encoding: h2_ce, location: h2_loc, set_cookies: h2_cookies,
-            cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: false, stream_id: 1,
+            cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: false, stream_id: 1, psk_status: "none", tickets_saved: 0,
         }
     }
 
@@ -990,7 +1196,7 @@ ${body}"
     ChromeTlsHttpResult {
         ok: true, fallback_to_legacy: false, status: status_code, headers_raw: hs, body: final_body,
         content_type: ct_val, content_encoding: ce_val, location: loc_val, set_cookies: set_cookies,
-        cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: negotiated_alpn.clone(), err_code: "", err_detail: "", reused: false, stream_id: 0,
+        cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: negotiated_alpn.clone(), err_code: "", err_detail: "", reused: false, stream_id: 0, psk_status: "none", tickets_saved: 0,
     }
 }
 
@@ -1004,7 +1210,9 @@ fn h2_exchange_on_conn(
     body: str,
     send_preface: bool,
     was_reused: bool,
-) -> ChromeTlsHttpResult needs { std.sys.Net } {
+    psk_st: str,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let tickets_saved: u64 = 0
     let sid = conn.next_stream_id
     conn.next_stream_id += 2
     let h2_hdrs: Vec<engine.H2Header> = []
@@ -1202,7 +1410,11 @@ ${hdr_lines}"
             conn.active = false
             break
         }
-        if dec.inner_type == 0x16 { continue(h2_iters + 1) }
+        if dec.inner_type == 0x16 {
+            let now_ms = (std.sys.Clock.wall().ns.to_u64() / 1_000_000)
+            tickets_saved += psk_parse_and_save_nst(conn.profile_dir, conn.host, conn.cipher_u16, conn.is_sha384, conn.res_master.view_of(), dec.data.view_of(), now_ms)
+            continue(h2_iters + 1)
+        }
         if dec.inner_type == 0x17 {
             conn.h2_rx.push_bytes(dec.data.view_of())
         }
@@ -1230,6 +1442,8 @@ ${hdr_lines}"
         err_detail: "",
         reused: was_reused,
         stream_id: sid,
+        psk_status: psk_st.clone(),
+        tickets_saved: tickets_saved,
     }
 }
 
@@ -1243,7 +1457,8 @@ pub fn chrome_https_request_pooled(
     headers: Vec<engine.NavHeader>,
     body: str,
     verify_certs: bool,
-) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    profile_dir: str,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
     let can_reuse = match pool {
         .Some(c0) => c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id < 199
         .None => false
@@ -1256,7 +1471,7 @@ pub fn chrome_https_request_pooled(
                 let c = c0.clone()
                 let fd = std.os.from_raw(c.fd_raw)
                 c.fd_raw = -1
-                let res = h2_exchange_on_conn(fd, mut c, method_up, host_header, path, headers, body, false, true)
+                let res = h2_exchange_on_conn(fd, mut c, method_up, host_header, path, headers, body, false, true, "reused_h2")
                 if res.ok && c.active {
                     c.fd_raw = std.os.into_raw(move fd)
                     pool = .Some(c)
@@ -1268,7 +1483,7 @@ pub fn chrome_https_request_pooled(
             .None => ()
         }
     }
-    chrome_https_request_impl(mut pool, host, port, host_header, method_up, path, headers, body, verify_certs)
+    chrome_https_request_impl(mut pool, host, port, host_header, method_up, path, headers, body, verify_certs, profile_dir)
 }
 
 pub fn chrome_https_request(
@@ -1280,9 +1495,9 @@ pub fn chrome_https_request(
     headers: Vec<engine.NavHeader>,
     body: str,
     verify_certs: bool,
-) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
     let no_pool: Option<H2PooledConn> = .None
-    let res = chrome_https_request_impl(mut no_pool, host, port, host_header, method_up, path, headers, body, verify_certs)
+    let res = chrome_https_request_impl(mut no_pool, host, port, host_header, method_up, path, headers, body, verify_certs, "")
     h2_pool_close(mut no_pool)
     res
 }
@@ -1297,7 +1512,8 @@ fn chrome_https_request_impl(
     headers: Vec<engine.NavHeader>,
     body: str,
     verify_certs: bool,
-) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    profile_dir: str,
+) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
     // 1. Resolve hostname to IPv4 (or parse literal IPv4)
     let ip_u32 = engine.ipv4_to_u32(host)
     if ip_u32 == 0 {
@@ -1336,6 +1552,9 @@ fn chrome_https_request_impl(
     // 3. Build Chrome-cohort ClientHello with HONEST h2,http/1.1 ALPN (native HTTP/2 + HTTP/1.1 fallback)
     let sni = if engine.ipv4_to_u32(host) == 0 { host.clone() } else { "" }
     let ch_rec = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_vec.view_of(), grease_seed, true)
+    let now_ms_ch = (std.sys.Clock.wall().ns.to_u64() / 1_000_000)
+    let psk_tkt = psk_load_ticket(profile_dir, host, now_ms_ch)
+    let psk_offered = if psk_tkt.found { psk_append_ext_and_binder(mut ch_rec, psk_tkt, now_ms_ch) } else { false }
     let fp = engine.parse_client_hello_fingerprint(ch_rec.view_of())
 
     // 4. TCP connect
@@ -1400,6 +1619,7 @@ fn chrome_https_request_impl(
     let sh_alpn = "http/1.1"
     let srv_x25519: [u8; 32] = [0; 32]
     let got_x25519 = false
+    let psk_selected = false
     loop () {
         if epos + 4 > eend { break }
         let etype = (sh[epos].to_u64() << 8) | sh[epos + 1].to_u64()
@@ -1416,6 +1636,9 @@ fn chrome_https_request_impl(
                 loop (ki: u64 = 0) { if ki >= 32 { break }; srv_x25519[ki] = sh[epos + 4 + ki]; continue(ki + 1) }
                 got_x25519 = true
             }
+        } else if etype == 0x0029 && elen == 2 {
+            let sel = (sh[epos].to_u64() << 8) | sh[epos + 1].to_u64()
+            if sel == 0 && psk_offered { psk_selected = true }
         } else if etype == 0x0017 {
             use_ems = true
         } else if etype == 0x0010 && elen >= 4 {
@@ -1463,7 +1686,9 @@ fn chrome_https_request_impl(
     let alg = if cipher == 0x1301 { tls.AeadAlg.Aes128Gcm } else if cipher == 0x1302 { tls.AeadAlg.Aes256Gcm } else { tls.AeadAlg.ChaCha20Poly1305 }
 
     let z_h = tls_zeros(hlen)
-    let early = tls_hkdf_extract(is_sha384, z_h.view_of(), z_h.view_of())
+    let psk_accepted = psk_selected && psk_tkt.found && cipher == psk_tkt.cipher_u16
+    let psk_st = if psk_accepted { "resumed" } else if psk_offered { "offered_rejected" } else { "none" }
+    let early = if psk_accepted { tls_hkdf_extract(is_sha384, z_h.view_of(), psk_tkt.psk.view_of()) } else { tls_hkdf_extract(is_sha384, z_h.view_of(), z_h.view_of()) }
     let derived1 = tls_derive_secret(is_sha384, early.view_of(), "derived", [])
     let hs_secret = tls_hkdf_extract(is_sha384, derived1.view_of(), shared_arr)
     let c_hs_sec = tls_derive_secret(is_sha384, hs_secret.view_of(), "c hs traffic", transcript.view_of())
@@ -1675,7 +1900,7 @@ fn chrome_https_request_impl(
         continue(rec_iters + 1)
     }
 
-    if !got_ee || !got_cert || !got_cv || !got_sfin {
+    if !got_ee || (!psk_accepted && (!got_cert || !got_cv)) || !got_sfin {
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_INCOMPLETE", "incomplete server handshake flight", false)
     }
@@ -1714,6 +1939,10 @@ fn chrome_https_request_impl(
         return tls_fail("CHROME_TLS_SEND_FIN", "failed to send client Finished", false)
     }
 
+    // 10b. Derive resumption_master_secret (RFC 8446 §7.1, transcript = CH..CFin)
+    loop (ci2: u64 = 0) { if ci2 >= c_fin_msg.len() { break }; transcript.push(c_fin_msg[ci2]); continue(ci2 + 1) }
+    let res_master = tls_derive_secret(is_sha384, master.view_of(), "res master", transcript.view_of())
+
     // 11a. Native HTTP/2 (RFC 9113 + HPACK RFC 7541) when ALPN negotiated "h2" — keep conn pooled for reuse!
     if negotiated_alpn == "h2" {
         let conn = H2PooledConn {
@@ -1737,8 +1966,12 @@ fn chrome_https_request_impl(
             cipher_hex: cipher_hex,
             ja3_hash: fp.ja3_hash,
             ja4: fp.ja4,
+            res_master: res_master,
+            is_sha384: is_sha384,
+            cipher_u16: cipher,
+            profile_dir: profile_dir.clone(),
         }
-        let res = h2_exchange_on_conn(fd, mut conn, method_up, host_header, path, headers, body, true, false)
+        let res = h2_exchange_on_conn(fd, mut conn, method_up, host_header, path, headers, body, true, false, psk_st)
         if res.ok && conn.active {
             h2_pool_close(mut pool)
             conn.fd_raw = std.os.into_raw(move fd)
@@ -1799,6 +2032,7 @@ fn chrome_https_request_impl(
     let ce_val = ""
     let loc_val = ""
     let set_cookies: Vec<str> = []
+    let h1_tickets_saved: u64 = 0
 
     loop (app_iters: u64 = 0) {
         if app_iters > 2048 || resp_raw.len() > 8388608 { break }
@@ -1810,7 +2044,8 @@ fn chrome_https_request_impl(
         if !dec.ok { break }
         if dec.inner_type == 0x15 { break }
         if dec.inner_type == 0x16 {
-            // Post-handshake NewSessionTicket — ignore
+            let now_ms_h1 = (std.sys.Clock.wall().ns.to_u64() / 1_000_000)
+            h1_tickets_saved += psk_parse_and_save_nst(profile_dir, host, cipher, is_sha384, res_master.view_of(), dec.data.view_of(), now_ms_h1)
             continue(app_iters + 1)
         }
         if dec.inner_type == 0x17 {
@@ -1901,6 +2136,8 @@ fn chrome_https_request_impl(
         err_detail: "",
         reused: false,
         stream_id: 0,
+        psk_status: psk_st.clone(),
+        tickets_saved: h1_tickets_saved,
     }
 }
 
