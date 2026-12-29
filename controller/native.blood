@@ -772,8 +772,9 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     let pos: u64 = 0
     let n = html.len()
     let trace = net_trace_enabled()
+    let sub_t0 = std.perf.now_ns()
     loop () {
-        if pos >= n || fetched >= 4 || (std.perf.now_ns() - t0) / 1_000_000 > 180 { break }
+        if pos >= n || fetched >= 4 || (std.perf.now_ns() - sub_t0) / 1_000_000 > 220 { break }
         let lt = try { low.find_from("<", pos)? } catch { _ => break }
         let gt = try { low.find_from(">", lt + 1)? } catch { _ => break }
         let tag_raw = html[lt + 1..gt].trim()
@@ -983,6 +984,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         if exit_reason == "inner_time_cap" { break }
         continue(round + 1)
     }
+    s.wire_drain_reqs += total_reqs
     if js_trace {
         let tot_ms = (std.perf.now_ns() - t0) / 1_000_000
         std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} module=${std.text.show(module_reqs)} deferred_dropped=${std.text.show(deferred_dropped)} script_exec_ms=${std.text.show(script_exec_ms)} elapsed_ms=${std.text.show(tot_ms)}")
@@ -1240,6 +1242,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.wire_streams = ""
     s.wire_psk = "none"
     s.wire_tickets = 0
+    s.wire_drain_reqs = 0
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
         wire_hops += 1
@@ -1306,7 +1309,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             continue(hi + 1)
         }
         let tot_hops = if s.wire_http_hops > 0 { s.wire_http_hops } else { wire_hops }
-        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${std.text.show(h2_active_cnt)} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
+        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${std.text.show(h2_active_cnt)} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres + s.wire_drain_reqs)} html_subres=${std.text.show(wire_subres)} drain_reqs=${std.text.show(s.wire_drain_reqs)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
     }
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
