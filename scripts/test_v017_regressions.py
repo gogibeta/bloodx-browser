@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX v0.44.0 proven-cause regression suite (ZERO BLOODX_* env vars).
+"""BloodX v0.45.0 proven-cause regression suite (ZERO BLOODX_* env vars).
 
-Verifies all v0.44.0 live-vs-fixture parity fixes against ./bin/bloodx
+Verifies all v0.45.0 live-vs-fixture parity fixes against ./bin/bloodx
 under a clean environment (`env -i PATH=... HOME=<tmp>`):
   1. Zero-env default EngineMode is NativeOnly (no FALLBACK_UNAVAILABLE).
   2. Zero-env default profile_dir persists cookies.json across processes.
@@ -47,7 +47,7 @@ def test_1_zero_env_native_default():
         r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(tmp), timeout=10)
         assert r.returncode == 0, f"doctor failed: {r.stderr}"
         doc = json.loads(r.stdout.strip().splitlines()[-1])
-        assert doc.get("version") == "0.44.0", f"expected 0.44.0 got {doc.get('version')}"
+        assert doc.get("version") == "0.45.0", f"expected 0.45.0 got {doc.get('version')}"
         assert doc.get("mode") == "NativeOnly", f"expected NativeOnly in clean env, got {doc.get('mode')}"
         assert doc.get("fallback_configured") is False
         # Explicit BLOODX_MODE=auto still works
@@ -69,9 +69,9 @@ def test_2_zero_env_cookie_persistence():
             if self.path == "/seed":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
-                self.send_header("Set-Cookie", "BX_PERSIST=ok17; Path=/")
+                self.send_header("Set-Cookie", "BX_PERSIST=ok17; Path=/; Max-Age=3600")
                 self.end_headers()
-                self.wfile.write(b"<html><body><h1>Seeded</h1><script>document.cookie='JS_PERSIST=yes17; path=/';</script></body></html>")
+                self.wfile.write(b"<html><body><h1>Seeded</h1><script>document.cookie='JS_PERSIST=yes17; path=/; max-age=3600';</script></body></html>")
             else:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")

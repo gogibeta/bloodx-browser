@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX v0.44.0 proven-cause regression suite.
+"""BloodX v0.45.0 proven-cause regression suite.
 
-Verifies all 5 v0.44.0 fixes end-to-end against real ./bin/bloodx:
+Verifies all 5 v0.45.0 fixes end-to-end against real ./bin/bloodx:
 1. Google multi-hop cookie persistence (Set-Cookie + document.cookie upsert + JS redirect + profile_dir persistence + redacted per-hop trace)
 2. TLS 1.2 coalesced ServerHello+Certificate+SKE+SHD (nginx/OpenSSL pattern) + TLS 1.3 JA4 unchanged
 3. NPM window/Element scrollTo/scroll/scrollBy + options-object form + scrollX/scrollY/scrollingElement
@@ -72,7 +72,7 @@ def test_1_google_multihop_cookie_and_profile():
             if self.path.startswith("/search?q=test") and "sei=" not in self.path:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
-                self.send_header("Set-Cookie", "NID=secret_nid_val; Path=/; HttpOnly")
+                self.send_header("Set-Cookie", "NID=secret_nid_val; Path=/; Max-Age=3600; HttpOnly")
                 self.send_header("Set-Cookie", "SOCS=secret_socs_val; Path=/")
                 self.end_headers()
                 html = (
@@ -126,7 +126,7 @@ def test_2_tls12_coalesced_nginx_pattern():
     # Check JA4 unchanged via identity/tls probe
     r_doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=dict(os.environ, BLOODX_MODE="native"), timeout=10)
     doc = json.loads(r_doc.stdout)
-    assert doc.get("version") == "0.44.0", f"expected 0.44.0 got {doc.get('version')}"
+    assert doc.get("version") == "0.45.0", f"expected 0.45.0 got {doc.get('version')}"
 
     # Test real TLS 1.2 server using Python ssl.SSLContext (OpenSSL backend, coalesces TLS 1.2 ServerHello+Cert+SKE+SHD)
     port = free_port()

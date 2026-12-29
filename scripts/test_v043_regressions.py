@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.44.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.45.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 import http.server
 import json
 import os
@@ -221,7 +221,7 @@ def main():
     for fn in tests:
         fn()
         print(f"PASS {fn.__name__}")
-    print(f"ALL {len(tests)}/{len(tests)} v0.44.0 REGRESSION TESTS PASSED")
+    print(f"ALL {len(tests)}/{len(tests)} v0.45.0 REGRESSION TESTS PASSED")
 
 
 if __name__ == "__main__":

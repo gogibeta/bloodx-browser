@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""BloodX v0.44.0 proven-cause regression suite.
+"""BloodX v0.45.0 proven-cause regression suite.
 
-Verifies v0.44.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
+Verifies v0.45.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
   1. Quiescence + critical-module priority drain (15-step ES module + API chain mixed
      with beacons/SVGs completes and renders root text cleanly).
   2. Element.innerHTML full DOM fragment parsing (preserves nested <template> without
      id/class) + Node.insertBefore DocumentFragment ID indexing.
   3. Event.prototype.srcElement + Event.prototype.composedPath() through ShadowRoot.
-  4. Version 0.44.0 + deduplicated Linux desktop font set coherence.
+  4. Version 0.45.0 + deduplicated Linux desktop font set coherence.
 """
 import http.server
 import json
@@ -149,7 +149,7 @@ def test_3_event_srcelement_and_composed_path():
 
 def test_4_version_0250_and_font_dedup():
     rc, vout, _ = run_bloodx("doctor")
-    assert rc == 0 and json.loads(vout).get("version") == "0.44.0", vout
+    assert rc == 0 and json.loads(vout).get("version") == "0.45.0", vout
     html = """<!doctype html><html><body><div id="out"></div><script>
       document.getElementById("out").textContent = JSON.stringify({
         linuxOk: document.fonts.check("12px 'DejaVu Sans'"),
@@ -185,7 +185,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}", file=sys.stderr)
             sys.exit(1)
-    print(f"=== v0.44.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.45.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":

@@ -383,9 +383,11 @@ pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str,
                 out.error_detail = ""
                 return out
             }
+            // Fetch §4.4: HTTP 3xx redirects preserve Referer and only downgrade Sec-Fetch-Site across origins.
             let next_parts = engine.parse_url(next)
-            sec_fetch_site = if next_parts.host == parts.host { "same-origin" } else { "cross-site" }
-            referer = current.clone()
+            if next_parts.host != parts.host {
+                sec_fetch_site = "cross-site"
+            }
             current = next
             continue(hop + 1)
         }
@@ -1151,6 +1153,7 @@ fn native_run_v8blood_page(
     let active_idx = s.native_ctx.active_idx
     let doc = s.native_ctx.contexts[active_idx].doc.clone()
     native_dispose_v8_session(mut s)
+    let js_t0 = std.perf.now_ns()
     let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, cookie_str, enable_jit, 2500)
     let sess = match sess_res {
         .Ok(v) => v,
@@ -1173,7 +1176,7 @@ fn native_run_v8blood_page(
     let ext_fetched: u64 = 0
     loop (ti: u64 = 0) {
         if ti >= script_tags.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 1900 { break }
+        if (std.perf.now_ns() - js_t0) / 1_000_000 > 1900 { break }
         let tag = script_tags[ti]
         if !is_js_script_type(tag.script_type) {
             continue(ti + 1)
@@ -1223,7 +1226,7 @@ fn native_run_v8blood_page(
     }
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 2100 { break }
+        if (std.perf.now_ns() - js_t0) / 1_000_000 > 2100 { break }
         v8bridge.v8_session_set_current_script(sess, deferred_idxs[di])
         let r = v8bridge.v8_session_run_script(mut sess, deferred_codes[di], deferred_urls[di], false)
         v8bridge.v8_session_set_current_script(sess, -1)
@@ -1232,25 +1235,25 @@ fn native_run_v8blood_page(
     }
     loop (ai: u64 = 0) {
         if ai >= async_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 1400 { break }
+        if (std.perf.now_ns() - js_t0) / 1_000_000 > 1900 { break }
         v8bridge.v8_session_set_current_script(sess, async_idxs[ai])
         let r = v8bridge.v8_session_run_script(mut sess, async_codes[ai], async_urls[ai], false)
         v8bridge.v8_session_set_current_script(sess, -1)
         if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] async[${std.text.show(ai)}] len=${std.text.show(async_codes[ai].len())} ok=${if r.ok { "1" } else { "0" }} err=${r.error}") }
         continue(ai + 1)
     }
-    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
-    let pre_el = (std.perf.now_ns() - t0) / 1_000_000
+    // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop (js_t0 excludes cold RTT)
+    let pre_el = (std.perf.now_ns() - js_t0) / 1_000_000
     v8bridge.v8_session_drain_event_loop(mut sess, true, 4096, pre_el < 1600)
     let ssr_rich = engine.context_document_text(s.native_ctx).len() >= 1500
-    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
+    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, ssr_rich)
     if had_net {
-        let mid_el = (std.perf.now_ns() - t0) / 1_000_000
+        let mid_el = (std.perf.now_ns() - js_t0) / 1_000_000
         v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && mid_el < 1600)
-        if (std.perf.now_ns() - t0) / 1_000_000 < 2400 {
-            let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
+        if (std.perf.now_ns() - js_t0) / 1_000_000 < 2400 {
+            let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, ssr_rich)
             if had_net2 {
-                let end_el = (std.perf.now_ns() - t0) / 1_000_000
+                let end_el = (std.perf.now_ns() - js_t0) / 1_000_000
                 v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && end_el < 1600)
             }
         }
@@ -1406,7 +1409,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         break
     }
     if !s.profile_dir.is_empty() && !s.cookie_jar.cookies.is_empty() {
-        let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_to_json(s.cookie_jar))?; true } catch { _ => false }
+        let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_persistent_to_json(s.cookie_jar))?; true } catch { _ => false }
     }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
     if net_trace_enabled() {

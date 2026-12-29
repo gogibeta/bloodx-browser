@@ -14,6 +14,7 @@ pub struct JarCookie {
     pub http_only: bool,
     pub host_only: bool,
     pub same_site: str,
+    pub persistent: bool,
 }
 
 @derive(Eq, Show, std.Json)
@@ -66,7 +67,7 @@ fn path_matches(cookie_path: str, req_path: str) -> bool {
     clean.len() > cookie_path.len() && clean.byte(cookie_path.len()) == 47
 }
 
-pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str) {
+pub fn jar_set_cookie_ex(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str, persistent: bool) {
     let n = name.trim()
     if n.is_empty() { return }
     let d = normalize_domain(domain)
@@ -79,6 +80,7 @@ pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: st
             jar.cookies[i].http_only = http_only
             jar.cookies[i].host_only = host_only
             jar.cookies[i].same_site = same_site.clone()
+            jar.cookies[i].persistent = persistent
             return
         }
         continue(i + 1)
@@ -95,7 +97,12 @@ pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: st
         http_only: http_only,
         host_only: host_only,
         same_site: same_site.clone(),
+        persistent: persistent,
     })
+}
+
+pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str) {
+    jar_set_cookie_ex(mut jar, name, value, domain, path, secure, http_only, host_only, same_site, true)
 }
 
 pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool) {
@@ -117,6 +124,7 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
     let host_only = true
     let same_site = "Lax"
     let expired = false
+    let persistent = false
     loop (i: u64 = 1) {
         if i >= parts.len() { break }
         let attr = parts[i].trim()
@@ -134,7 +142,7 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
             same_site = attr[9..attr.len()].trim()
         } else if low.starts_with("max-age=") {
             let ma = try { std.num.parse_i64(attr[8..attr.len()].trim())? } catch { _ => 1 }
-            if ma <= 0 { expired = true }
+            if ma <= 0 { expired = true } else { persistent = true }
         } else if low.starts_with("expires=") {
             // RFC 6265 §5.1.1: scan for 4-digit year in Expires date string
             let yr: i64 = 0
@@ -158,6 +166,8 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
             }
             if yr > 0 && yr < 2026 {
                 expired = true
+            } else if yr >= 2026 {
+                persistent = true
             }
         }
         continue(i + 1)
@@ -169,7 +179,7 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
         jar_delete_cookie(mut jar, name, domain, path)
         return
     }
-    jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, host_only, same_site)
+    jar_set_cookie_ex(mut jar, name, value, domain, path, secure, http_only, host_only, same_site, persistent)
 }
 
 pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
@@ -259,6 +269,19 @@ pub fn jar_to_json(jar: CookieJar) -> str {
     std.json.encode(jar.cookies)
 }
 
+// RFC 6265 §5.3: persist only cookies with Max-Age > 0 or future Expires across process restarts.
+pub fn jar_persistent_to_json(jar: CookieJar) -> str {
+    let kept: Vec<JarCookie> = []
+    loop (i: u64 = 0) {
+        if i >= jar.cookies.len() { break }
+        if jar.cookies[i].persistent {
+            kept.push(jar.cookies[i].clone())
+        }
+        continue(i + 1)
+    }
+    std.json.encode(kept)
+}
+
 pub fn jar_from_json(raw: str) -> CookieJar {
     let jar = cookie_jar_new()
     let cur = std.json.Cursor.new(std.bytes.of_str(raw))
@@ -274,8 +297,9 @@ pub fn jar_from_json(raw: str) -> CookieJar {
         let http_only = try { c.field("http_only")?.as_bool()? } catch { _ => false }
         let host_only = try { c.field("host_only")?.as_bool()? } catch { _ => false }
         let same_site = try { c.field("same_site")?.as_str()? } catch { _ => "Lax" }
+        let persistent = try { c.field("persistent")?.as_bool()? } catch { _ => true }
         if !name.is_empty() && !domain.is_empty() {
-            jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, host_only, same_site)
+            jar_set_cookie_ex(mut jar, name, value, domain, path, secure, http_only, host_only, same_site, persistent)
         }
         continue(i + 1)
     }
