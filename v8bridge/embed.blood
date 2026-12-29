@@ -199,29 +199,34 @@ pub fn v8_run_microtasks(iso: v8.Iso) -> bool needs { v8.Rt } {
 // [3] epoch (incremented before each step to reset per-step budget without respawning thread)
 fn watchdog_loop(arg: u64) -> v8.Val needs { v8.Rt } {
     let iso_addr = v8.ld(arg)
-    let budget_ms = v8.ld(arg + 8)
-    let elapsed: u64 = 0
+    let budget_us = v8.ld(arg + 8) * 1000
+    let elapsed_us: u64 = 0
     let last_epoch: u64 = v8.ld(arg + 24)
-    let step_ms: u64 = 5
-    let ts: [i64; 2] = [0, 5_000_000]
+    let fast_ts: [i64; 2] = [0, 500_000]
+    let slow_ts: [i64; 2] = [0, 5_000_000]
     while true {
         let st = v8.ld(arg + 16)
         if st == 1 { return v8.Val { bits: 0 } }
         let ep = v8.ld(arg + 24)
         if ep != last_epoch {
             last_epoch = ep
-            elapsed = 0
+            elapsed_us = 0
         }
-        let _ = v8.Sys.nanosleep(ts, 0)
+        let is_fast = elapsed_us < 10_000
+        if is_fast {
+            let _ = v8.Sys.nanosleep(fast_ts, 0)
+        } else {
+            let _ = v8.Sys.nanosleep(slow_ts, 0)
+        }
         let st2 = v8.ld(arg + 16)
         if st2 == 1 { return v8.Val { bits: 0 } }
         let ep2 = v8.ld(arg + 24)
         if ep2 != last_epoch {
             last_epoch = ep2
-            elapsed = 0
+            elapsed_us = 0
         } else if st2 == 0 {
-            elapsed += step_ms
-            if elapsed >= budget_ms {
+            elapsed_us += if is_fast { 500 } else { 5000 }
+            if elapsed_us >= budget_us {
                 let iso = v8.Iso { addr: iso_addr }
                 v8.request_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
                 return v8.Val { bits: 0 }

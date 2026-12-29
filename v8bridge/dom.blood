@@ -325,6 +325,12 @@ pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, 
     })
 }
 
+/// Initialize document.readyState and document.referrer without spawning a watchdog thread.
+pub fn v8_session_set_doc_init(sess: V8PageSession, ready_state: str, referrer: str) needs { v8.Rt } {
+    let js = "document.readyState=\"${json_esc(ready_state)}\";document.referrer=\"${json_esc(referrer)}\";"
+    let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:doc_init.js")
+}
+
 /// Evaluate a page script in the v8-blood session under the configured wall-clock budget.
 pub fn v8_session_set_current_script(sess: V8PageSession, script_idx: i64) needs { v8.Rt } {
     let js = if script_idx >= 0 {

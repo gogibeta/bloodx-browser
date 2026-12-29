@@ -119,9 +119,13 @@ pub fn build_http_request(parts: UrlParts, p: IdentityProfile) -> str {
 }
 
 pub fn build_http_request_cookie(parts: UrlParts, p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> str {
+    build_http_request_cookie_user(parts, p, cookie, referer, sec_fetch_site, sec_fetch_site == "none")
+}
+
+pub fn build_http_request_cookie_user(parts: UrlParts, p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str, user_activated: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(1024)
     out.push_str("GET ${parts.path} HTTP/1.1\r\nHost: ${parts.host_header}\r\n")
-    let hdrs = nav_headers(p, cookie, referer, sec_fetch_site)
+    let hdrs = nav_headers_with_user(p, cookie, referer, sec_fetch_site, user_activated)
     loop (i: u64 = 0) {
         if i >= hdrs.len() { break }
         out.push_str("${hdrs[i].name}: ${hdrs[i].value}\r\n")

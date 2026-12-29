@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.51.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.53.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 
 import http.server
 import json
@@ -147,7 +147,7 @@ def test_4_version_0480():
     r = subprocess.run([BIN, "doctor", "--json"], capture_output=True, text=True, timeout=15, env=clean_env())
     assert r.returncode == 0, r.stderr
     info = json.loads(r.stdout)
-    assert info.get("version") == "0.51.0", f"Expected version 0.51.0, got {info.get('version')!r}"
+    assert info.get("version") == "0.53.0", f"Expected version 0.53.0, got {info.get('version')!r}"
     print("PASS test_4_version_0480")
 
 
@@ -156,4 +156,4 @@ if __name__ == "__main__":
     test_2_runaway_timer_still_terminated_by_single_watchdog()
     test_3_drain_step_does_not_leak_global_keys()
     test_4_version_0480()
-    print("ALL 4/4 v0.51.0 REGRESSION TESTS PASSED")
+    print("ALL 4/4 v0.53.0 REGRESSION TESTS PASSED")

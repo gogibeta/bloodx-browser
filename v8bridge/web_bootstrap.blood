@@ -3173,7 +3173,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     return null;
   }
 
-  function __validateAndSubmitForm(form) {
+  function __validateAndSubmitForm(form, submitter) {
     const errs = [];
     (function validate(n) {
       if (!n) return;
@@ -3202,14 +3202,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     const pairs = [];
     (function collect(n) {
       if (!n) return;
-      if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA") && !n.disabled) {
-        const ty = String(n._attrs.type || n.type || "text").toLowerCase();
+      if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA" || n.tagName === "BUTTON") && !n.disabled) {
+        const ty = String(n._attrs.type || n.type || (n.tagName === "BUTTON" ? "submit" : "text")).toLowerCase();
         const nm = n._attrs.name || n.name || "";
         const val = n.value != null ? String(n.value) : "";
         if (nm) {
-          if (ty === "checkbox" || ty === "radio") {
+          if (n === submitter) {
+            pairs.push([nm, val]);
+          } else if (ty === "checkbox" || ty === "radio") {
             if (n.checked) pairs.push([nm, val || "on"]);
-          } else if (ty !== "submit" && ty !== "button" && ty !== "reset") {
+          } else if (n.tagName !== "BUTTON" && ty !== "submit" && ty !== "button" && ty !== "reset") {
             pairs.push([nm, val]);
           }
         }
@@ -3309,7 +3311,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         } else if ((el.tagName === "BUTTON" && ty !== "button" && ty !== "reset") || (el.tagName === "INPUT" && ty === "submit")) {
           const frm = __findForm(el);
           if (frm) {
-            formRes = __validateAndSubmitForm(frm);
+            formRes = __validateAndSubmitForm(frm, el);
             if (formRes.nav_url) navUrl = formRes.nav_url;
           }
         }

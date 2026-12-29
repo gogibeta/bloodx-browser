@@ -91,8 +91,48 @@ pub fn compact_background_contexts(mut eng: BrowserEngine) {
     }
 }
 
+pub const MAX_RESIDENT_CONTEXTS: u64 = 6
+
+pub fn has_context_id(eng: BrowserEngine, cid: str) -> bool {
+    if cid.is_empty() { return false }
+    loop (i: u64 = 0) {
+        if i >= eng.contexts.len() { break }
+        if eng.contexts[i].context_id == cid { return true }
+        continue(i + 1)
+    }
+    false
+}
+
+pub fn active_context_id(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    eng.contexts[eng.active_idx].context_id.clone()
+}
+
+pub fn select_context_by_id(mut eng: BrowserEngine, cid: str) -> bool {
+    if cid.is_empty() { return false }
+    loop (i: u64 = 0) {
+        if i >= eng.contexts.len() { break }
+        if eng.contexts[i].context_id == cid {
+            eng.active_idx = i
+            return true
+        }
+        continue(i + 1)
+    }
+    false
+}
+
+pub fn context_document_url(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    eng.contexts[eng.active_idx].doc.url.clone()
+}
+
+pub fn context_raw_html(eng: BrowserEngine) -> str {
+    if eng.contexts.is_empty() { return "" }
+    eng.contexts[eng.active_idx].doc.raw_html.clone()
+}
+
 pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str {
-    if eng.contexts.len() >= 16 {
+    if eng.contexts.len() >= MAX_RESIDENT_CONTEXTS {
         let evict_idx: u64 = if eng.active_idx == 0 { 1 } else { 0 }
         let evict_id = eng.contexts[evict_idx].context_id.clone()
         let _ = dispose_context(mut eng, evict_id)

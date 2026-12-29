@@ -40,7 +40,7 @@ fn fetch_fail(url: str, code: str, detail: str, needs_fallback: bool) -> FetchOu
     }
 }
 
-fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str) -> FetchOutcome needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
+fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str, user_activated: bool) -> FetchOutcome needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
     let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
@@ -52,7 +52,7 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, 
         let ck_names = engine.jar_cookie_names_redacted(s.cookie_jar, parts.host, parts.path, false)
         std.sys.Stdio.eprintln("[net-trace] req transport=plain GET http://${parts.host_header}${parts.path} sfs=${sec_fetch_site} ref=${referer} jar_before=${std.text.show(jar_before)} cookies=[${ck_names}]")
     }
-    let req = engine.build_http_request_cookie(parts, s.profile, ck, referer, sec_fetch_site)
+    let req = engine.build_http_request_cookie_user(parts, s.profile, ck, referer, sec_fetch_site, user_activated)
     let sent = try {
         std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
         true
@@ -192,16 +192,16 @@ fn net_trace_enabled() -> bool needs { std.sys.Env } {
     v.trim() == "1" || engine.ascii_lower(v.trim()) == "true"
 }
 
-fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str, user_activated: bool) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
-    let hdrs = engine.nav_headers(s.profile, ck, referer, sec_fetch_site)
+    let hdrs = engine.nav_headers_with_user(s.profile, ck, referer, sec_fetch_site, user_activated)
     let jar_before = s.cookie_jar.cookies.len()
     if net_trace_enabled() {
         let hnames: Vec<str> = []
         loop (hi: u64 = 0) { if hi >= hdrs.len() { break }; hnames.push(hdrs[hi].name.clone()); continue(hi + 1) }
         let ck_names = engine.jar_cookie_names_redacted(s.cookie_jar, parts.host, parts.path, is_https)
-        std.sys.Stdio.eprintln("[net-trace] req transport=chrome GET ${url} sfs=${sec_fetch_site} ref=${referer} jar_before=${std.text.show(jar_before)} cookies=[${ck_names}] hdr_order=[${std.text.join(hnames, ",")}]")
+        std.sys.Stdio.eprintln("[net-trace] req transport=chrome GET ${url} sfs=${sec_fetch_site} sfu=${if user_activated { "?1" } else { "0" }} ref=${referer} jar_before=${std.text.show(jar_before)} cookies=[${ck_names}] hdr_order=[${std.text.join(hnames, ",")}]")
     }
     // Default live HTTPS transport: BloodX Chrome-cohort TLS 1.3 (GREASE, Chrome ciphers/extensions,
     // real X25519 key share, honest http/1.1 ALPN, full X.509 + CertificateVerify + Finished MAC).
@@ -337,6 +337,10 @@ pub fn native_fetch(mut s: BrowserSession, url: str) -> FetchOutcome needs { htt
 }
 
 pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str, init_sfs: str) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    native_fetch_with_ref_user(mut s, url, init_referer, init_sfs, init_sfs == "none" || init_sfs.is_empty())
+}
+
+pub fn native_fetch_with_ref_user(mut s: BrowserSession, url: str, init_referer: str, init_sfs: str, user_activated: bool) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let current = normalize_nav_url(url)
     let referer = init_referer.clone()
     let sec_fetch_site = if init_sfs.is_empty() { "none" } else { init_sfs.clone() }
@@ -367,9 +371,9 @@ pub fn native_fetch_with_ref(mut s: BrowserSession, url: str, init_referer: str,
         }
         let ip = if parts.scheme == "http" { engine.ipv4_to_u32(parts.host) } else { 0 }
         let out = if parts.scheme == "http" && ip != 0 {
-            native_http_once(mut s, parts, ip, referer, sec_fetch_site)
+            native_http_once(mut s, parts, ip, referer, sec_fetch_site, user_activated)
         } else {
-            native_tls_http_once(mut s, current, parts, referer, sec_fetch_site)
+            native_tls_http_once(mut s, current, parts, referer, sec_fetch_site, user_activated)
         }
         if !out.ok {
             out.final_url = current.clone()
@@ -1150,6 +1154,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
 fn native_run_v8blood_page(
     mut s: BrowserSession,
     page_url: str,
+    page_referer: str,
     host: str,
     cookie_str: str,
     script_tags: Vec<engine.DomScript>,
@@ -1171,7 +1176,7 @@ fn native_run_v8blood_page(
             return ""
         }
     }
-    let _ = v8bridge.v8_session_run_script(mut sess, "document.readyState='loading';", "bloodx:ready_loading.js", false)
+    v8bridge.v8_session_set_doc_init(sess, "loading", page_referer)
     loop (si: u64 = 0) {
         if si >= s.init_scripts.len() { break }
         let _ = v8bridge.v8_session_run_script(mut sess, s.init_scripts[si], "init.js", false)
@@ -1367,11 +1372,12 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.wire_sgss_set_ns = 0
     s.wire_sgss_age_ms = 0
     let reload_hops: u64 = 0
+    let cur_user_act = true
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
         let hop_t0 = std.perf.now_ns()
         wire_hops += 1
-        out = native_fetch_with_ref(mut s, cur_target, cur_ref, cur_sfs)
+        out = native_fetch_with_ref_user(mut s, cur_target, cur_ref, cur_sfs, cur_user_act)
         if !out.ok {
             let detail = "${out.error_code}: ${out.error_detail}"
             if smart && out.needs_fallback && s.router.mode == engine.EngineMode.Auto {
@@ -1407,7 +1413,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
                 native_dispose_v8_session(mut s)
                 ""
             } else {
-                native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, hop_t0)
+                native_run_v8blood_page(mut s, out.final_url, cur_ref, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, hop_t0)
             }
         }
         if !js_nav.is_empty() && js_hop < 4 {
@@ -1426,6 +1432,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
                 }
                 cur_ref = out.final_url.clone()
                 cur_sfs = if np2.host == nav_parts.host { "same-origin" } else { "cross-site" }
+                cur_user_act = false
                 cur_target = next_u
                 continue(js_hop + 1)
             }
@@ -1478,7 +1485,9 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     if push_history {
         history_push(mut s, out.final_url)
     }
-    let _tab = engine.open_tab(mut s.router, out.final_url, s.current_title.clone(), "")
+    let active_cid = engine.active_context_id(s.native_ctx)
+    let _tab = engine.update_active_tab(mut s.router, out.final_url, s.current_title.clone(), active_cid)
+    sync_discarded_tabs(mut s)
     let result = goto_result_json(s, report, elapsed_ms, needs_fb, fb_reason.clone(), "")
     if smart && needs_fb && s.router.mode == engine.EngineMode.Auto {
         request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), fb_reason.clone(), result, "smart_goto", args_json)
@@ -1497,7 +1506,54 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // Dispatches MCP tools on the native BloodX engine. Fallback-only tools
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
-pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt } {
+fn sync_discarded_tabs(mut s: BrowserSession) {
+    loop (i: u64 = 0) {
+        if i >= s.router.tabs.len() { break }
+        let cid = s.router.tabs[i].context_id.clone()
+        if !cid.is_empty() && !engine.has_context_id(s.native_ctx, cid) {
+            s.router.tabs[i].context_id = ""
+            s.router.tabs[i].isolated_context_id = ""
+            s.router.tabs[i].discarded = true
+        }
+        continue(i + 1)
+    }
+}
+
+fn evict_lru_context_if_full(mut s: BrowserSession) needs { v8bridge.LibcMem } {
+    let evicted = false
+    loop (guard: u64 = 0) {
+        if guard >= 8 || s.native_ctx.contexts.len() < engine.MAX_RESIDENT_CONTEXTS { break }
+        let evict_cid = engine.select_lru_evict_context(s.router, s.router.active_tab_id)
+        if !evict_cid.is_empty() && engine.dispose_context(mut s.native_ctx, evict_cid) {
+            engine.mark_context_discarded(mut s.router, evict_cid)
+            evicted = true
+            continue(guard + 1)
+        }
+        break
+    }
+    sync_discarded_tabs(mut s)
+    if evicted {
+        v8bridge.v8_trim_heap()
+    }
+}
+
+fn restore_active_context_fields(mut s: BrowserSession, fallback_url: str, fallback_title: str) {
+    let u = engine.context_document_url(s.native_ctx)
+    let ti = engine.context_document_title(s.native_ctx)
+    let tx = engine.context_document_text(s.native_ctx)
+    let rh = engine.context_raw_html(s.native_ctx)
+    s.current_url = if u.is_empty() { fallback_url.clone() } else { u }
+    s.current_title = if ti.is_empty() { fallback_title.clone() } else { ti }
+    s.current_text = tx.clone()
+    s.current_markdown = if s.current_title.is_empty() { tx.clone() } else { "# ${s.current_title}\n\n${tx}" }
+    s.current_html = rh
+    let p = engine.parse_url(s.current_url)
+    if !p.host.is_empty() {
+        engine.context_set_cookie_str(mut s.native_ctx, engine.jar_cookie_header(s.cookie_jar, p.host, p.path, p.scheme == "https"))
+    }
+}
+
+pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
     let name = normalize_tool_name(name)
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
 
@@ -1540,7 +1596,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         if !has_v8 && !s.current_url.is_empty() {
             let np_u = engine.parse_url(s.current_url)
             let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, np_u.host, np_u.path, np_u.scheme == "https")
-            let _ = native_run_v8blood_page(mut s, s.current_url, np_u.host, ck_v8, [], false, false, false, std.perf.now_ns())
+            let _ = native_run_v8blood_page(mut s, s.current_url, "", np_u.host, ck_v8, [], false, false, false, std.perf.now_ns())
             has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
         }
         if has_v8 {
@@ -1600,6 +1656,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         return "{\"ok\":true,\"value\":${cdp.json_quote(er.value)},\"url\":${cdp.json_quote(s.current_url)},\"navigated\":${if did_nav { "true" } else { "false" }},\"path\":\"native\",\"engine\":\"v8-blood\"}"
     }
     if name == "tabs" {
+        sync_discarded_tabs(mut s)
         return std.json.encode(s.router.tabs)
     }
     if name == "wait" {
@@ -1685,6 +1742,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                     } else {
                         let _ = engine.context_parse_html(mut s.native_ctx, pr.final_url, pr.html)
                         let _ = engine.context_finish_load(mut s.native_ctx, pr.final_url, pr.status, "text/html", pr.html)
+                        let prev_post_ref = s.current_url.clone()
                         let np = engine.native_extract(pr.final_url, pr.status, pr.html)
                         s.current_url = pr.final_url.clone()
                         s.current_title = np.page.title.clone()
@@ -1693,7 +1751,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                         s.native_page = np.page
                         let nav_p = engine.parse_url(pr.final_url)
                         let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_p.host, nav_p.path, nav_p.scheme == "https")
-                        let _ = native_run_v8blood_page(mut s, pr.final_url, nav_p.host, ck_v8, [], false, false, false, std.perf.now_ns())
+                        let _ = native_run_v8blood_page(mut s, pr.final_url, prev_post_ref, nav_p.host, ck_v8, [], false, false, false, std.perf.now_ns())
                     }
                     navigated = true
                 }
@@ -1861,22 +1919,82 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     if name == "new_tab" {
         let u = cur_str(args, "url")
         let target = if u.is_empty() { "about:blank" } else { u }
-        let _ = engine.create_isolated_context(mut s.native_ctx, target)
-        let tab_id = engine.open_tab(mut s.router, target, "", "")
+        native_dispose_v8_session(mut s)
+        evict_lru_context_if_full(mut s)
+        let new_cid = engine.create_isolated_context(mut s.native_ctx, target)
+        let tab_id = engine.open_tab(mut s.router, target, "", new_cid)
+        sync_discarded_tabs(mut s)
+        s.current_url = target.clone()
+        s.current_title = ""
+        s.current_text = ""
+        s.current_markdown = ""
+        s.current_html = ""
         if target != "about:blank" {
             let _ = native_navigate(mut s, target, false, true, "{\"url\":${cdp.json_quote(target)}}")
         }
-        return "{\"ok\":true,\"tab_id\":${std.text.show(tab_id)},\"url\":${cdp.json_quote(s.current_url)},\"path\":\"native\"}"
+        v8bridge.v8_trim_heap()
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tab_id)},\"context_id\":${cdp.json_quote(new_cid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
     }
     if name == "close_tab" {
         let tid = cur_u64(args, "tab_id", 0)
+        let old_cid = match engine.get_tab_by_id(s.router, tid) {
+            .Some(t) => t.context_id.clone(),
+            .None => "",
+        }
+        let was_active = s.router.active_tab_id == tid
         let closed = engine.close_tab_by_id(mut s.router, tid)
-        return "{\"ok\":${if closed { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        if closed {
+            if was_active { native_dispose_v8_session(mut s) }
+            if !old_cid.is_empty() {
+                let _ = engine.dispose_context(mut s.native_ctx, old_cid)
+            }
+            sync_discarded_tabs(mut s)
+            if was_active && s.router.active_tab_id > 0 {
+                match engine.get_tab_by_id(s.router, s.router.active_tab_id) {
+                    .Some(nt) => {
+                        if !nt.discarded && !nt.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, nt.context_id) {
+                            restore_active_context_fields(mut s, nt.url, nt.title)
+                        }
+                    }
+                    .None => ()
+                }
+            }
+            v8bridge.v8_trim_heap()
+        }
+        return "{\"ok\":${if closed { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"remaining_tabs\":${std.text.show(s.router.tabs.len())},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
     }
     if name == "switch_tab" {
         let tid = cur_u64(args, "tab_id", 0)
         let sw = engine.switch_tab_by_id(mut s.router, tid)
-        return "{\"ok\":${if sw { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        if !sw {
+            return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        }
+        sync_discarded_tabs(mut s)
+        let tab = match engine.get_tab_by_id(s.router, tid) {
+            .Some(t) => t,
+            .None => return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}",
+        }
+        native_dispose_v8_session(mut s)
+        let reloaded = false
+        if !tab.discarded && !tab.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, tab.context_id) {
+            restore_active_context_fields(mut s, tab.url, tab.title)
+        } else {
+            evict_lru_context_if_full(mut s)
+            let new_cid = engine.create_isolated_context(mut s.native_ctx, tab.url)
+            engine.bind_tab_context(mut s.router, tid, new_cid)
+            sync_discarded_tabs(mut s)
+            s.current_url = tab.url.clone()
+            s.current_title = tab.title.clone()
+            s.current_text = ""
+            s.current_markdown = ""
+            s.current_html = ""
+            if !tab.url.is_empty() && tab.url != "about:blank" {
+                let _ = native_navigate(mut s, tab.url, false, false, "{\"url\":${cdp.json_quote(tab.url)}}")
+                reloaded = true
+            }
+            v8bridge.v8_trim_heap()
+        }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text\":${cdp.json_quote(s.current_text)},\"reloaded\":${if reloaded { "true" } else { "false" }},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
     }
     if name == "cookies" {
         return "{\"ok\":true,\"cookies\":${engine.jar_to_json(s.cookie_jar)},\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"path\":\"native\"}"
@@ -2068,7 +2186,7 @@ pub fn decide_heuristic(s: BrowserSession, args_json: str) -> str needs { std.sy
 }
 
 // Executes a JSON script of steps: {"steps":[{"tool":"goto","url":"..."}, {"tool":"text"}]}
-pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt } {
+pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
     let cur = std.json.Cursor.new(std.bytes.of_str(args_json))
     let steps_cur = try { cur.field("steps")? } catch {
         _ => return err_json("MISSING_ARG", "steps array is required")
@@ -2107,7 +2225,7 @@ pub fn run_script_steps_native(mut s: BrowserSession, args_json: str) -> str nee
 }
 
 // Bounded autonomous native agent_task loop (goto -> decide -> follow/extract).
-pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt } {
+pub fn run_agent_task_native(mut s: BrowserSession, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
     let args = std.json.Cursor.new(std.bytes.of_str(args_json))
     let task = cur_str(args, "task")
     if task.is_empty() { task = cur_str(args, "goal") }

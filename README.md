@@ -29,7 +29,7 @@ server with 78 tools over stdio or multi-session HTTP.
 - **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.3 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  352 ms median across the 40-site suite (34 PASS / 1 PARTIAL / 5 FAIL, zero environment variables; rerun 34/1/5, median 367 ms); local extraction of 12,000 rows in ~4 ms.
+  347 ms median across the 40-site suite (34 PASS / 1 PARTIAL / 5 FAIL, zero environment variables; rerun 34/1/5, median 301 ms); local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -251,14 +251,15 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,726,360 B (9.7 MB) |
-| Idle RAM (PSS) | 4,198–4,281 KB (~4.2 MB) zero-env `doctor`; ~6,416–6,593 KB after 12k-row `bench`; 40-site suite-end ~21,402–21,498 KB (conditional `malloc_trim`) |
+| Binary | 9,734,552 B (9.7 MB) |
+| Idle RAM (PSS) | 4,209–4,284 KB (~4.2 MB) zero-env `doctor`; ~6,308–6,321 KB after 12k-row `bench`; 40-site suite-end ~21,609–21,672 KB (conditional `malloc_trim`) |
 | MCP tools | 78 |
-| Native 40-site suite (zero env vars) | 34 PASS / 1 PARTIAL / 5 FAIL, median 352 ms, p95 4,505 ms, 40/40 native, 0 CDP fallback (rerun: 34/1/5, median 367 ms, p95 4,580 ms) |
+| Native 40-site suite (zero env vars) | 34 PASS / 1 PARTIAL / 5 FAIL, median 347 ms, p95 4,473 ms, 40/40 native, 0 CDP fallback (rerun: 34/1/5, median 301 ms, p95 4,812 ms) |
+| 20 Wikipedia tabs | 20/20 listed and switchable (first tab reloads from discard, last resident), 5 resident / 15 discarded, 45.9 MB PSS after opening all 20, 4.26 s total |
 | Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run: fresh-profile direct 0/3, homepage form via MCP 0/3, Enter-key `/sorry`, warm homepage→direct `/sorry`, same-profile repeat 0/4 `/sorry`, legacy-TLS diagnostic `/sorry`; TLS 1.3 PSK session resumption verified live) |
-| CreepJS | 35,506 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
+| CreepJS | 35,504 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 + 4/4 v0.34 + 4/4 v0.35 + 4/4 v0.36 + 4/4 v0.37 + 4/4 v0.38 + 4/4 v0.39 + 4/4 v0.40 + 4/4 v0.41 + 4/4 v0.42 + 4/4 v0.43 + 4/4 v0.44 + 4/4 v0.45 + 4/4 v0.46 + 4/4 v0.47 + 4/4 v0.48 + 4/4 v0.49 + 4/4 v0.50 + 4/4 v0.51 regressions (1,292 + 10 agentic + headless/headed + 115 static, 0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 + 4/4 v0.34 + 4/4 v0.35 + 4/4 v0.36 + 4/4 v0.37 + 4/4 v0.38 + 4/4 v0.39 + 4/4 v0.40 + 4/4 v0.41 + 4/4 v0.42 + 4/4 v0.43 + 4/4 v0.44 + 4/4 v0.45 + 4/4 v0.46 + 4/4 v0.47 + 4/4 v0.48 + 4/4 v0.49 + 4/4 v0.50 + 4/4 v0.51 + 4/4 v0.52 + 4/4 v0.53 regressions (1,300 + 10 agentic + headless/headed + 115 static, 0 failed) |
 
 ## Current limits
 

@@ -374,6 +374,10 @@ pub struct NavHeader {
 // Accept-Encoding claims gzip only: the one encoding BloodX decodes
 // natively. Claiming br/zstd without a decoder would garble bodies.
 pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> Vec<NavHeader> {
+    nav_headers_with_user(p, cookie, referer, sec_fetch_site, sec_fetch_site == "none")
+}
+
+pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str, user_activated: bool) -> Vec<NavHeader> {
     let out: Vec<NavHeader> = [
         NavHeader { name: "sec-ch-ua", value: format_sec_ch_ua(p) },
         NavHeader { name: "sec-ch-ua-mobile", value: "?0" },
@@ -384,7 +388,7 @@ pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site
         NavHeader { name: "Sec-Fetch-Site", value: sec_fetch_site.clone() },
         NavHeader { name: "Sec-Fetch-Mode", value: "navigate" },
     ]
-    if sec_fetch_site == "none" {
+    if user_activated {
         out.push(NavHeader { name: "Sec-Fetch-User", value: "?1" })
     }
     out.push(NavHeader { name: "Sec-Fetch-Dest", value: "document" })
