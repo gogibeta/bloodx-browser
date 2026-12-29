@@ -193,7 +193,8 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
     let rep = classify_page(url, status, eng.contexts[idx].doc.title, text, raw_html)
 
     if eng.contexts[idx].doc.raw_html.len() > 131072 {
-        eng.contexts[idx].doc.raw_html = eng.contexts[idx].doc.raw_html[0..131072].clone()
+        let cut = eng.contexts[idx].doc.raw_html.floor_char_boundary(131072)
+        eng.contexts[idx].doc.raw_html = eng.contexts[idx].doc.raw_html[0..cut].clone()
     }
     eng.contexts[idx].doc.scripts = []
     eng.contexts[idx].doc.script_tags = []

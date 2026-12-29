@@ -116,6 +116,15 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this.currentTarget = null;
       this.timeStamp = __hostNowMs();
     }
+    get srcElement() { return this.target; }
+    composedPath() {
+      const out = [];
+      let cur = this.target;
+      while (cur) { out.push(cur); cur = cur.parentNode || cur.host || null; }
+      if (out.indexOf(document) < 0 && this.target && this.target.isConnected) out.push(document);
+      out.push(globalThis);
+      return out;
+    }
     preventDefault() { this.defaultPrevented = true; }
     stopPropagation() {}
     stopImmediatePropagation() {}
@@ -202,6 +211,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
   }
 
+  const __linuxDesktopFonts = new Set(["dejavu sans","dejavu serif","dejavu sans mono","liberation sans","liberation serif","liberation mono","ubuntu","ubuntu mono","noto sans","noto serif","noto color emoji","roboto","arimo","cousine","droid sans mono","freesans","freeserif","freemono","opensymbol","source code pro","cantarell","sans-serif","serif","monospace","system-ui","arial","helvetica","times new roman","courier new","verdana","georgia"]);
   const __elementsById = Object.create(null);
   const __allElements = [];
 
@@ -353,6 +363,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         const kids = child.childNodes.slice();
         for (let i = 0; i < kids.length; i++) {
           kids[i].parentNode = this;
+          __indexSubtreeIds(kids[i]);
         }
         this.childNodes.splice(idx, 0, ...kids);
         child.childNodes.length = 0;
@@ -632,20 +643,18 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (this.id || this === __body) {
         __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: s });
       }
-      const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
-      let tm;
-      while ((tm = tagRe.exec(s)) !== null) {
-        const tname = tm[1];
-        const attrs = tm[2] || "";
-        const idM = attrs.match(/\\bid=["']([^"']+)["']/);
-        const clsM = attrs.match(/\\bclass=["']([^"']+)["']/);
-        if (idM || clsM) {
-          const cid = idM ? idM[1] : "";
-          if (cid && cid === this.id) continue;
-          const child = new Element(tname, cid, 0);
-          if (clsM) child.className = clsM[1];
-          this.appendChild(child);
+      this._parsedInnerHTML = false;
+      if (s.length <= 65536) {
+        const frag = __parseHtmlFragment(s);
+        for (let ci = 0; ci < frag.childNodes.length; ci++) {
+          const ch = frag.childNodes[ci];
+          if (ch.nodeType === 1 && ch.id && ch.id === this.id) continue;
+          ch.parentNode = this;
+          this.childNodes.push(ch);
+          __indexSubtreeIds(ch);
         }
+        frag.childNodes.length = 0;
+        this._parsedInnerHTML = true;
       }
     }
     get innerText() { return this.textContent; }
@@ -1594,7 +1603,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     adoptedStyleSheets: [],
     hasFocus() { return true; },
     fonts: (() => {
-      const linuxFonts = new Set(["dejavu sans","dejavu serif","dejavu sans mono","liberation sans","liberation serif","liberation mono","ubuntu","ubuntu mono","noto sans","noto serif","noto color emoji","roboto","arimo","cousine","droid sans mono","freesans","freeserif","freemono","opensymbol","source code pro","cantarell","sans-serif","serif","monospace","system-ui","arial","helvetica","times new roman","courier new","verdana","georgia"]);
+      const linuxFonts = __linuxDesktopFonts;
       const added = new Set();
       const matchFont = (q) => {
         const s = String(q || "").toLowerCase();
@@ -2505,7 +2514,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const customElements = new CustomElementRegistry();
   const __blobUrls = new Map();
   let __nextBlobUrlId = 1;
-  const __linuxDesktopFonts = new Set(["dejavu sans","dejavu serif","dejavu sans mono","liberation sans","liberation serif","liberation mono","ubuntu","ubuntu mono","noto sans","noto serif","noto color emoji","roboto","arimo","cousine","droid sans mono","freesans","freeserif","freemono","opensymbol","source code pro","cantarell","sans-serif","serif","monospace","system-ui","arial","helvetica","times new roman","courier new","verdana","georgia"]);
   class FontFace {
     constructor(f, s, d) {
       this.family = String(f || "");
@@ -2642,13 +2650,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!node || seen.has(node)) return;
       seen.add(node);
       if (node.nodeType === 8) return;
+      if (node.tagName === "STYLE" || node.tagName === "SCRIPT" || node.tagName === "NOSCRIPT" || node.tagName === "TEMPLATE") return;
       if (node.nodeType === 3) {
         const t = node.data != null ? node.data : node._text;
         if (t) out.push(t);
         return;
       }
       const kids = node.childNodes || [];
-      if (node._innerHTML) emitHtml(node._innerHTML);
+      if (node._innerHTML && !node._parsedInnerHTML) emitHtml(node._innerHTML);
       if (kids.length > 0) {
         for (const k of kids) walk(k);
       } else if (!node._innerHTML && node._text) {
