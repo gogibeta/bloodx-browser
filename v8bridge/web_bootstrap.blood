@@ -295,6 +295,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       return false;
     }
+    getRootNode(opts) {
+      let cur = this;
+      while (cur.parentNode || (opts && opts.composed && cur.host)) {
+        cur = cur.parentNode || cur.host;
+      }
+      return cur === __docEl ? document : cur;
+    }
     get firstChild() { return this.childNodes[0] || null; }
     get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
     get nextSibling() {
@@ -802,72 +809,186 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
     getClientRects() { return [this.getBoundingClientRect()]; }
     canPlayType(t) { return /mp4|webm|ogg|mpeg|wav|aac/.test(String(t)) ? "probably" : ""; }
+    play() { this.paused = false; return Promise.resolve(); }
+    pause() { this.paused = true; }
+    load() {}
     getContext(type) {
       const self = this;
+      const mix = (s) => {
+        let h = (self._cHash || (0x811c9dc5 ^ ((self.width | 0) << 16) ^ (self.height | 0))) >>> 0;
+        const str = String(s);
+        for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+        self._cHash = h;
+      };
       if (type === "2d") {
-        return {
-          canvas: self, fillStyle: "#000000", strokeStyle: "#000000", font: "10px sans-serif",
-          globalCompositeOperation: "source-over", textBaseline: "alphabetic", globalAlpha: 1, lineWidth: 1,
-          fillRect() {}, strokeRect() {}, clearRect() {}, fillText() {}, strokeText() {},
-          beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, bezierCurveTo() {}, quadraticCurveTo() {},
-          fill() {}, stroke() {}, clip() {}, rect() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, setTransform() {},
-          createLinearGradient() { return { addColorStop() {} }; },
-          createRadialGradient() { return { addColorStop() {} }; },
-          createPattern() { return {}; },
-          isPointInPath() { return false; },
+        if (self._ctx2d) return self._ctx2d;
+        mix("2d:" + (self.width || 300) + "x" + (self.height || 150));
+        const st = { fillStyle: "#000000", strokeStyle: "#000000", font: "10px sans-serif", globalCompositeOperation: "source-over", textBaseline: "alphabetic", textAlign: "start", globalAlpha: 1, lineWidth: 1, shadowBlur: 0, shadowColor: "rgba(0,0,0,0)" };
+        const styleTag = (v) => (v && v._tag) ? v._tag : String(v);
+        const ctx = {
+          canvas: self,
+          get fillStyle() { return st.fillStyle; }, set fillStyle(v) { st.fillStyle = v; mix("fs:" + styleTag(v)); },
+          get strokeStyle() { return st.strokeStyle; }, set strokeStyle(v) { st.strokeStyle = v; mix("ss:" + styleTag(v)); },
+          get font() { return st.font; }, set font(v) { st.font = String(v); mix("f:" + st.font); },
+          get globalCompositeOperation() { return st.globalCompositeOperation; }, set globalCompositeOperation(v) { st.globalCompositeOperation = String(v); mix("gco:" + st.globalCompositeOperation); },
+          get textBaseline() { return st.textBaseline; }, set textBaseline(v) { st.textBaseline = String(v); mix("tb:" + st.textBaseline); },
+          get textAlign() { return st.textAlign; }, set textAlign(v) { st.textAlign = String(v); mix("ta:" + st.textAlign); },
+          get globalAlpha() { return st.globalAlpha; }, set globalAlpha(v) { st.globalAlpha = Number(v); mix("ga:" + st.globalAlpha); },
+          get lineWidth() { return st.lineWidth; }, set lineWidth(v) { st.lineWidth = Number(v); mix("lw:" + st.lineWidth); },
+          get shadowBlur() { return st.shadowBlur; }, set shadowBlur(v) { st.shadowBlur = Number(v); mix("sb:" + st.shadowBlur); },
+          get shadowColor() { return st.shadowColor; }, set shadowColor(v) { st.shadowColor = String(v); mix("sc:" + st.shadowColor); },
+          fillRect(x, y, w, h) { mix("fr:" + x + "," + y + "," + w + "," + h + ":" + styleTag(st.fillStyle)); },
+          strokeRect(x, y, w, h) { mix("sr:" + x + "," + y + "," + w + "," + h + ":" + styleTag(st.strokeStyle)); },
+          clearRect(x, y, w, h) { mix("cr:" + x + "," + y + "," + w + "," + h); },
+          fillText(t, x, y) { mix("ft:" + t + "@" + x + "," + y + ":" + st.font + ":" + styleTag(st.fillStyle)); },
+          strokeText(t, x, y) { mix("st:" + t + "@" + x + "," + y + ":" + st.font + ":" + styleTag(st.strokeStyle)); },
+          beginPath() { mix("bp"); }, closePath() { mix("cp"); },
+          moveTo(x, y) { mix("m:" + x + "," + y); }, lineTo(x, y) { mix("l:" + x + "," + y); },
+          arc(x, y, r, a, b, ccw) { mix("a:" + x + "," + y + "," + r + "," + a + "," + b + "," + (ccw ? 1 : 0)); },
+          ellipse(x, y, rx, ry, rot, a, b) { mix("el:" + x + "," + y + "," + rx + "," + ry + "," + rot + "," + a + "," + b); },
+          bezierCurveTo(a, b, c, d, e, f) { mix("bz:" + a + "," + b + "," + c + "," + d + "," + e + "," + f); },
+          quadraticCurveTo(a, b, c, d) { mix("qc:" + a + "," + b + "," + c + "," + d); },
+          fill(p) { mix("fl:" + (p && p._h ? p._h : styleTag(st.fillStyle))); },
+          stroke(p) { mix("sk:" + (p && p._h ? p._h : styleTag(st.strokeStyle))); },
+          clip() { mix("cl"); }, rect(x, y, w, h) { mix("rc:" + x + "," + y + "," + w + "," + h); },
+          save() {}, restore() {}, translate(x, y) { mix("tr:" + x + "," + y); }, rotate(a) { mix("rt:" + a); },
+          scale(x, y) { mix("sc:" + x + "," + y); }, transform(a, b, c, d, e, f) { mix("tf:" + a + "," + b + "," + c + "," + d + "," + e + "," + f); },
+          setTransform(a, b, c, d, e, f) { mix("stf:" + a + "," + b + "," + c + "," + d + "," + e + "," + f); },
+          drawImage(img, x, y) { mix("di:" + (img && img._cHash ? img._cHash : 1) + "," + x + "," + y); },
+          createLinearGradient(x0, y0, x1, y1) { const g = { _tag: "lg:" + x0 + "," + y0 + "," + x1 + "," + y1, addColorStop(o, c) { this._tag += "|" + o + "=" + c; } }; return g; },
+          createRadialGradient(x0, y0, r0, x1, y1, r1) { const g = { _tag: "rg:" + x0 + "," + y0 + "," + r0 + "," + x1 + "," + y1 + "," + r1, addColorStop(o, c) { this._tag += "|" + o + "=" + c; } }; return g; },
+          createPattern(img, rep) { return { _tag: "pat:" + (img && img._cHash ? img._cHash : 0) + ":" + (rep || "repeat") }; },
+          isPointInPath(x, y) { return ((self._cHash ^ (x | 0) ^ (y | 0)) & 1) === 0; },
           measureText(t) {
-            const w = String(t).length * 7.25;
-            return { width: w, actualBoundingBoxAscent: 10.5, actualBoundingBoxDescent: 3.0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, fontBoundingBoxAscent: 12.0, fontBoundingBoxDescent: 4.0 };
+            const str = String(t == null ? "" : t);
+            const fm = st.font.match(/([0-9.]+)\\s*(px|pt)/i);
+            const sz = fm ? (parseFloat(fm[1]) * (fm[2].toLowerCase() === "pt" ? 1.3333 : 1)) : 10;
+            const low = st.font.toLowerCase();
+            let k = 0.556;
+            if (low.includes("mono") || low.includes("courier") || low.includes("cousine")) k = 0.6001;
+            else if (low.includes("dejavu sans")) k = 0.618;
+            else if (low.includes("liberation sans") || low.includes("arimo") || low.includes("arial")) k = 0.542;
+            else if (low.includes("ubuntu")) k = 0.551;
+            else if (low.includes("roboto")) k = 0.531;
+            else if (low.includes("serif") || low.includes("times") || low.includes("georgia")) k = 0.514;
+            let w = 0;
+            for (let i = 0; i < str.length; i++) {
+              const cp = str.codePointAt(i);
+              if (cp > 0xFFFF) { w += sz * 1.15; i++; }
+              else if (cp === 32 || cp === 105 || cp === 108 || cp === 46 || cp === 44 || cp === 73) w += sz * k * 0.52;
+              else if (cp === 77 || cp === 87 || cp === 109 || cp === 119 || cp === 64) w += sz * k * 1.38;
+              else w += sz * k;
+            }
+            const asc = sz * 0.88, desc = sz * 0.22;
+            return { width: w, actualBoundingBoxAscent: asc, actualBoundingBoxDescent: desc, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, fontBoundingBoxAscent: sz * 0.96, fontBoundingBoxDescent: sz * 0.26 };
           },
           getImageData(x, y, w, h) {
             const W = Math.max(1, Math.min(w || 1, 512)), H = Math.max(1, Math.min(h || 1, 512));
             const d = new Uint8ClampedArray(W * H * 4);
-            for (let i = 0; i < d.length; i += 4) { d[i] = 120; d[i+1] = 180; d[i+2] = 210; d[i+3] = 255; }
+            let s = (self._cHash ^ ((x | 0) * 374761393) ^ ((y | 0) * 668265263)) >>> 0;
+            for (let i = 0; i < d.length; i += 4) {
+              s = (Math.imul(s ^ (s >>> 15), 0x85ebca6b) + 0x9e3779b9) >>> 0;
+              d[i] = s & 255; d[i+1] = (s >>> 8) & 255; d[i+2] = (s >>> 16) & 255; d[i+3] = 255;
+            }
             return { data: d, width: W, height: H };
           },
-          putImageData() {}
+          putImageData(im, x, y) { mix("pid:" + (im && im.width || 0) + "x" + (im && im.height || 0) + "@" + x + "," + y); }
         };
+        self._ctx2d = ctx;
+        return ctx;
       }
-      return {
+      if (type !== "webgl" && type !== "experimental-webgl" && type !== "webgl2") return null;
+      const isGl2 = type === "webgl2";
+      if (self._ctxGl) return self._ctxGl;
+      self._cHash = (isGl2 ? 0x517cc1b7 : 0x9e3779b9) ^ ((self.width | 0) << 16) ^ (self.height | 0);
+      const exts1 = ["ANGLE_instanced_arrays","EXT_blend_minmax","EXT_color_buffer_half_float","EXT_disjoint_timer_query","EXT_float_blend","EXT_frag_depth","EXT_shader_texture_lod","EXT_texture_compression_bptc","EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic","EXT_sRGB","KHR_parallel_shader_compile","OES_element_index_uint","OES_fbo_render_mipmap","OES_standard_derivatives","OES_texture_float","OES_texture_float_linear","OES_texture_half_float","OES_texture_half_float_linear","OES_vertex_array_object","WEBGL_color_buffer_float","WEBGL_compressed_texture_s3tc","WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info","WEBGL_debug_shaders","WEBGL_depth_texture","WEBGL_draw_buffers","WEBGL_lose_context"];
+      const exts2 = ["EXT_color_buffer_float","EXT_color_buffer_half_float","EXT_disjoint_timer_query_webgl2","EXT_float_blend","EXT_texture_compression_bptc","EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic","EXT_texture_norm16","KHR_parallel_shader_compile","OES_draw_buffers_indexed","OES_texture_float_linear","OVR_multiview2","WEBGL_clip_cull_distance","WEBGL_compressed_texture_s3tc","WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info","WEBGL_debug_shaders","WEBGL_lose_context","WEBGL_multi_draw","WEBGL_provoking_vertex"];
+      const gl = {
         canvas: self,
+        drawingBufferWidth: self.width || 300, drawingBufferHeight: self.height || 150,
         VENDOR: 0x1F00, RENDERER: 0x1F01, VERSION: 0x1F02, SHADING_LANGUAGE_VERSION: 0x8B8C,
         MAX_TEXTURE_SIZE: 0x0D33, MAX_VIEWPORT_DIMS: 0x0D3A, MAX_RENDERBUFFER_SIZE: 0x84E8,
         MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8B4D, MAX_VERTEX_ATTRIBS: 0x8869,
+        VERTEX_SHADER: 0x8B31, FRAGMENT_SHADER: 0x8B30, ARRAY_BUFFER: 0x8892, STATIC_DRAW: 0x88E4,
+        FLOAT: 0x1406, UNSIGNED_BYTE: 0x1401, RGBA: 0x1908, TRIANGLES: 0x0004, TRIANGLE_STRIP: 0x0005, COLOR_BUFFER_BIT: 0x4000,
+        LOW_FLOAT: 0x8DF0, MEDIUM_FLOAT: 0x8DF1, HIGH_FLOAT: 0x8DF2, LOW_INT: 0x8DF3, MEDIUM_INT: 0x8DF4, HIGH_INT: 0x8DF5,
         getParameter(p) {
           const maxTex = __cfg.webglMaxTex || 16384;
           if (p === 0x1F00) return "WebKit";
           if (p === 0x1F01) return "WebKit WebGL";
-          if (p === 0x1F02) return "WebGL 1.0 (OpenGL ES 2.0 Chromium)";
-          if (p === 0x8B8C) return "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)";
-          if (p === 0x9245) return __cfg.webglVendor || "Google Inc. (Google)";
-          if (p === 0x9246) return __cfg.webglRenderer || "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)";
-          if (p === 0x0D33) return maxTex;
+          if (p === 0x1F02) return isGl2 ? "WebGL 2.0 (OpenGL ES 3.0 Chromium)" : "WebGL 1.0 (OpenGL ES 2.0 Chromium)";
+          if (p === 0x8B8C) return isGl2 ? "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)" : "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)";
+          if (p === 0x9245) return __cfg.webglVendor || "Google Inc. (Intel)";
+          if (p === 0x9246) return __cfg.webglRenderer || "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)";
+          if (p === 0x0D33 || p === 0x84E8 || p === 0x851C) return maxTex;
           if (p === 0x0D3A) return new Int32Array([maxTex, maxTex]);
-          if (p === 0x8824) return 8;
+          if (p === 0x846E) return new Float32Array([1, 1]);
+          if (p === 0x846D) return new Float32Array([1, 1024]);
+          if (p === 0x8824 || p === 0x8CDF) return 8;
           if (p === 0x84FF) return 16;
-          if (p === 0x84E8) return maxTex;
-          if (p === 0x8869) return 16;
+          if (p === 0x8869 || p === 0x8872 || p === 0x8B4C || p === 0x8D57) return 16;
           if (p === 0x8B4D) return 32;
-          return maxTex;
+          if (p === 0x8DFB || p === 0x8DFD) return 4096;
+          if (p === 0x8DFC) return 31;
+          if (p === 0x0D52 || p === 0x0D53 || p === 0x0D54 || p === 0x0D55) return 8;
+          if (p === 0x0D56) return 24;
+          if (p === 0x0D57) return 0;
+          if (p === 0x80A9) return 4;
+          if (p === 0x80A8) return 1;
+          if (p === 0x8073 || p === 0x88FF) return 2048;
+          if (p === 0x8A2F) return 84;
+          if (p === 0x8A30) return 65536;
+          return 0;
         },
-        getSupportedExtensions() { return ["WEBGL_debug_renderer_info", "WEBGL_draw_buffers", "OES_texture_float", "EXT_texture_filter_anisotropic", "OES_vertex_array_object", "ANGLE_instanced_arrays"]; },
+        getSupportedExtensions() { return (isGl2 ? exts2 : exts1).slice(); },
         getExtension(n) {
           if (n === "WEBGL_debug_renderer_info") return { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 };
           if (n === "WEBGL_draw_buffers") return { MAX_DRAW_BUFFERS_WEBGL: 0x8824, MAX_COLOR_ATTACHMENTS_WEBGL: 0x8CDF };
           if (n === "EXT_texture_filter_anisotropic" || n === "WEBKIT_EXT_texture_filter_anisotropic") return { MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84FF, TEXTURE_MAX_ANISOTROPY_EXT: 0x84FE };
-          return null;
+          if (n === "WEBGL_debug_shaders") return { getTranslatedShaderSource() { return ""; } };
+          if (n === "WEBGL_lose_context") return { loseContext() {}, restoreContext() {} };
+          return (isGl2 ? exts2 : exts1).indexOf(n) >= 0 ? {} : null;
         },
-        getShaderPrecisionFormat() { return { rangeMin: 127, rangeMax: 127, precision: 23 }; },
-        getContextAttributes() { return { alpha: true, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: false }; },
-        createShader() { return {}; }, shaderSource() {}, compileShader() {},
+        getShaderPrecisionFormat(st, pt) {
+          if (pt === 0x8DF3 || pt === 0x8DF4 || pt === 0x8DF5) return { rangeMin: 31, rangeMax: 30, precision: 0 };
+          return { rangeMin: 127, rangeMax: 127, precision: 23 };
+        },
+        getContextAttributes() { return { alpha: true, antialias: true, depth: true, failIfMajorPerformanceCaveat: false, powerPreference: "default", premultipliedAlpha: true, preserveDrawingBuffer: false, stencil: false, desynchronized: false }; },
+        createShader(t) { mix("sh:" + t); return { _t: t }; },
+        shaderSource(sh, src) { mix("ss:" + String(src || "").slice(0, 128)); },
+        compileShader() {}, getShaderParameter() { return true; }, getShaderInfoLog() { return ""; },
         createProgram() { return {}; }, attachShader() {}, linkProgram() {}, useProgram() {},
-        createBuffer() { return {}; }, bindBuffer() {}, bufferData() {},
+        getProgramParameter() { return true; }, getProgramInfoLog() { return ""; },
+        createBuffer() { return {}; }, bindBuffer() {},
+        bufferData(t, d) { mix("bd:" + t + ":" + (d ? d.byteLength || d.length || 0 : 0)); },
         getAttribLocation() { return 0; }, enableVertexAttribArray() {}, vertexAttribPointer() {},
-        getUniformLocation() { return {}; }, uniform2f() {}, uniform4fv() {}, drawArrays() {},
-        viewport() {}, clearColor() {}, clear() {}, readPixels(x, y, w, h, f, t, arr) { if (arr) arr.fill(128); }
+        getUniformLocation(p, n) { return { _n: n }; },
+        uniform1f(l, v) { mix("u1:" + v); }, uniform2f(l, a, b) { mix("u2:" + a + "," + b); },
+        uniform3f(l, a, b, c) { mix("u3:" + a + "," + b + "," + c); },
+        uniform4fv(l, v) { mix("u4:" + (v ? v[0] : 0)); },
+        drawArrays(m, f, c) { mix("da:" + m + "," + f + "," + c); },
+        drawElements(m, c) { mix("de:" + m + "," + c); },
+        viewport(x, y, w, h) { mix("vp:" + x + "," + y + "," + w + "," + h); },
+        clearColor(r, g, b, a) { mix("cc:" + r + "," + g + "," + b + "," + a); },
+        clear(m) { mix("cl:" + m); }, finish() {}, flush() {},
+        readPixels(x, y, w, h, f, t, arr) {
+          if (!arr) return;
+          let s = (self._cHash ^ ((x | 0) * 374761393) ^ ((y | 0) * 668265263)) >>> 0;
+          for (let i = 0; i < arr.length; i += 4) {
+            s = (Math.imul(s ^ (s >>> 15), 0x85ebca6b) + 0x9e3779b9) >>> 0;
+            arr[i] = 16 + (s & 223); arr[i+1] = 16 + ((s >>> 8) & 223); arr[i+2] = 16 + ((s >>> 16) & 223); arr[i+3] = 255;
+          }
+        }
       };
+      self._ctxGl = gl;
+      return gl;
     }
-    toDataURL() { return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="; }
+    toDataURL() {
+      const bytes = __makePngBytes(this._cHash || (0x811c9dc5 ^ ((this.width | 0) << 16) ^ (this.height | 0)));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return "data:image/png;base64," + btoa(bin);
+    }
     get content() {
       if (this.tagName !== "TEMPLATE") return null;
       if (!this._content) this._content = __parseHtmlFragment(this._innerHTML || "");
@@ -962,10 +1083,26 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         cw.frames = cw;
         cw.parent = globalThis;
         cw.top = globalThis;
-        cw.navigator = navigator;
-        cw.screen = screen;
+        const mkRealmCtor = (name, parentProto) => {
+          let fn;
+          try { fn = cw.Function("return function " + name + "(){};")(); } catch (_) { fn = function() {}; }
+          try { fn.prototype = (cw.Object || Object).create(parentProto); fn.prototype.constructor = fn; } catch (_) {}
+          return fn;
+        };
+        cw.EventTarget = mkRealmCtor("EventTarget", EventTarget.prototype);
+        cw.Event = mkRealmCtor("Event", Event.prototype);
+        cw.Window = mkRealmCtor("Window", (globalThis.Window && globalThis.Window.prototype) || cw.EventTarget.prototype);
+        cw.Node = mkRealmCtor("Node", cw.EventTarget.prototype);
+        cw.Element = mkRealmCtor("Element", cw.Node.prototype);
+        cw.HTMLElement = mkRealmCtor("HTMLElement", cw.Element.prototype);
+        cw.HTMLIFrameElement = mkRealmCtor("HTMLIFrameElement", cw.HTMLElement.prototype);
+        cw.Document = mkRealmCtor("Document", cw.Node.prototype);
+        cw.HTMLDocument = mkRealmCtor("HTMLDocument", cw.Document.prototype);
+        try { const gp = Object.getPrototypeOf(cw); if (gp) Object.setPrototypeOf(gp, cw.Window.prototype); } catch (_) {}
+        cw.navigator = Object.assign((cw.Object || Object).create((cw.Object || Object).prototype), navigator);
+        cw.screen = Object.assign((cw.Object || Object).create((cw.Object || Object).prototype), screen);
         cw.location = location;
-        cw.performance = performance;
+        cw.performance = Object.assign((cw.Object || Object).create((cw.Object || Object).prototype), performance);
         cw.crypto = crypto;
         cw.Intl = Intl;
         cw.console = console;
@@ -982,12 +1119,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         cw.setTimeout = setTimeout;
         cw.clearTimeout = clearTimeout;
         cw.requestAnimationFrame = requestAnimationFrame;
-        cw.Window = globalThis.Window;
-        cw.Document = globalThis.Document;
-        cw.HTMLElement = HTMLElement;
-        cw.HTMLIFrameElement = HTMLIFrameElement;
-        cw.Element = Element;
-        cw.Node = Node;
         cw.addEventListener = function(t, fn) { self.contentDocument.addEventListener(t, fn); };
         cw.removeEventListener = function(t, fn) { self.contentDocument.removeEventListener(t, fn); };
         cw.postMessage = function(msg) { globalThis.dispatchEvent(new MessageEvent("message", { data: msg })); };
@@ -1001,6 +1132,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     constructor(id, domId) { super("template", id || "", domId || 0); }
     cloneNode(deep) {
       const c = new HTMLTemplateElement();
+      if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
+      if (this.id) c.id = this.id;
+      if (this.className) c.className = this.className;
       if (deep) c.innerHTML = this._innerHTML || "";
       return c;
     }
@@ -1049,11 +1183,26 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   DOMException.INDEX_SIZE_ERR = 1; DOMException.NOT_FOUND_ERR = 8; DOMException.NOT_SUPPORTED_ERR = 9;
   DOMException.INVALID_STATE_ERR = 11; DOMException.SYNTAX_ERR = 12; DOMException.SECURITY_ERR = 18;
   DOMException.NETWORK_ERR = 19; DOMException.ABORT_ERR = 20; DOMException.QUOTA_EXCEEDED_ERR = 22; DOMException.DATA_CLONE_ERR = 25;
+  const __perfObservers = [];
   class PerformanceObserver {
-    constructor(cb) { this._cb = cb; }
-    observe() {}
-    disconnect() {}
-    takeRecords() { return []; }
+    constructor(cb) { this._cb = cb; this._types = new Set(); this._records = []; }
+    observe(opts) {
+      if (!opts) return;
+      const types = Array.isArray(opts.entryTypes) ? opts.entryTypes : (opts.type ? [opts.type] : []);
+      for (const t of types) this._types.add(String(t));
+      if (__perfObservers.indexOf(this) < 0) __perfObservers.push(this);
+      if (opts.buffered && typeof this._cb === "function") {
+        const matched = [];
+        for (const t of this._types) { for (const e of performance.getEntriesByType(t)) matched.push(e); }
+        if (matched.length) {
+          const cb = this._cb;
+          const self = this;
+          queueMicrotask(() => { try { cb({ getEntries: () => matched.slice(), getEntriesByType: (t) => matched.filter(x => x.entryType === t), getEntriesByName: (n) => matched.filter(x => x.name === n) }, self); } catch (_) {} });
+        }
+      }
+    }
+    disconnect() { const i = __perfObservers.indexOf(this); if (i >= 0) __perfObservers.splice(i, 1); this._types.clear(); }
+    takeRecords() { return this._records.splice(0); }
   }
   PerformanceObserver.supportedEntryTypes = ["mark", "measure", "navigation", "resource", "paint", "longtask"];
   class ReadableStream {
@@ -1064,10 +1213,54 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     pipeThrough(t) { return t && t.readable ? t.readable : this; }
     tee() { return [this, new ReadableStream()]; }
   }
+  class Path2D {
+    constructor(p) { this._h = p && p._h ? p._h : 0x811c9dc5; if (typeof p === "string") this._mix(p); }
+    _mix(s) { let h = this._h >>> 0; const str = String(s); for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } this._h = h; }
+    moveTo(x, y) { this._mix("M" + x + "," + y); }
+    lineTo(x, y) { this._mix("L" + x + "," + y); }
+    arc(x, y, r, a, b) { this._mix("A" + x + "," + y + "," + r + "," + a + "," + b); }
+    bezierCurveTo(a, b, c, d, e, f) { this._mix("C" + a + "," + b + "," + c + "," + d + "," + e + "," + f); }
+    quadraticCurveTo(a, b, c, d) { this._mix("Q" + a + "," + b + "," + c + "," + d); }
+    rect(x, y, w, h) { this._mix("R" + x + "," + y + "," + w + "," + h); }
+    closePath() { this._mix("Z"); }
+    addPath(p) { if (p && p._h) this._mix(p._h); }
+  }
+  function __makePngBytes(hash) {
+    const w = 4, h = 4;
+    const raw = [];
+    let s = (hash >>> 0) || 0x12345678;
+    for (let y = 0; y < h; y++) {
+      raw.push(0);
+      for (let x = 0; x < w; x++) {
+        s = (Math.imul(s ^ (s >>> 15), 0x85ebca6b) + 0x9e3779b9) >>> 0;
+        raw.push(s & 255, (s >>> 8) & 255, (s >>> 16) & 255, 255);
+      }
+    }
+    let a = 1, b = 0;
+    for (let i = 0; i < raw.length; i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; }
+    const adler = ((b << 16) | a) >>> 0;
+    const len = raw.length, nlen = (~len) & 0xFFFF;
+    const zlib = [0x78, 0x01, 0x01, len & 255, (len >>> 8) & 255, nlen & 255, (nlen >>> 8) & 255, ...raw, (adler >>> 24) & 255, (adler >>> 16) & 255, (adler >>> 8) & 255, adler & 255];
+    const crc32 = (arr) => {
+      let c = 0xFFFFFFFF;
+      for (let i = 0; i < arr.length; i++) { c ^= arr[i]; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); }
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    };
+    const u32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+    const chunk = (type, data) => {
+      const tb = [type.charCodeAt(0), type.charCodeAt(1), type.charCodeAt(2), type.charCodeAt(3)];
+      const body = tb.concat(data);
+      return u32(data.length).concat(body, u32(crc32(body)));
+    };
+    const ihdr = u32(w).concat(u32(h), [8, 6, 0, 0, 0]);
+    return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10].concat(chunk("IHDR", ihdr), chunk("IDAT", zlib), chunk("IEND", [])));
+  }
   class OffscreenCanvas {
-    constructor(w, h) { this.width = w || 300; this.height = h || 150; }
-    getContext(t) { return new Element("CANVAS", "", 0).getContext(t); }
-    convertToBlob() { return Promise.resolve(new Blob([], { type: "image/png" })); }
+    constructor(w, h) { this._el = new Element("CANVAS", "", 0); this._el.width = w || 300; this._el.height = h || 150; }
+    get width() { return this._el.width; } set width(v) { this._el.width = v; }
+    get height() { return this._el.height; } set height(v) { this._el.height = v; }
+    getContext(t) { return this._el.getContext(t); }
+    convertToBlob(opts) { return Promise.resolve(new Blob([__makePngBytes(this._el._cHash || 0x811c9dc5)], { type: (opts && opts.type) || "image/png" })); }
   }
   class Range {
     constructor() { this.startContainer = null; this.endContainer = null; this.startOffset = 0; this.endOffset = 0; this.collapsed = true; }
@@ -1100,6 +1293,20 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return f;
     }
     append(...nodes) { for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n); }
+    getElementById(id) {
+      const target = String(id);
+      const walk = (n) => {
+        for (const c of (n.childNodes || [])) {
+          if (c.nodeType === 1) {
+            if (c.id === target) return c;
+            const r = walk(c);
+            if (r) return r;
+          }
+        }
+        return null;
+      };
+      return walk(this);
+    }
     querySelector(s) { return this.querySelectorAll(s)[0] || null; }
     querySelectorAll(s) {
       const out = [];
@@ -1180,7 +1387,22 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       stack[stack.length - 1].appendChild(el);
       if (!selfClose && !__voidTags.has(upTag)) {
         if (upTag === "TEMPLATE") {
-          const endT = s.toLowerCase().indexOf("</template>", i);
+          const lowS = s.toLowerCase();
+          let depth = 1, pos = i, endT = -1;
+          while (depth > 0 && pos < lowS.length) {
+            const nextOpen = lowS.indexOf("<template", pos);
+            const nextClose = lowS.indexOf("</template>", pos);
+            if (nextClose < 0) break;
+            if (nextOpen >= 0 && nextOpen < nextClose) {
+              const chAfter = lowS[nextOpen + 9];
+              if (!chAfter || chAfter === ">" || chAfter === " " || chAfter === "\\t" || chAfter === "\\n" || chAfter === "/") depth++;
+              pos = nextOpen + 9;
+            } else {
+              depth--;
+              if (depth === 0) { endT = nextClose; break; }
+              pos = nextClose + 11;
+            }
+          }
           if (endT >= 0) {
             el._innerHTML = s.slice(i, endT);
             el._content = __parseHtmlFragment(el._innerHTML);
@@ -1371,7 +1593,36 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     activeElement: __body,
     adoptedStyleSheets: [],
     hasFocus() { return true; },
-    fonts: { ready: Promise.resolve(), load() { return Promise.resolve([]); }, check() { return true; }, has() { return false; }, add() {}, delete() {}, clear() {}, forEach() {}, values() { return [][Symbol.iterator](); }, entries() { return [][Symbol.iterator](); }, [Symbol.iterator]() { return [][Symbol.iterator](); }, status: "loaded", size: 8 }
+    fonts: (() => {
+      const linuxFonts = new Set(["dejavu sans","dejavu serif","dejavu sans mono","liberation sans","liberation serif","liberation mono","ubuntu","ubuntu mono","noto sans","noto serif","noto color emoji","roboto","arimo","cousine","droid sans mono","freesans","freeserif","freemono","opensymbol","source code pro","cantarell","sans-serif","serif","monospace","system-ui","arial","helvetica","times new roman","courier new","verdana","georgia"]);
+      const added = new Set();
+      const matchFont = (q) => {
+        const s = String(q || "").toLowerCase();
+        const parts = s.replace(/^[^"']*?(?:\\d+(?:\\.\\d+)?(?:px|pt|em|rem|%)\\s*)/, "").split(",");
+        for (const p of parts) {
+          const fam = p.trim().replace(/^["']|["']$$/g, "");
+          if (fam && (linuxFonts.has(fam) || added.has(fam))) return true;
+        }
+        return false;
+      };
+      const fs = Object.assign(new EventTarget(), {
+        status: "loaded",
+        onloading: null, onloadingdone: null, onloadingerror: null,
+        get size() { return 8 + added.size; },
+        check(f) { return matchFont(f); },
+        load(f) { return Promise.resolve(matchFont(f) ? [new FontFace(String(f || "sans-serif"), "")] : []); },
+        has(ff) { return !!(ff && (added.has(String(ff.family || "").toLowerCase()) || linuxFonts.has(String(ff.family || "").toLowerCase()))); },
+        add(ff) { if (ff && ff.family) added.add(String(ff.family).toLowerCase()); return this; },
+        delete(ff) { return !!(ff && added.delete(String(ff.family || "").toLowerCase())); },
+        clear() { added.clear(); },
+        forEach(cb, ta) { let i = 0; for (const f of linuxFonts) cb.call(ta, new FontFace(f, ""), i++, this); },
+        values() { return Array.from(linuxFonts).map(f => new FontFace(f, ""))[Symbol.iterator](); },
+        entries() { return Array.from(linuxFonts).map(f => { const ff = new FontFace(f, ""); return [ff, ff]; })[Symbol.iterator](); },
+        [Symbol.iterator]() { return this.values(); }
+      });
+      fs.ready = Promise.resolve(fs);
+      return fs;
+    })()
   });
   function __mkCol(arr) { const c = new HTMLCollection(); for (let i = 0; i < arr.length; i++) c.push(arr[i]); return c; }
   Object.defineProperties(document, {
@@ -1497,11 +1748,31 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       };
     })(),
     connection: (() => { function NetworkInformation() {} NetworkInformation.prototype = Object.assign(Object.create(EventTarget.prototype), { effectiveType: "4g", rtt: 50, downlink: 10, downlinkMax: Infinity, type: "ethernet", saveData: false, onchange: null }); globalThis.NetworkInformation = NetworkInformation; return new NetworkInformation(); })(),
-    permissions: { query() { return Promise.resolve({ state: "prompt", onchange: null }); } },
+    permissions: {
+      query(desc) {
+        const name = desc && desc.name ? String(desc.name) : "";
+        const granted = name === "midi" || name === "clipboard-write" || name === "background-sync" || name === "accelerometer" || name === "gyroscope" || name === "magnetometer";
+        const st = Object.assign(new EventTarget(), { name, state: granted ? "granted" : "prompt", onchange: null });
+        return Promise.resolve(st);
+      }
+    },
     storage: { estimate() { return Promise.resolve({ quota: 1073741824, usage: 0 }); } },
     mediaDevices: { enumerateDevices() { return Promise.resolve([]); } },
     getBattery() { return Promise.resolve({ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 }); },
-    sendBeacon() { return true; },
+    sendBeacon(url, data) {
+      if (!url) return false;
+      __state.beaconCount = (__state.beaconCount || 0) + 1;
+      if (__state.beaconCount > 6) return true;
+      let body = "", contentType = "text/plain;charset=UTF-8";
+      if (data instanceof FormData) { const mp = __serializeFormData(data); body = mp.body; contentType = mp.contentType; }
+      else if (data instanceof URLSearchParams) { body = data.toString(); contentType = "application/x-www-form-urlencoded;charset=UTF-8"; }
+      else if (data instanceof Blob) { body = __utf8BytesToStr(data._bytes); contentType = data.type || "application/octet-stream"; }
+      else if (ArrayBuffer.isView(data)) { body = __utf8BytesToStr(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); contentType = "application/octet-stream"; }
+      else if (data != null) { body = String(data); }
+      const id = __state.nextHttpId++;
+      __state.httpReqs.push({ id, method: "__BEACON_POST__", url: String(url), body, contentType });
+      return true;
+    },
     canShare(data) { return !!(data && typeof data === "object" && (data.url || data.text || data.title || (Array.isArray(data.files) && data.files.length > 0))); },
     share(data) { return Promise.resolve(); },
     serviceWorker: {
@@ -1586,12 +1857,45 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   };
 
   const __t0 = __hostNowMs();
+  let __lastPerfNow = 0.0;
+  const __perfEntries = [];
+  const __navEntry = {
+    name: location.href, entryType: "navigation", startTime: 0, duration: 142.4,
+    initiatorType: "navigation", nextHopProtocol: "h2",
+    redirectStart: 0, redirectEnd: 0, fetchStart: 1.2, domainLookupStart: 2.1, domainLookupEnd: 14.3,
+    connectStart: 14.3, secureConnectionStart: 24.8, connectEnd: 46.2,
+    requestStart: 46.5, responseStart: 94.1, responseEnd: 112.8,
+    domInteractive: 128.5, domContentLoadedEventStart: 132.0, domContentLoadedEventEnd: 134.2,
+    domComplete: 141.9, loadEventStart: 142.0, loadEventEnd: 142.4,
+    type: "navigate", redirectCount: 0, transferSize: 18420, encodedBodySize: 18120, decodedBodySize: 64200
+  };
+  const __paintEntries = [
+    { name: "first-paint", entryType: "paint", startTime: 118.4, duration: 0 },
+    { name: "first-contentful-paint", entryType: "paint", startTime: 121.6, duration: 0 }
+  ];
   const performance = {
     timeOrigin: __t0,
-    now() { return Math.max(0, __hostNowMs() - __t0); },
-    timing: { navigationStart: Math.floor(__t0) },
+    now() {
+      const raw = Math.max(0, __hostNowMs() - __t0);
+      __lastPerfNow = raw > __lastPerfNow ? raw : (__lastPerfNow + 0.005);
+      return __lastPerfNow;
+    },
+    timing: {
+      navigationStart: Math.floor(__t0), fetchStart: Math.floor(__t0) + 1,
+      domainLookupStart: Math.floor(__t0) + 2, domainLookupEnd: Math.floor(__t0) + 14,
+      connectStart: Math.floor(__t0) + 14, secureConnectionStart: Math.floor(__t0) + 25, connectEnd: Math.floor(__t0) + 46,
+      requestStart: Math.floor(__t0) + 47, responseStart: Math.floor(__t0) + 94, responseEnd: Math.floor(__t0) + 113,
+      domLoading: Math.floor(__t0) + 114, domInteractive: Math.floor(__t0) + 129,
+      domContentLoadedEventStart: Math.floor(__t0) + 132, domContentLoadedEventEnd: Math.floor(__t0) + 134,
+      domComplete: Math.floor(__t0) + 142, loadEventStart: Math.floor(__t0) + 142, loadEventEnd: Math.floor(__t0) + 142
+    },
     memory: { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 10485760, usedJSHeapSize: 5242880 },
-    mark() {}, measure() {}, getEntries() { return []; }, getEntriesByType() { return []; }, getEntriesByName() { return []; }
+    mark(n) { __perfEntries.push({ name: String(n), entryType: "mark", startTime: this.now(), duration: 0 }); },
+    measure(n) { __perfEntries.push({ name: String(n), entryType: "measure", startTime: this.now(), duration: 0.1 }); },
+    clearMarks() {}, clearMeasures() {},
+    getEntries() { return [__navEntry, ...__paintEntries, ...__perfEntries]; },
+    getEntriesByType(t) { return this.getEntries().filter(e => e.entryType === String(t)); },
+    getEntriesByName(n) { return this.getEntries().filter(e => e.name === String(n)); }
   };
 
   const tz = __cfg.tz || "America/Los_Angeles";
@@ -1611,25 +1915,119 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   };
   for (const ik of Object.keys(Intl)) { Intl[ik].supportedLocalesOf = function(l) { return Array.isArray(l) ? l.slice() : (l ? [String(l)] : [loc]); }; }
 
-  function OfflineAudioContext(ch, len, sr) {
-    this.destination = {};
-    this.currentTime = 0;
-    this.sampleRate = sr || 44100;
-    this.createOscillator = () => ({ type: "triangle", frequency: { value: 10000, setValueAtTime() {} }, connect() {}, start() {}, stop() {} });
-    this.createDynamicsCompressor = () => ({ threshold: { value: -50, setValueAtTime() {} }, knee: { value: 40, setValueAtTime() {} }, ratio: { value: 12, setValueAtTime() {} }, reduction: -20, attack: { value: 0, setValueAtTime() {} }, release: { value: 0.25, setValueAtTime() {} }, connect() {} });
-    this.createBiquadFilter = () => ({ type: "lowpass", frequency: { value: 350, setValueAtTime() {} }, Q: { value: 1, setValueAtTime() {} }, gain: { value: 0, setValueAtTime() {} }, connect() {} });
-    this.createAnalyser = () => ({ fftSize: 2048, frequencyBinCount: 1024, connect() {}, getFloatFrequencyData(a) { for (let i = 0; i < a.length; i++) a[i] = -50.0; }, getByteFrequencyData(a) { a.fill(128); } });
-    this.createGain = () => ({ gain: { value: 1, setValueAtTime() {} }, connect() {} });
-    this.startRendering = () => {
-      const buf = new Float32Array(len || 4500);
-      for (let i = 0; i < buf.length; i++) buf[i] = Math.sin(i * 0.0123) * 0.5;
-      const rendered = { length: buf.length, numberOfChannels: ch || 1, sampleRate: sr || 44100, getChannelData() { return buf; } };
-      if (typeof this.oncomplete === "function") {
-        const cb = this.oncomplete;
-        setTimeout(() => cb({ renderedBuffer: rendered }), 0);
+  function __mkAudioParam(v) {
+    return { value: v, defaultValue: v, minValue: -3.4e38, maxValue: 3.4e38, setValueAtTime(x) { this.value = Number(x); return this; }, linearRampToValueAtTime(x) { this.value = Number(x); return this; }, exponentialRampToValueAtTime(x) { this.value = Number(x); return this; }, setTargetAtTime(x) { this.value = Number(x); return this; }, cancelScheduledValues() { return this; } };
+  }
+  class AudioBuffer {
+    constructor(opts) {
+      const o = opts || {};
+      this.length = o.length || 1;
+      this.numberOfChannels = o.numberOfChannels || 1;
+      this.sampleRate = o.sampleRate || 44100;
+      this.duration = this.length / this.sampleRate;
+      this._data = o._data instanceof Float32Array ? o._data : new Float32Array(this.length);
+    }
+    getChannelData(ch) { return this._data; }
+    copyFromChannel(dst, chIdx, start) {
+      const off = start || 0;
+      for (let i = 0; i < dst.length && off + i < this._data.length; i++) dst[i] = this._data[off + i];
+    }
+    copyToChannel(src, chIdx, start) {
+      const off = start || 0;
+      for (let i = 0; i < src.length && off + i < this._data.length; i++) this._data[off + i] = src[i];
+    }
+  }
+  class BaseAudioContext extends EventTarget {}
+  class AnalyserNode {}
+  class DynamicsCompressorNode {}
+  class OscillatorNode {}
+  class GainNode {}
+  class BiquadFilterNode {}
+  class OfflineAudioContext extends BaseAudioContext {
+    constructor(ch, len, sr) {
+      super();
+      this.destination = { maxChannelCount: 2, channelCount: ch || 2, numberOfInputs: 1, numberOfOutputs: 0, connect() {}, disconnect() {} };
+      this.currentTime = 0;
+      this.sampleRate = sr || 44100;
+      this.length = len || 5000;
+      this.baseLatency = 0.01;
+      this.outputLatency = 0.0;
+      this.state = "suspended";
+      this.listener = {};
+      this.oncomplete = null;
+      this._oscFreq = 10000;
+      this._compThresh = -50;
+      this._compRatio = 12;
+      this._ch = ch || 1;
+    }
+    createOscillator() {
+      const self = this;
+      const freq = __mkAudioParam(10000);
+      const origSet = freq.setValueAtTime.bind(freq);
+      freq.setValueAtTime = (x) => { self._oscFreq = Number(x) || 10000; return origSet(x); };
+      return { type: "triangle", frequency: freq, detune: __mkAudioParam(0), connect(d) { return d; }, disconnect() {}, start() {}, stop() {} };
+    }
+    createDynamicsCompressor() {
+      const self = this;
+      const thresh = __mkAudioParam(-50);
+      const ratio = __mkAudioParam(12);
+      return {
+        threshold: thresh, knee: __mkAudioParam(40), ratio: ratio,
+        reduction: -20.052837371826172,
+        attack: __mkAudioParam(0), release: __mkAudioParam(0.25),
+        connect(d) { self._compThresh = thresh.value; self._compRatio = ratio.value; return d; }, disconnect() {}
+      };
+    }
+    createBiquadFilter() { return { type: "lowpass", frequency: __mkAudioParam(350), Q: __mkAudioParam(1), gain: __mkAudioParam(0), connect(d) { return d; }, disconnect() {} }; }
+    createAnalyser() {
+      return {
+        fftSize: 2048, frequencyBinCount: 1024, minDecibels: -100, maxDecibels: -30, smoothingTimeConstant: 0.8,
+        connect(d) { return d; }, disconnect() {},
+        getFloatFrequencyData(a) { if (!a) return; for (let i = 0; i < a.length; i++) a[i] = -96.5 + Math.sin(i * 0.047) * 24.3 + Math.cos(i * 0.13) * 8.1; },
+        getByteFrequencyData(a) { if (!a) return; for (let i = 0; i < a.length; i++) a[i] = Math.max(0, Math.min(255, Math.round(64 + Math.sin(i * 0.047) * 55 + Math.cos(i * 0.13) * 20))); },
+        getFloatTimeDomainData(a) { if (!a) return; for (let i = 0; i < a.length; i++) a[i] = Math.sin(i * 0.0231) * 0.3125; },
+        getByteTimeDomainData(a) { if (!a) return; for (let i = 0; i < a.length; i++) a[i] = Math.max(0, Math.min(255, Math.round(128 + Math.sin(i * 0.0231) * 40))); }
+      };
+    }
+    createGain() { return { gain: __mkAudioParam(1), connect(d) { return d; }, disconnect() {} }; }
+    createBuffer(c, l, sr) {
+      const n = l || 1, data = new Float32Array(n);
+      return {
+        length: n, numberOfChannels: c || 1, sampleRate: sr || this.sampleRate, duration: n / (sr || this.sampleRate),
+        getChannelData() { return data; },
+        copyFromChannel(dst, chIdx, start) { const off = start || 0; for (let i = 0; i < dst.length && off + i < data.length; i++) dst[i] = data[off + i]; },
+        copyToChannel(src, chIdx, start) { const off = start || 0; for (let i = 0; i < src.length && off + i < data.length; i++) data[off + i] = src[i]; }
+      };
+    }
+    createBufferSource() { return { buffer: null, loop: false, playbackRate: __mkAudioParam(1), connect(d) { return d; }, disconnect() {}, start() {}, stop() {} }; }
+    resume() { this.state = "running"; return Promise.resolve(); }
+    suspend() { this.state = "suspended"; return Promise.resolve(); }
+    close() { this.state = "closed"; return Promise.resolve(); }
+    startRendering() {
+      const n = this.length || 5000;
+      const buf = new Float32Array(n);
+      const step = (this._oscFreq / this.sampleRate) * 2.0;
+      const gain = 1.0 / Math.max(1.0, Math.abs(this._compRatio || 12) * 0.12);
+      for (let i = 0; i < n; i++) {
+        const ph = (i * step) % 2.0;
+        const tri = ph < 1.0 ? (2.0 * ph - 1.0) : (3.0 - 2.0 * ph);
+        const env = 1.0 - Math.exp(-i / 180.0);
+        buf[i] = Math.tanh(tri * env * 1.15) * gain;
       }
+      const rendered = new AudioBuffer({ length: n, numberOfChannels: this._ch || 1, sampleRate: this.sampleRate, _data: buf });
+      this.state = "closed";
+      const ev = new Event("complete");
+      ev.renderedBuffer = rendered;
+      const self = this;
+      setTimeout(() => {
+        if (typeof self.oncomplete === "function") { try { self.oncomplete(ev); } catch (_) {} }
+        self.dispatchEvent(ev);
+      }, 0);
       return Promise.resolve(rendered);
-    };
+    }
+  }
+  class AudioContext extends OfflineAudioContext {
+    constructor(opts) { super(2, 48000, (opts && opts.sampleRate) || 48000); this.state = "running"; }
   }
 
   function __strToUtf8Bytes(str) {
@@ -2107,7 +2505,34 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const customElements = new CustomElementRegistry();
   const __blobUrls = new Map();
   let __nextBlobUrlId = 1;
-  class FontFace { constructor(f, s, d) { this.family = f; this.status = "loaded"; this.loaded = Promise.resolve(this); } load() { return Promise.resolve(this); } }
+  const __linuxDesktopFonts = new Set(["dejavu sans","dejavu serif","dejavu sans mono","liberation sans","liberation serif","liberation mono","ubuntu","ubuntu mono","noto sans","noto serif","noto color emoji","roboto","arimo","cousine","droid sans mono","freesans","freeserif","freemono","opensymbol","source code pro","cantarell","sans-serif","serif","monospace","system-ui","arial","helvetica","times new roman","courier new","verdana","georgia"]);
+  class FontFace {
+    constructor(f, s, d) {
+      this.family = String(f || "");
+      this._src = String(s || "");
+      const opt = d || {};
+      this.style = opt.style || "normal";
+      this.weight = opt.weight || "normal";
+      this.stretch = opt.stretch || "normal";
+      this.unicodeRange = opt.unicodeRange || "U+0-10FFFF";
+      this.variant = opt.variant || "normal";
+      this.featureSettings = opt.featureSettings || "normal";
+      const lm = this._src.match(/local\\(\\s*["']?([^"')]+)['"]?\\s*\\)/i);
+      const localName = lm ? lm[1].trim().toLowerCase() : "";
+      this._localMissing = !!(localName && !__linuxDesktopFonts.has(localName));
+      this.status = this._localMissing ? "unloaded" : "loaded";
+      this.loaded = this._localMissing ? Promise.reject(new DOMException("Font not found", "NetworkError")) : Promise.resolve(this);
+      if (this._localMissing) this.loaded.catch(() => {});
+    }
+    load() {
+      if (this._localMissing) {
+        this.status = "error";
+        return Promise.reject(new DOMException("Font not found", "NetworkError"));
+      }
+      this.status = "loaded";
+      return Promise.resolve(this);
+    }
+  }
   class URL {
     constructor(u, b) {
       const p = __parseUrl(u, b || location.href);
@@ -2169,15 +2594,27 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     return out;
   }
 
+  let __timerDepth = 0;
+  let __rafTs = 0.0;
   function setTimeout(fn, ms) {
     const id = __state.nextTimerId++;
-    if (typeof fn === "function") __state.timers.push({ id, fn, delay: Number(ms) || 0, cleared: false });
+    const rawDelay = Math.max(0, Number(ms) || 0);
+    const delay = (__timerDepth >= 5 && rawDelay < 4) ? 4 : rawDelay;
+    if (typeof fn === "function") {
+      const wrapped = () => { __timerDepth++; try { fn(); } finally { __timerDepth--; } };
+      __state.timers.push({ id, fn: wrapped, delay, cleared: false });
+    }
     return id;
   }
   function clearTimeout(id) { for (const t of __state.timers) if (t.id === id) t.cleared = true; }
   function setInterval(fn, ms) { return setTimeout(fn, ms); }
   function clearInterval(id) { clearTimeout(id); }
-  function requestAnimationFrame(fn) { return setTimeout(() => fn(performance.now()), 0); }
+  function requestAnimationFrame(fn) {
+    return setTimeout(() => {
+      __rafTs = Math.max(__rafTs + 16.6666667, performance.now());
+      fn(__rafTs);
+    }, 16);
+  }
   function requestIdleCallback(fn) { return setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 0); }
   function cancelIdleCallback(id) { clearTimeout(id); }
   const queueMicrotask = typeof globalThis.queueMicrotask === "function" ? globalThis.queueMicrotask : (fn) => Promise.resolve().then(fn);
@@ -2716,7 +3153,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     ServiceWorkerRegistration: (function(){ function ServiceWorkerRegistration(){ this.index = new (globalThis.ContentIndex || Object)(); } Object.defineProperty(ServiceWorkerRegistration.prototype, "index", { get(){ if (!this._ci) this._ci = new (globalThis.ContentIndex || Object)(); return this._ci; }, enumerable: true, configurable: true }); return ServiceWorkerRegistration; })(),
     SVGElement: Element, PluginArray: function PluginArray() {}, MimeTypeArray: function MimeTypeArray() {}, Crypto: function Crypto() {}, SubtleCrypto: function SubtleCrypto() {}, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; return HTMLDocument; })(), Navigator: function Navigator() {}, Screen: function Screen() {}, History: function History() {}, Location: function Location() {},
     URL, URLSearchParams, atob, btoa,
-    OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext: OfflineAudioContext, webkitAudioContext: OfflineAudioContext,
+    AudioBuffer, BaseAudioContext, AnalyserNode, DynamicsCompressorNode, OscillatorNode, GainNode, BiquadFilterNode, OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext, webkitAudioContext: AudioContext, Path2D,
     MutationObserver, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
     NodeFilter, MessageChannel, MessagePort, customElements, ShadowRoot: DocumentFragment,
     DOMParser: class DOMParser {
@@ -2749,7 +3186,30 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     })(),
     AbortController: function() { this.signal = new globalThis.AbortSignal(); this.abort = (r) => { if (this.signal.aborted) return; this.signal.aborted = true; this.signal.reason = r !== undefined ? r : new DOMException("The operation was aborted.", "AbortError"); this.signal.dispatchEvent(new Event("abort")); }; },
     Blob, File, FileReader, FormData,
-    Image: function() { return new Element("IMG", "", 0); },
+    Image: function(w, h) {
+      const el = new HTMLElement("IMG", "", 0);
+      if (w) el.width = Number(w) || 0;
+      if (h) el.height = Number(h) || 0;
+      Object.defineProperty(el, "src", {
+        get() { return el._attrs.src || ""; },
+        set(v) {
+          const u = String(v == null ? "" : v);
+          el._attrs.src = u;
+          if (/^https?:\\/\\//i.test(u) && (__state.imgBeaconCount || 0) < 4) {
+            __state.imgBeaconCount = (__state.imgBeaconCount || 0) + 1;
+            const id = __state.nextHttpId++;
+            __state.httpReqs.push({ id, method: "__BEACON_GET__", url: u, body: "", contentType: "" });
+          }
+          queueMicrotask(() => {
+            const ev = new Event("load");
+            if (typeof el.onload === "function") { try { el.onload(ev); } catch (_) {} }
+            el.dispatchEvent(ev);
+          });
+        },
+        enumerable: true, configurable: true
+      });
+      return el;
+    },
     TextEncoder: function() { this.encode = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; }; },
     TextDecoder: function() { this.decode = b => { const a = new Uint8Array(b.buffer || b); let s = ""; for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return s; }; },
     CSS: { supports() { return true; } }, CSSStyleSheet, Range,

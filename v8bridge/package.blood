@@ -1,6 +1,6 @@
 Package {
     name: "v8bridge"
-    version: "0.23.0"
+    version: "0.24.0"
     ffi: Ffi {}
     deps: [
         Dep { name: "v8", allow_ffi: true }

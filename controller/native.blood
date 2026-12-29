@@ -826,10 +826,12 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
 
 fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
+    let svg_reqs: u64 = 0
+    let beacon_reqs: u64 = 0
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
-        if round >= 48 || total_reqs >= 96 { break }
-        let drain_cap_ms: u64 = if total_reqs > 0 { 7500 } else { 4500 }
+        if round >= 24 || total_reqs >= 48 { break }
+        let drain_cap_ms: u64 = if total_reqs > 0 { 3500 } else { 2800 }
         if (std.perf.now_ns() - t0) / 1_000_000 > drain_cap_ms { break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
@@ -840,7 +842,9 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         let reqs = v8bridge.v8_session_take_http_reqs(sess)
         if reqs.is_empty() { break }
         loop (pi: u64 = 0) {
-            if pi >= reqs.len() || total_reqs >= 96 { break }
+            if pi >= reqs.len() || total_reqs >= 48 { break }
+            let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+            if elapsed_ms > drain_cap_ms { break }
             let req = reqs[pi]
             total_reqs += 1
             let resolved = engine.resolve_url(page_url, req.url)
@@ -859,7 +863,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 for su in seen_scripts { if su == target_u { already_ran = true; break } }
                 if already_ran {
                     v8bridge.v8_session_resolve_script(sess, req.id, true, target_u, "")
-                } else if (std.perf.now_ns() - t0) / 1_000_000 < 3500 {
+                } else if elapsed_ms < 2500 {
                     seen_scripts.push(target_u.clone())
                     let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
@@ -869,7 +873,19 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 } else {
                     v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
                 }
+            } else if req.method == "__BEACON_POST__" || req.method == "__BEACON_GET__" {
+                if beacon_reqs < 6 && elapsed_ms < 1500 {
+                    beacon_reqs += 1
+                    let http_m = if req.method == "__BEACON_POST__" { "POST" } else { "GET" }
+                    let res = native_http_request(mut s, http_m, target_u, req_hdrs, req.body, page_url)
+                    if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] beacon ${http_m} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
+                    engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+                }
+            } else if target_u.ends_with(".svg") && (svg_reqs >= 6 || elapsed_ms > 1200) {
+                if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] svg-cap skip ${target_u}") }
+                v8bridge.v8_session_resolve_http(sess, req.id, true, 200, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
             } else {
+                if target_u.ends_with(".svg") { svg_reqs += 1 }
                 let res = native_http_request(mut s, req.method, target_u, req_hdrs, req.body, page_url)
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] http ${req.method} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
@@ -877,7 +893,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             }
             continue(pi + 1)
         }
-        v8bridge.v8_session_drain_event_loop(mut sess, false, 96)
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
         continue(round + 1)
     }
 }
@@ -1029,9 +1045,9 @@ fn native_run_v8blood_page(
         continue(ai + 1)
     }
     // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
-    v8bridge.v8_session_drain_event_loop(mut sess, true, 64)
+    v8bridge.v8_session_drain_event_loop(mut sess, true, 32)
     native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0)
-    v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
+    v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
 
     // Sync document.cookie writes into s.cookie_jar
     let js_cookies = v8bridge.v8_session_take_cookies(sess)

@@ -6,7 +6,7 @@
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
 [![Binary](https://img.shields.io/badge/binary-9.6%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.4%20MB-brightgreen)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.5%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,10 +26,10 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 9.6 MB Linux x86-64 binary, ~4.4 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.6 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  319 ms median across the 40-site suite (31 PASS / 3 PARTIAL / 6 FAIL, zero environment variables; fresh-profile rerun 31/3/6, median 318 ms); local extraction of 12,000 rows in ~4 ms.
+  298 ms median across the 40-site suite (32 PASS / 2 PARTIAL / 6 FAIL, zero environment variables; fresh-profile rerun 30/2/8, median 325 ms); local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -251,14 +251,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,619,864 B (9.6 MB) |
-| Idle RAM (PSS) | 4,244–4,412 KB (~4.4 MB) zero-env `doctor`; ~6,400 KB after 12k-row `bench`; 40-site suite-end ~71,400 KB |
+| Binary | 9,652,632 B (9.7 MB) |
+| Idle RAM (PSS) | 4,497–4,607 KB (~4.5 MB) zero-env `doctor`; ~6,700 KB after 12k-row `bench`; 40-site suite-end ~71,100 KB |
 | MCP tools | 78 |
-| Native 40-site suite (zero env vars) | 31 PASS / 3 PARTIAL / 6 FAIL, median 319 ms, p95 8,272 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 31/3/6, median 318 ms, p95 7,900 ms) |
+| Native 40-site suite (zero env vars) | 32 PASS / 2 PARTIAL / 6 FAIL, median 298 ms, p95 3,499 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 30/2/8, median 325 ms, p95 7,802 ms) |
 | Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` and Chrome 134 header order over the pooled Chrome-cohort H2 connection (streams 1 → 3 → 5 reused, ALPS `application_settings` client EncryptedExtensions sent), then `/sorry` 429 (0/3 SERP) |
-| CreepJS | FP ID rendered in extracted text (52,652 chars zero-env; 0% like headless / 0% headless / 20% stealth) |
+| CreepJS | FP ID rendered in extracted text (55,478 chars zero-env; 0% like headless / 0% headless / 20% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 regressions (1,180 + 10 agentic + headless/headed + static, 0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 regressions (1,184 + 10 agentic + headless/headed + static, 0 failed) |
 
 ## Current limits
 
@@ -341,7 +341,7 @@ bloodx-browser/
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 86 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 36 regression tests
+./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 44 regression tests
 ```
 
 ## License
