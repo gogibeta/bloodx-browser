@@ -149,7 +149,7 @@ def test_3_event_srcelement_and_composed_path():
 
 def test_4_version_0250_and_font_dedup():
     rc, vout, _ = run_bloodx("doctor")
-    assert rc == 0 and json.loads(vout).get("version") == "0.31.0", vout
+    assert rc == 0 and json.loads(vout).get("version") == "0.32.0", vout
     html = """<!doctype html><html><body><div id="out"></div><script>
       document.getElementById("out").textContent = JSON.stringify({
         linuxOk: document.fonts.check("12px 'DejaVu Sans'"),

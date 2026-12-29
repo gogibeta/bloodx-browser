@@ -462,7 +462,11 @@ pub fn native_http_request(
         let verify = !tls_allow_insecure_localhost(parts.host)
         let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, m_up, parts.path, req_props, body, verify, s.profile_dir)
         if cr.reused { s.wire_reused_cnt += 1 }
-        if cr.stream_id > 0 { s.wire_streams = if s.wire_streams.is_empty() { std.text.show(cr.stream_id) } else { "${s.wire_streams},${std.text.show(cr.stream_id)}" } }
+        if cr.stream_id > 0 {
+            let ref_host = if !referer.is_empty() { engine.parse_url(referer).host } else { "" }
+            let sid_tok = if !ref_host.is_empty() && parts.host != ref_host { "${parts.host}:${std.text.show(cr.stream_id)}" } else { std.text.show(cr.stream_id) }
+            s.wire_streams = if s.wire_streams.is_empty() { sid_tok } else { "${s.wire_streams},${sid_tok}" }
+        }
         if cr.psk_status == "resumed" || (cr.psk_status == "offered_rejected" && s.wire_psk == "none") { s.wire_psk = cr.psk_status.clone() }
         s.wire_tickets += cr.tickets_saved
         if cr.ok {
@@ -844,11 +848,14 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     let rounds_done: u64 = 0
     let deferred_dropped: u64 = 0
     let last_progress_ms: u64 = (std.perf.now_ns() - t0) / 1_000_000
+    let script_exec_ms: u64 = 0
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         rounds_done = round
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
-        let cur_ms = (std.perf.now_ns() - t0) / 1_000_000
+        let raw_ms = (std.perf.now_ns() - t0) / 1_000_000
+        let credit_ms: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+        let cur_ms: u64 = if raw_ms > credit_ms { raw_ms - credit_ms } else { 0 }
         let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
         let drain_cap_ms: u64 = if active_chain { 5400 } else if total_reqs > 0 { 2500 } else { 2200 }
         if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
@@ -893,7 +900,9 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         let round_resolved: u64 = 0
         loop (pi: u64 = 0) {
             if pi >= ordered.len() || total_reqs >= 80 { break }
-            let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+            let raw_el_ms = (std.perf.now_ns() - t0) / 1_000_000
+            let in_credit: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+            let elapsed_ms: u64 = if raw_el_ms > in_credit { raw_el_ms - in_credit } else { 0 }
             let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5600 } else { drain_cap_ms }
             if elapsed_ms > eff_cap { exit_reason = "inner_time_cap"; break }
             let req = ordered[pi]
@@ -923,12 +932,21 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     critical_reqs += 1
                     round_resolved += 1
                     seen_scripts.push(target_u.clone())
+                    let t_f0 = std.perf.now_ns()
                     let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
-                    if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() { last_progress_ms = (std.perf.now_ns() - t0) / 1_000_000 }
-                    if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
+                    let fetch_ms = (std.perf.now_ns() - t_f0) / 1_000_000
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                     let ok_sz = res.ok && res.html.len() <= 12582912
+                    let t_e0 = std.perf.now_ns()
                     v8bridge.v8_session_resolve_script(sess, req.id, ok_sz, target_u, if ok_sz { res.html } else { "" })
+                    let exec_ms = (std.perf.now_ns() - t_e0) / 1_000_000
+                    if res.html.len() > 524288 { script_exec_ms += exec_ms }
+                    if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() {
+                        let r_now = (std.perf.now_ns() - t0) / 1_000_000
+                        let cr_now: u64 = if script_exec_ms > 4000 { 4000 } else { script_exec_ms }
+                        last_progress_ms = if r_now > cr_now { r_now - cr_now } else { 0 }
+                    }
+                    if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())} fetch_ms=${std.text.show(fetch_ms)} exec_ms=${std.text.show(exec_ms)}") }
                 } else {
                     v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
                 }
@@ -963,7 +981,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     }
     if js_trace {
         let tot_ms = (std.perf.now_ns() - t0) / 1_000_000
-        std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} deferred_dropped=${std.text.show(deferred_dropped)} elapsed_ms=${std.text.show(tot_ms)}")
+        std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} deferred_dropped=${std.text.show(deferred_dropped)} script_exec_ms=${std.text.show(script_exec_ms)} elapsed_ms=${std.text.show(tot_ms)}")
     }
     total_reqs > 0
 }
