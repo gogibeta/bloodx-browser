@@ -814,10 +814,9 @@ fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
 
 // Lean critical-subresource fetcher: ON by default (opt-out via BLOODX_SUBRESOURCES=0),
 // capped to 6 critical stylesheets/preloads/icon/image within 450ms (reusing open H2 conn).
-fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) -> u64 needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, low: str, t0: u64) -> u64 needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "1" }
     if sub_env == "0" || sub_env == "false" || sub_env == "off" || sub_env == "none" { return 0 }
-    let low = engine.ascii_lower(html)
     let fetched: u64 = 0
     let c_style: u64 = 0
     let c_script: u64 = 0
@@ -1359,6 +1358,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let out = FetchOutcome { ok: false, status: 0, final_url: cur_target.clone(), html: "", error_code: "", error_detail: "", needs_fallback: false }
     let ctx_rep = engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" }
     let pre_js_dom_text = ""
+    let last_html_low = ""
     let wire_hops: u64 = 0
     let wire_subres: u64 = 0
     s.wire_http_hops = 0
@@ -1395,18 +1395,19 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let init_text = engine.context_document_text(s.native_ctx)
         pre_js_dom_text = init_text.clone()
         let html_low = engine.ascii_lower(out.html)
+        last_html_low = html_low.clone()
         let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
         let pre_title = engine.context_document_title(s.native_ctx)
-        let pre_ch = engine.classify_page(out.final_url, out.status, pre_title, init_text, out.html)
+        let pre_ch = engine.classify_page_with_low(out.final_url, out.status, pre_title, init_text, html_low)
         let skip_v8_wall = (pre_ch.fast_fail && pre_ch.kind != engine.ChallengeKind.AwsWaf) || (s.router.mode == engine.EngineMode.NativeOnly && pre_ch.kind == engine.ChallengeKind.Akamai)
         let js_nav = if skip_v8_wall {
             native_dispose_v8_session(mut s)
             ""
         } else {
             if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
-                wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, hop_t0)
+                wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, html_low, hop_t0)
             }
             let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
             if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
@@ -1440,7 +1441,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
         break
     }
-    if !s.profile_dir.is_empty() && !s.cookie_jar.cookies.is_empty() {
+    if !s.profile_dir.is_empty() && engine.jar_has_persistent(s.cookie_jar) {
         let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_persistent_to_json(s.cookie_jar))?; true } catch { _ => false }
     }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
@@ -1480,14 +1481,17 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.current_status = out.status
     s.last_challenge = report.clone()
     s.last_elapsed_ms = elapsed_ms
-    s.current_images = engine.extract_images(out.html, engine.ascii_lower(out.html), out.final_url, 60)
+    s.current_images = engine.extract_images(out.html, last_html_low, out.final_url, 60)
     s.native_page = np.page
     if push_history {
         history_push(mut s, out.final_url)
     }
     let active_cid = engine.active_context_id(s.native_ctx)
-    let _tab = engine.update_active_tab(mut s.router, out.final_url, s.current_title.clone(), active_cid)
-    sync_discarded_tabs(mut s)
+    let utid = engine.update_active_tab(mut s.router, out.final_url, s.current_title.clone(), active_cid)
+    if s.router.tabs.len() > 1 {
+        engine.touch_tab_ms(mut s.router, utid, now_epoch_ms())
+        sync_discarded_tabs(mut s)
+    }
     let result = goto_result_json(s, report, elapsed_ms, needs_fb, fb_reason.clone(), "")
     if smart && needs_fb && s.router.mode == engine.EngineMode.Auto {
         request_switch(mut s, engine.ActiveTier.CdpFallback, target.clone(), fb_reason.clone(), result, "smart_goto", args_json)
@@ -1507,6 +1511,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
 // return FALLBACK_REQUIRED here (caller routes them to CDP in Auto mode;
 // in NativeOnly mode this honest error is the final answer).
 fn sync_discarded_tabs(mut s: BrowserSession) {
+    if s.router.tabs.len() <= 1 { return }
     loop (i: u64 = 0) {
         if i >= s.router.tabs.len() { break }
         let cid = s.router.tabs[i].context_id.clone()
@@ -1581,7 +1586,7 @@ fn now_epoch_ms() -> u64 needs { std.sys.Clock } {
 }
 
 fn enforce_auto_freeze_idle(mut s: BrowserSession, keep_tab_id: u64) needs { std.sys.Clock, v8.Rt, v8bridge.LibcMem } {
-    if !s.router.auto_freeze || s.router.auto_freeze_after_ms == 0 { return }
+    if !s.router.auto_freeze || s.router.auto_freeze_after_ms == 0 || s.router.tabs.len() <= 1 { return }
     let now_ms = now_epoch_ms()
     let idle_ids = engine.select_idle_evict_tabs(s.router, keep_tab_id, now_ms)
     if idle_ids.is_empty() { return }
@@ -1834,15 +1839,19 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             s.v8_sess = .None
             let op_json = "{\"action\":\"${op_act}\",\"selector\":${cdp.json_quote(raw_sel)}}"
             let res_json = v8bridge.v8_session_agent_action(sess, op_json)
-            let t0 = std.perf.now_ns()
-            native_v8_drain_network(mut s, mut sess, s.current_url, false, t0, t0, false)
-            v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
             let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
             let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
             let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
             let post_url = try { cur.field("form_post")?.field("url")?.as_str()? } catch { _ => "" }
             let post_body = try { cur.field("form_post")?.field("body")?.as_str()? } catch { _ => "" }
             let post_ct = try { cur.field("form_post")?.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
+            if nav_url.is_empty() && post_url.is_empty() {
+                let t0 = std.perf.now_ns()
+                native_v8_drain_network(mut s, mut sess, s.current_url, false, t0, t0, false)
+                v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
+                let late_nav = v8bridge.v8_session_take_nav_url(sess)
+                if !late_nav.is_empty() { nav_url = late_nav }
+            }
             let clk_cookies = v8bridge.v8_session_take_cookies(sess)
             let clk_host = engine.parse_url(s.current_url).host
             loop (cci: u64 = 0) {
@@ -1983,9 +1992,18 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             s.v8_sess = .None
             let op_json = "{\"action\":\"press_key\",\"key\":${cdp.json_quote(k)},\"selector\":${cdp.json_quote(raw_sel)}}"
             let res_json = v8bridge.v8_session_agent_action(sess, op_json)
-            let pk_t0 = std.perf.now_ns()
-            native_v8_drain_network(mut s, mut sess, s.current_url, false, pk_t0, pk_t0, false)
-            v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
+            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
+            let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
+            let post_url = try { cur.field("form_post")?.field("url")?.as_str()? } catch { _ => "" }
+            let post_body = try { cur.field("form_post")?.field("body")?.as_str()? } catch { _ => "" }
+            let post_ct = try { cur.field("form_post")?.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
+            if nav_url.is_empty() && post_url.is_empty() {
+                let pk_t0 = std.perf.now_ns()
+                native_v8_drain_network(mut s, mut sess, s.current_url, false, pk_t0, pk_t0, false)
+                v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
+                let late_nav = v8bridge.v8_session_take_nav_url(sess)
+                if !late_nav.is_empty() { nav_url = late_nav }
+            }
             let pk_cookies = v8bridge.v8_session_take_cookies(sess)
             let pk_host = engine.parse_url(s.current_url).host
             loop (pkci: u64 = 0) {
@@ -1994,10 +2012,31 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                 continue(pkci + 1)
             }
             s.v8_sess = .Some(sess)
-            let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
-            let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
             let navigated = false
-            if !nav_url.is_empty() {
+            if !post_url.is_empty() {
+                let hdrs: Vec<engine.NavHeader> = [engine.NavHeader { name: "Content-Type", value: post_ct }]
+                let pr = native_http_request(mut s, "POST", post_url, hdrs, post_body, s.current_url)
+                if pr.ok {
+                    if !pr.error_detail.is_empty() {
+                        let redir = engine.resolve_url(post_url, pr.error_detail)
+                        if !redir.is_empty() { let _ = native_navigate(mut s, redir, false, true, "{}") }
+                    } else {
+                        let _ = engine.context_parse_html(mut s.native_ctx, pr.final_url, pr.html)
+                        let _ = engine.context_finish_load(mut s.native_ctx, pr.final_url, pr.status, "text/html", pr.html)
+                        let prev_post_ref = s.current_url.clone()
+                        let np = engine.native_extract(pr.final_url, pr.status, pr.html)
+                        s.current_url = pr.final_url.clone()
+                        s.current_title = np.page.title.clone()
+                        s.current_text = np.page.text.clone()
+                        s.current_html = pr.html.clone()
+                        s.native_page = np.page
+                        let nav_p = engine.parse_url(pr.final_url)
+                        let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_p.host, nav_p.path, nav_p.scheme == "https")
+                        let _ = native_run_v8blood_page(mut s, pr.final_url, prev_post_ref, nav_p.host, ck_v8, [], false, false, false, std.perf.now_ns())
+                    }
+                    navigated = true
+                }
+            } else if !nav_url.is_empty() {
                 let is_rel = nav_url.starts_with("__RELOAD__:")
                 let clean_nu = if is_rel { nav_url[11..nav_url.len()].clone() } else { nav_url }
                 if !clean_nu.is_empty() && (is_rel || clean_nu != s.current_url) {

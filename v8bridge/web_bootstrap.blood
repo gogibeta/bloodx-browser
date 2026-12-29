@@ -723,6 +723,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const newV = String(v);
       this._attrs[key] = newV;
       if (key === "id") { this.id = newV; __elementsById[newV] = this; }
+      if (key === "value" && this.value === undefined) this.value = newV;
+      if (key === "name") this.name = newV;
+      if (key === "type") this.type = newV;
       if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = newV;
       __state.mutated = true;
       __notifyMutation(this, { type: "attributes", target: this, addedNodes: [], removedNodes: [], attributeName: key, oldValue: oldV });
@@ -3196,7 +3199,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       for (const c of (n.childNodes || [])) validate(c);
     })(form);
     if (errs.length > 0) return { submitted: false, validation_errors: errs };
-    const allow = __fire(form, "submit", Event, { bubbles: true, cancelable: true });
+    const subEv = new Event("submit", { bubbles: true, cancelable: true });
+    subEv.submitter = submitter || null;
+    const allow = form.dispatchEvent(subEv);
     if (!allow) return { submitted: true, prevented: true, validation_errors: [] };
     // HTML5 §4.10.21.3: construct entry list AFTER submit listeners run so mutated/appended hidden inputs are included.
     const pairs = [];
@@ -3205,7 +3210,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (n.nodeType === 1 && (n.tagName === "INPUT" || n.tagName === "SELECT" || n.tagName === "TEXTAREA" || n.tagName === "BUTTON") && !n.disabled) {
         const ty = String(n._attrs.type || n.type || (n.tagName === "BUTTON" ? "submit" : "text")).toLowerCase();
         const nm = n._attrs.name || n.name || "";
-        const val = n.value != null ? String(n.value) : "";
+        const val = n.value != null ? String(n.value) : String((n._attrs && n._attrs.value) || "");
         if (nm) {
           if (n === submitter) {
             pairs.push([nm, val]);
@@ -3220,7 +3225,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     })(form);
     const method = String(form._attrs.method || "GET").toUpperCase();
     const action = form._attrs.action || location.href;
-    const qs = pairs.map(p => encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1])).join("&");
+    const encForm = (v) => encodeURIComponent(String(v)).replace(/%20/g, "+");
+    const qs = pairs.map(p => encForm(p[0]) + "=" + encForm(p[1])).join("&");
     const targetUrl = __parseUrl(action, location.href).href;
     if (method === "POST") {
       return { submitted: true, form_post: { url: targetUrl, body: qs, content_type: "application/x-www-form-urlencoded" }, validation_errors: [] };
@@ -3251,19 +3257,32 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!target) return { ok: false, error: "ELEMENT_NOT_FOUND", detail: "no target for press_key" };
       const mods = op.modifiers || {};
       const evInit = { key, code: key, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta };
-      __fire(target, "keydown", KeyboardEvent, evInit);
+      const allowKd = __fire(target, "keydown", KeyboardEvent, evInit);
       __fire(target, "keypress", KeyboardEvent, evInit);
       __fire(target, "keyup", KeyboardEvent, evInit);
       let formRes = null;
-      if (key === "Enter") {
+      if (key === "Enter" && allowKd && !__state.navUrl) {
         const frm = __findForm(target);
-        if (frm) formRes = __validateAndSubmitForm(frm);
+        if (frm) {
+          let defSub = null;
+          (function findDef(n) {
+            if (!n || defSub) return;
+            if (n.nodeType === 1 && !n.disabled) {
+              const ty = String((n._attrs && n._attrs.type) || n.type || (n.tagName === "BUTTON" ? "submit" : "")).toLowerCase();
+              if ((n.tagName === "BUTTON" && (ty === "" || ty === "submit")) || (n.tagName === "INPUT" && ty === "submit")) {
+                defSub = n; return;
+              }
+            }
+            for (const c of (n.childNodes || [])) findDef(c);
+          })(frm);
+          formRes = __validateAndSubmitForm(frm, defSub);
+        }
       }
       return {
         ok: true, action, key,
         dom_changed: __state.domVersion !== beforeVer,
-        navigated: location.href !== beforeUrl,
-        nav_url: (formRes && formRes.nav_url) || __state.navUrl || "",
+        navigated: location.href !== beforeUrl || Boolean(__state.navUrl || (formRes && formRes.nav_url)),
+        nav_url: __state.navUrl || (formRes && formRes.nav_url) || "",
         form_post: (formRes && formRes.form_post) || null,
         validation_errors: (formRes && formRes.validation_errors) || [],
         url: location.href, title: document.title || ""

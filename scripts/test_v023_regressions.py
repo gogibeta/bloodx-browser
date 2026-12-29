@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.54.0 proven-cause regression suite.
+"""BloodX v0.55.0 proven-cause regression suite.
 
 Tests:
 1. popover_api_and_toggle_events: HTMLElement.popover reflection, showPopover/hidePopover/togglePopover, auto light-dismiss, beforetoggle/toggle ToggleEvent, :popover-open matching (crates.io hidePopover fix).
@@ -158,7 +158,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failed += 1
-    print(f"=== v0.54.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+    print(f"=== v0.55.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
     sys.exit(0 if failed == 0 else 1)
 
 

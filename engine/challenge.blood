@@ -68,10 +68,19 @@ pub fn classify_page(
     text: str,
     raw_html: str,
 ) -> ChallengeReport {
+    classify_page_with_low(url, status, title, text, ascii_lower(raw_html))
+}
+
+pub fn classify_page_with_low(
+    url: str,
+    status: u64,
+    title: str,
+    text: str,
+    html_l: str,
+) -> ChallengeReport {
     let u = ascii_lower(url)
     let t = ascii_lower(title)
     let body = ascii_lower(text)
-    let html_l = ascii_lower(raw_html)
 
     // Google /sorry wall
     if u.contains("/sorry/index") || u.contains("google.com/sorry") || body.contains("unusual traffic from your computer network") {
@@ -88,6 +97,17 @@ pub fn classify_page(
     // footer/login/challenge-platform scripts (HF AwsWaf, SO CF) that must
     // not false-positive. Strong title/body wall text stays unguarded.
     let is_thin_or_blocked = status != 200 || text.trim().len() < 1000
+
+    // Akamai / splashui bot-wall check BEFORE generic "checking your browser" so non-CF bot walls
+    // (e.g. eBay /splashui/challenge) classify honestly as Akamai and fast-fail in NativeOnly mode.
+    if u.contains("/splashui/challenge") || u.contains("/splashui/captcha") || ((t.contains("access denied") || body.contains("access denied")) && body.contains("reference #")) || body.contains("pardon our interruption") {
+        return ChallengeReport {
+            kind: ChallengeKind.Akamai,
+            action: ChallengeAction.EscalateFallback,
+            fast_fail: false,
+            reason: "Akamai/WAF access denied or splash challenge; escalate to cdp fallback",
+        }
+    }
 
     // Cloudflare Managed Interstitial (auto-pass waitable in a real engine)
     if t.contains("just a moment") || body.contains("checking your browser") || body.contains("verifying you are human") || (is_thin_or_blocked && (html_l.contains("cf-browser-verification") || html_l.contains("/cdn-cgi/challenge-platform"))) {
