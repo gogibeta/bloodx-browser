@@ -26,10 +26,10 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 78 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.4 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.0 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  303 ms median across the 40-site suite (33 PASS / 1 PARTIAL / 6 FAIL, zero environment variables; fresh-profile rerun 33/1/6, median 261 ms); local extraction of 12,000 rows in ~4–5 ms.
+  333 ms median across the 40-site suite (32 PASS / 2 PARTIAL / 6 FAIL, zero environment variables; fresh-profile rerun 32/2/6, median 247 ms); local extraction of 12,000 rows in ~4–5 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -251,14 +251,14 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,689,496 B (9.7 MB) |
-| Idle RAM (PSS) | 4,389–4,411 KB (~4.4 MB) zero-env `doctor`; ~6,648–6,696 KB after 12k-row `bench`; 40-site suite-end ~70,738–71,121 KB |
+| Binary | 9,709,976 B (9.7 MB) |
+| Idle RAM (PSS) | 3,910–4,070 KB (~4.0 MB) zero-env `doctor`; ~6,435–6,475 KB after 12k-row `bench`; 40-site suite-end ~69,788–70,390 KB |
 | MCP tools | 78 |
-| Native 40-site suite (zero env vars) | 33 PASS / 1 PARTIAL / 6 FAIL, median 303 ms, p95 5,069 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 33/1/6, median 261 ms, p95 3,244 ms) |
-| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` and Chrome 134 header order over the pooled Chrome-cohort H2 connection (streams 1 → 5 → 7 reused, ALPS `application_settings` client EncryptedExtensions sent), then usually `/sorry` 429 (1/3 fresh-profile queries returned a SERP and 2/3 hit `/sorry`; warm homepage→search and 0/4 same-profile repeat queries hit `/sorry` in the latest live run; TLS 1.3 PSK session resumption verified live, `psk=resumed` on repeat profile) |
-| CreepJS | FP ID rendered in extracted text (35,482 chars zero-env; 0% like headless / 0% headless / 0% stealth) |
+| Native 40-site suite (zero env vars) | 32 PASS / 2 PARTIAL / 6 FAIL, median 333 ms, p95 4,744 ms, 40/40 native, 0 CDP fallback (fresh-profile rerun: 32/2/6, median 247 ms, p95 4,638 ms) |
+| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` and Chrome 134 header order over the pooled Chrome-cohort H2 connection (streams 1 → 5 → 7 reused, ALPS `application_settings` client EncryptedExtensions sent), then usually `/sorry` 429 (intermittent in the latest live run: 0/3 fresh-profile queries then a later fresh SERP; same-profile repeat 4/4 SERP in one run and 0/3 on rerun; warm homepage→search hit `/sorry`; multi-origin H2 pool active=2 reused=4 next_sid=11; TLS 1.3 PSK session resumption verified live) |
+| CreepJS | FP ID rendered in extracted text (35,515 chars zero-env; 0% like headless / 0% headless / 0% stealth) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 regressions (1,208 + 10 agentic + headless/headed + static, 0 failed) |
+| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 regressions (1,212 + 10 agentic + headless/headed + static, 0 failed) |
 
 ## Current limits
 

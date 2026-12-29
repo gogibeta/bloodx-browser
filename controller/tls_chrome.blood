@@ -66,35 +66,51 @@ struct TlsPskTicket {
     ticket: Vec<u8>
 }
 
-pub fn h2_pool_close(mut pool: Option<H2PooledConn>) needs { std.sys.Net } {
-    let raw_to_close: i32 = -1
-    let send_ga = false
-    let ga_alg = tls.AeadAlg.Aes128Gcm
-    let ga_key: Vec<u8> = []
-    let ga_iv: Vec<u8> = []
-    let ga_seq: u64 = 0
-    match pool {
-        .Some(c0) => {
-            raw_to_close = c0.fd_raw
-            if c0.active && c0.fd_raw >= 0 {
-                send_ga = true
-                ga_alg = c0.alg
-                ga_key = c0.c_ap_key.clone()
-                ga_iv = c0.c_ap_iv.clone()
-                ga_seq = c0.c_ap_seq
-            }
-        }
-        .None => ()
-    }
-    pool = .None
-    if raw_to_close >= 0 {
-        let fd = std.os.from_raw(raw_to_close)
-        if send_ga {
+fn h2_pool_close_one(c0: H2PooledConn) needs { std.sys.Net } {
+    if c0.fd_raw >= 0 {
+        let fd = std.os.from_raw(c0.fd_raw)
+        if c0.active {
             let ga = engine.h2_build_goaway(0, 0)
-            let _ = send_tls13_record(fd, ga_alg, ga_key.view_of(), ga_iv.view_of(), mut ga_seq, 0x17, ga.view_of())
+            let ga_seq = c0.c_ap_seq
+            let _ = send_tls13_record(fd, c0.alg, c0.c_ap_key.view_of(), c0.c_ap_iv.view_of(), mut ga_seq, 0x17, ga.view_of())
         }
         std.sys.Net.close_quiet(move fd)
     }
+}
+
+pub fn h2_pool_close(mut pool: Vec<H2PooledConn>) needs { std.sys.Net } {
+    loop (i: u64 = 0) {
+        if i >= pool.len() { break }
+        h2_pool_close_one(pool[i].clone())
+        continue(i + 1)
+    }
+    pool = []
+}
+
+fn h2_pool_put(mut pool: Vec<H2PooledConn>, conn: H2PooledConn) needs { std.sys.Net } {
+    let next_pool: Vec<H2PooledConn> = []
+    loop (i: u64 = 0) {
+        if i >= pool.len() { break }
+        let c = pool[i].clone()
+        if c.host == conn.host && c.port == conn.port {
+            h2_pool_close_one(c)
+        } else {
+            next_pool.push(c)
+        }
+        continue(i + 1)
+    }
+    if next_pool.len() >= 8 {
+        h2_pool_close_one(next_pool[0].clone())
+        let trimmed: Vec<H2PooledConn> = []
+        loop (j: u64 = 1) {
+            if j >= next_pool.len() { break }
+            trimmed.push(next_pool[j].clone())
+            continue(j + 1)
+        }
+        next_pool = trimmed
+    }
+    next_pool.push(conn.clone())
+    pool = next_pool
 }
 
 fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
@@ -1448,7 +1464,7 @@ ${hdr_lines}"
 }
 
 pub fn chrome_https_request_pooled(
-    mut pool: Option<H2PooledConn>,
+    mut pool: Vec<H2PooledConn>,
     host: str,
     port: u64,
     host_header: str,
@@ -1459,29 +1475,36 @@ pub fn chrome_https_request_pooled(
     verify_certs: bool,
     profile_dir: str,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
-    let can_reuse = match pool {
-        .Some(c0) => c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id < 199
-        .None => false
-    }
-    if can_reuse {
-        let taken = pool.clone()
-        pool = .None
-        match taken {
-            .Some(c0) => {
-                let c = c0.clone()
-                let fd = std.os.from_raw(c.fd_raw)
-                c.fd_raw = -1
-                let res = h2_exchange_on_conn(fd, mut c, method_up, host_header, path, headers, body, false, true, "reused_h2")
-                if res.ok && c.active {
-                    c.fd_raw = std.os.into_raw(move fd)
-                    pool = .Some(c)
-                    return res
-                }
-                std.sys.Net.close_quiet(move fd)
-                if res.ok { return res }
-            }
-            .None => ()
+    let hit_idx: i64 = -1
+    loop (i: u64 = 0) {
+        if i >= pool.len() { break }
+        let c0 = pool[i].clone()
+        if c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id < 199 {
+            hit_idx = i.to_i64()
+            break
         }
+        continue(i + 1)
+    }
+    if hit_idx >= 0 {
+        let idx_u = hit_idx.to_u64()
+        let c = pool[idx_u].clone()
+        let rest: Vec<H2PooledConn> = []
+        loop (j: u64 = 0) {
+            if j >= pool.len() { break }
+            if j != idx_u { rest.push(pool[j].clone()) }
+            continue(j + 1)
+        }
+        pool = rest
+        let fd = std.os.from_raw(c.fd_raw)
+        c.fd_raw = -1
+        let res = h2_exchange_on_conn(fd, mut c, method_up, host_header, path, headers, body, false, true, "reused_h2")
+        if res.ok && c.active {
+            c.fd_raw = std.os.into_raw(move fd)
+            h2_pool_put(mut pool, c)
+            return res
+        }
+        std.sys.Net.close_quiet(move fd)
+        if res.ok { return res }
     }
     chrome_https_request_impl(mut pool, host, port, host_header, method_up, path, headers, body, verify_certs, profile_dir)
 }
@@ -1496,14 +1519,14 @@ pub fn chrome_https_request(
     body: str,
     verify_certs: bool,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
-    let no_pool: Option<H2PooledConn> = .None
+    let no_pool: Vec<H2PooledConn> = []
     let res = chrome_https_request_impl(mut no_pool, host, port, host_header, method_up, path, headers, body, verify_certs, "")
     h2_pool_close(mut no_pool)
     res
 }
 
 fn chrome_https_request_impl(
-    mut pool: Option<H2PooledConn>,
+    mut pool: Vec<H2PooledConn>,
     host: str,
     port: u64,
     host_header: str,
@@ -1973,9 +1996,8 @@ fn chrome_https_request_impl(
         }
         let res = h2_exchange_on_conn(fd, mut conn, method_up, host_header, path, headers, body, true, false, psk_st)
         if res.ok && conn.active {
-            h2_pool_close(mut pool)
             conn.fd_raw = std.os.into_raw(move fd)
-            pool = .Some(conn)
+            h2_pool_put(mut pool, conn)
         } else {
             if conn.active {
                 let ga = engine.h2_build_goaway(0, 0)

@@ -290,7 +290,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
     }
     if (typeof child.connectedCallback === "function") {
-      try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err: " + String(e)); }
+      try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err[" + (child.localName || "") + "]: " + ((e && e.stack) ? e.stack.split(String.fromCharCode(10)).slice(0, 3).join(" | ") : String(e))); }
     }
     if (child.tagName === "SCRIPT" && !child._bxLoaded) {
       const srcAttr = String(child.src || (child._attrs && child._attrs.src) || "").trim();
@@ -380,6 +380,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           const joined = htmlParts.join("");
           this._innerHTML = (this._innerHTML ? (this._innerHTML + " ") : "") + joined;
           this._text = __stripHtmlToText(this._innerHTML);
+          this._parsedInnerHTML = true;
           __state.mutated = true;
           if (this.id || this.tagName === "BODY") {
             __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: this._innerHTML });
@@ -525,7 +526,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
       if (this.id) c.id = this.id;
       if (this.className) c.className = this.className;
-      if (this.dataset && c.dataset) Object.assign(c.dataset, this.dataset);
+      if (this._dataset) Object.assign(c.dataset, this._dataset);
       c._text = this._text;
       c._innerHTML = this._innerHTML || "";
       if (deep && this.childNodes && this.childNodes.length) {
@@ -579,8 +580,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       this._innerHTML = "";
       this._domId = domId || 0;
       this.shadowRoot = null;
-      this.style = __makeStyle();
-      this.dataset = Object.create(null);
+      this._style = null;
+      this._dataset = null;
       const isRoot = upper === "HTML" || upper === "BODY";
       const isHiddenTag = upper === "HEAD" || upper === "SCRIPT" || upper === "STYLE" || upper === "META" || upper === "LINK" || upper === "TITLE" || upper === "NOSCRIPT" || upper === "TEMPLATE";
       this.width = isHiddenTag ? 0 : (upper === "CANVAS" ? 300 : (isRoot ? (__cfg.innerW || 1920) : 120));
@@ -622,6 +623,33 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     set target(v) { this._attrs.target = String(v == null ? "" : v); }
     get nonce() { return this._attrs.nonce || ""; }
     set nonce(v) { this._attrs.nonce = String(v == null ? "" : v); }
+    get style() { if (!this._style) this._style = __makeStyle(); return this._style; }
+    set style(v) { if (v && typeof v === "object") this._style = v; else this.style.cssText = String(v == null ? "" : v); }
+    get dataset() { if (!this._dataset) this._dataset = Object.create(null); return this._dataset; }
+    get hidden() { return this.hasAttribute("hidden"); }
+    set hidden(v) { if (v) this.setAttribute("hidden", ""); else this.removeAttribute("hidden"); }
+    get slot() { return this._attrs.slot || ""; }
+    set slot(v) { this.setAttribute("slot", String(v == null ? "" : v)); }
+    get tabIndex() { return this._attrs.tabindex != null ? Number(this._attrs.tabindex) : -1; }
+    set tabIndex(v) { this.setAttribute("tabindex", String(v)); }
+    get lang() { return this._attrs.lang || ""; }
+    set lang(v) { this.setAttribute("lang", String(v == null ? "" : v)); }
+    get dir() { return this._attrs.dir || ""; }
+    set dir(v) { this.setAttribute("dir", String(v == null ? "" : v)); }
+    get role() { return this._attrs.role || ""; }
+    set role(v) { this.setAttribute("role", String(v == null ? "" : v)); }
+    get inert() { return this.hasAttribute("inert"); }
+    set inert(v) { if (v) this.setAttribute("inert", ""); else this.removeAttribute("inert"); }
+    toggleAttribute(name, force) {
+      const k = String(name || "").toLowerCase();
+      if (!k) return false;
+      const has = this.hasAttribute(k);
+      if (force === true) { if (!has) this.setAttribute(k, ""); return true; }
+      if (force === false) { if (has) this.removeAttribute(k); return false; }
+      if (has) { this.removeAttribute(k); return false; }
+      this.setAttribute(k, "");
+      return true;
+    }
     get classList() {
       const self = this;
       const list = () => (self.className ? self.className.trim().split(/\\s+/).filter(Boolean) : []);
@@ -640,6 +668,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         [Symbol.iterator]() { return list()[Symbol.iterator](); }
       };
     }
+    hasAttributes() { return Object.keys(this._attrs).length > 0; }
     getAttributeNames() { return Object.keys(this._attrs); }
     assignedNodes() { return this.childNodes.slice(); }
     assignedElements() { return this.childNodes.filter(c => c.nodeType === 1); }

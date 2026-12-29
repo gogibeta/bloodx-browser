@@ -850,7 +850,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
         let cur_ms = (std.perf.now_ns() - t0) / 1_000_000
         let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
-        let drain_cap_ms: u64 = if active_chain { 4800 } else if total_reqs > 0 { 2500 } else { 1800 }
+        let drain_cap_ms: u64 = if active_chain { 5400 } else if total_reqs > 0 { 2500 } else { 2200 }
         if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
         if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
@@ -894,7 +894,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         loop (pi: u64 = 0) {
             if pi >= ordered.len() || total_reqs >= 80 { break }
             let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
-            let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5200 } else { drain_cap_ms }
+            let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5600 } else { drain_cap_ms }
             if elapsed_ms > eff_cap { exit_reason = "inner_time_cap"; break }
             let req = ordered[pi]
             total_reqs += 1
@@ -1174,6 +1174,19 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let cur_target = target.clone()
     let cur_ref = ""
     let cur_sfs = "none"
+    if !s.current_url.is_empty() && s.current_url != cur_target {
+        let pp = engine.parse_url(s.current_url)
+        let np0 = engine.parse_url(cur_target)
+        if !pp.host.is_empty() && pp.scheme == np0.scheme && pp.host == np0.host && pp.port == np0.port {
+            cur_ref = s.current_url.clone()
+            cur_sfs = "same-origin"
+        }
+    }
+    let nav_delay_str = match std.sys.Env.var("BLOODX_NAV_DELAY_MS") { .Some(v) => v.trim(), .None => "" }
+    if !nav_delay_str.is_empty() && !s.current_url.is_empty() {
+        let dms = try { std.num.parse_u64(nav_delay_str)? } catch { _ => 0 }
+        if dms > 0 && dms <= 15000 { std.sys.Clock.sleep(std.time.millis(dms.to_i64())) }
+    }
     let warmup_env = match std.sys.Env.var("BLOODX_WARMUP") { .Some(v) => engine.ascii_lower(v.trim()), .None => "0" }
     if (warmup_env == "1" || warmup_env == "true" || warmup_env == "on") && s.cookie_jar.cookies.is_empty() {
         let wp = engine.parse_url(cur_target)
@@ -1250,10 +1263,19 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     if net_trace_enabled() {
         let wp_end = engine.parse_url(out.final_url)
         let ck_names_end = engine.jar_cookie_names_redacted(s.cookie_jar, wp_end.host, wp_end.path, wp_end.scheme == "https")
-        let h2_active = match s.h2_conn { .Some(c) => c.active, .None => false }
-        let h2_next_sid: u64 = match s.h2_conn { .Some(c) => c.next_stream_id, .None => 0 }
+        let h2_active_cnt: u64 = 0
+        let h2_next_sid: u64 = 0
+        loop (hi: u64 = 0) {
+            if hi >= s.h2_conn.len() { break }
+            let hc = s.h2_conn[hi].clone()
+            if hc.active {
+                h2_active_cnt += 1
+                if hc.host == wp_end.host { h2_next_sid = hc.next_stream_id }
+            }
+            continue(hi + 1)
+        }
         let tot_hops = if s.wire_http_hops > 0 { s.wire_http_hops } else { wire_hops }
-        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${if h2_active { "1" } else { "0" }} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
+        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(tot_hops)} js_hops=${std.text.show(wire_hops)} h2_pool_active=${std.text.show(h2_active_cnt)} reused=${std.text.show(s.wire_reused_cnt)} streams=[${s.wire_streams}] next_sid=${std.text.show(h2_next_sid)} psk=${s.wire_psk} tickets_saved=${std.text.show(s.wire_tickets)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
     }
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
