@@ -13,6 +13,28 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   delete globalThis.__bx_now_ms;
   delete globalThis.__bx_new_iframe_realm;
 
+  const __origFnToString = Function.prototype.toString;
+  const __nativeFnNames = new WeakMap();
+  const __markNative = (fn, name) => {
+    if (typeof fn === "function") {
+      __nativeFnNames.set(fn, String(name !== undefined ? name : (fn.name || "")));
+    }
+    return fn;
+  };
+  const __patchedFnToString = ({
+    toString() {
+      if (typeof this !== "function") return __origFnToString.call(this);
+      if (__nativeFnNames.has(this)) {
+        return "function " + __nativeFnNames.get(this) + "() { [native code] }";
+      }
+      return __origFnToString.call(this);
+    }
+  }).toString;
+  __markNative(__patchedFnToString, "toString");
+  Object.defineProperty(Function.prototype, "toString", {
+    value: __patchedFnToString, writable: true, enumerable: false, configurable: true
+  });
+
   const __mutationObservers = [];
   const __state = {
     cookiesWritten: [],
@@ -2078,6 +2100,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   };
 
   const __t0 = __hostNowMs();
+  const __epochT0 = Date.now();
   let __lastPerfNow = 0.0;
   const __perfEntries = [];
   const __navEntry = {
@@ -2095,20 +2118,21 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     { name: "first-contentful-paint", entryType: "paint", startTime: 121.6, duration: 0 }
   ];
   const performance = {
-    timeOrigin: __t0,
+    timeOrigin: __epochT0,
     now() {
       const raw = Math.max(0, __hostNowMs() - __t0);
-      __lastPerfNow = raw > __lastPerfNow ? raw : (__lastPerfNow + 0.005);
+      const q = Math.floor(raw * 10) / 10;
+      if (q > __lastPerfNow) __lastPerfNow = q;
       return __lastPerfNow;
     },
     timing: {
-      navigationStart: Math.floor(__t0), fetchStart: Math.floor(__t0) + 1,
-      domainLookupStart: Math.floor(__t0) + 2, domainLookupEnd: Math.floor(__t0) + 14,
-      connectStart: Math.floor(__t0) + 14, secureConnectionStart: Math.floor(__t0) + 25, connectEnd: Math.floor(__t0) + 46,
-      requestStart: Math.floor(__t0) + 47, responseStart: Math.floor(__t0) + 94, responseEnd: Math.floor(__t0) + 113,
-      domLoading: Math.floor(__t0) + 114, domInteractive: Math.floor(__t0) + 129,
-      domContentLoadedEventStart: Math.floor(__t0) + 132, domContentLoadedEventEnd: Math.floor(__t0) + 134,
-      domComplete: Math.floor(__t0) + 142, loadEventStart: Math.floor(__t0) + 142, loadEventEnd: Math.floor(__t0) + 142
+      navigationStart: __epochT0, fetchStart: __epochT0 + 1,
+      domainLookupStart: __epochT0 + 2, domainLookupEnd: __epochT0 + 14,
+      connectStart: __epochT0 + 14, secureConnectionStart: __epochT0 + 25, connectEnd: __epochT0 + 46,
+      requestStart: __epochT0 + 47, responseStart: __epochT0 + 94, responseEnd: __epochT0 + 113,
+      domLoading: __epochT0 + 114, domInteractive: __epochT0 + 129,
+      domContentLoadedEventStart: __epochT0 + 132, domContentLoadedEventEnd: __epochT0 + 134,
+      domComplete: __epochT0 + 142, loadEventStart: __epochT0 + 142, loadEventEnd: __epochT0 + 142
     },
     memory: { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 10485760, usedJSHeapSize: 5242880 },
     mark(n) { __perfEntries.push({ name: String(n), entryType: "mark", startTime: this.now(), duration: 0 }); },
@@ -3567,6 +3591,25 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     };
   }
   try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
+  for (const [fn, nm] of [
+    [performance.now, "now"], [performance.mark, "mark"], [performance.measure, "measure"],
+    [performance.clearMarks, "clearMarks"], [performance.clearMeasures, "clearMeasures"],
+    [performance.getEntries, "getEntries"], [performance.getEntriesByType, "getEntriesByType"],
+    [performance.getEntriesByName, "getEntriesByName"],
+    [setTimeout, "setTimeout"], [clearTimeout, "clearTimeout"],
+    [setInterval, "setInterval"], [clearInterval, "clearInterval"],
+    [requestAnimationFrame, "requestAnimationFrame"], [cancelAnimationFrame, "cancelAnimationFrame"],
+    [requestIdleCallback, "requestIdleCallback"], [cancelIdleCallback, "cancelIdleCallback"],
+    [queueMicrotask, "queueMicrotask"], [fetch, "fetch"], [atob, "atob"], [btoa, "btoa"],
+    [document.querySelector, "querySelector"], [document.querySelectorAll, "querySelectorAll"],
+    [document.getElementById, "getElementById"], [document.createElement, "createElement"],
+    [document.addEventListener, "addEventListener"], [document.removeEventListener, "removeEventListener"],
+    [document.hasFocus, "hasFocus"],
+    [w.matchMedia, "matchMedia"], [w.getComputedStyle, "getComputedStyle"],
+    [w.scrollTo, "scrollTo"], [w.scroll, "scroll"], [w.scrollBy, "scrollBy"],
+    [w.addEventListener, "addEventListener"], [w.removeEventListener, "removeEventListener"],
+    [w.dispatchEvent, "dispatchEvent"]
+  ]) { __markNative(fn, nm); }
   __bootDone = true;
   __state.mutated = false;
   __state.patches.length = 0;

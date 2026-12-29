@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX v0.38.0 proven-cause regression suite.
+"""BloodX v0.39.0 proven-cause regression suite.
 
-Verifies all v0.38.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
+Verifies all v0.39.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
   1. Stateful Canvas 2D (dynamic PNG toDataURL, getImageData, font-aware measureText,
      Path2D, OffscreenCanvas) + WebGL 1 & 2 (HIGH_INT precision=0, stateful readPixels,
      distinct WebGL vs 2D hashes, >=20 extensions).
@@ -11,7 +11,7 @@ Verifies all v0.38.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
      getElementById, nested <template> depth tracking, HTMLMediaElement.play(),
      per-realm iframe DOM constructors (cw.HTMLElement !== HTMLElement).
   4. Monotonic performance.now(), 60Hz rAF, PerformanceObserver buffered navigation/paint,
-     navigator.sendBeacon POST + Image beacon HTTP dispatch, permissions.query, v0.38.0.
+     navigator.sendBeacon POST + Image beacon HTTP dispatch, permissions.query, v0.39.0.
 """
 import http.server
 import json
@@ -222,7 +222,7 @@ def test_4_timers_perf_beacons_and_version():
     finally:
         srv.shutdown()
     rc, vout, _ = run_bloodx("doctor")
-    assert rc == 0 and json.loads(vout).get("version") == "0.38.0", vout
+    assert rc == 0 and json.loads(vout).get("version") == "0.39.0", vout
 
 
 def main():
@@ -242,7 +242,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}", file=sys.stderr)
             sys.exit(1)
-    print(f"=== v0.38.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.39.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":

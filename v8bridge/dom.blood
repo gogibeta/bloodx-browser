@@ -356,8 +356,10 @@ pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max
     }
     let drain_code = "(() => { const st = globalThis.__bx_internal_state; let ran = 0; const q = st.timers.splice(0, 64); for (const t of q) { if (!t.cleared) { ran++; try { t.fn(); } catch(_) {} } } return String(ran); })()"
     let r: u64 = 0
+    let drain_t0 = std.perf.now_ns()
     let pending_code = "(() => String(globalThis.__bx_internal_state.timers.length))()"
     while r < max_rounds {
+        if r >= 8 && (std.perf.now_ns() - drain_t0) / 1_000_000 >= 1200 { break }
         let _ = v8_run_microtasks(sess.iso)
         let res = v8_eval_script_budgeted(sess.iso, sess.ctx, drain_code, "bloodx:drain.js", sess.budget_ms)
         let _ = v8_run_microtasks(sess.iso)

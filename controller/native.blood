@@ -1011,7 +1011,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         }
         prev_round_critical = round_critical > 0
         if round_resolved > 0 {
-            v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+            v8bridge.v8_session_drain_event_loop(mut sess, false, 128)
         }
         if exit_reason == "inner_time_cap" { break }
         continue(round + 1)
@@ -1049,7 +1049,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
     let r = v8bridge.v8_session_run_script(mut sess, wrapped_expr, "eval.js", false)
     let page_url = if s.current_url.is_empty() { "about:blank" } else { s.current_url.clone() }
     native_v8_drain_network(mut s, mut sess, page_url, false, t0, false)
-    v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+    v8bridge.v8_session_drain_event_loop(mut sess, false, 128)
     let nav_parts = engine.parse_url(page_url)
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
     loop (jci: u64 = 0) {
@@ -1179,11 +1179,11 @@ fn native_run_v8blood_page(
         continue(ai + 1)
     }
     // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
-    v8bridge.v8_session_drain_event_loop(mut sess, true, 32)
+    v8bridge.v8_session_drain_event_loop(mut sess, true, 128)
     let ssr_rich = engine.context_document_text(s.native_ctx).len() >= 1500
     let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
     if had_net {
-        v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 128)
     }
 
     // Sync document.cookie writes into s.cookie_jar
@@ -1282,6 +1282,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.wire_sgss_age_ms = 0
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
+        let hop_t0 = std.perf.now_ns()
         wire_hops += 1
         out = native_fetch_with_ref(mut s, cur_target, cur_ref, cur_sfs)
         if !out.ok {
@@ -1305,14 +1306,14 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
         if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
-            wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, t0)
+            wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, hop_t0)
         }
         let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
         let js_nav = if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
             native_dispose_v8_session(mut s)
             ""
         } else {
-            native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, t0)
+            native_run_v8blood_page(mut s, out.final_url, nav_parts.host, ck_v8, script_tags, fetch_ext, v8_jit, js_trace, hop_t0)
         }
         if !js_nav.is_empty() && js_hop < 4 {
             let next_u = engine.resolve_url(out.final_url, js_nav)
@@ -1557,7 +1558,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let res_json = v8bridge.v8_session_agent_action(sess, op_json)
             let t0 = std.perf.now_ns()
             native_v8_drain_network(mut s, mut sess, s.current_url, false, t0, false)
-            v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+            v8bridge.v8_session_drain_event_loop(mut sess, false, 128)
             let cur = std.json.Cursor.new(std.bytes.of_str(res_json))
             let ok_flag = try { cur.field("ok")?.as_bool()? } catch { _ => false }
             let nav_url = try { cur.field("nav_url")?.as_str()? } catch { _ => "" }
