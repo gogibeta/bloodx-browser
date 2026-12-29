@@ -257,6 +257,31 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       __childFrames.push(child);
       __syncWindowFrames();
     }
+    const __tagLow = child.tagName ? child.tagName.toLowerCase() : "";
+    if (__tagLow.indexOf("-") >= 0) {
+      if (!child._bxTracked && __allElements.indexOf(child) < 0) {
+        child._bxTracked = true;
+        __allElements.push(child);
+      }
+      const __ctor = __customEls[__tagLow];
+      if (__ctor && __ctor.prototype && !child._bxUpgraded) {
+        child._bxUpgraded = true;
+        try {
+          __ceUpgradeStack.push(child);
+          try { new __ctor(); } catch (_c) {
+            if (__ceUpgradeStack[__ceUpgradeStack.length - 1] === child) __ceUpgradeStack.pop();
+            Object.setPrototypeOf(child, __ctor.prototype);
+          }
+          const __obs = Array.isArray(__ctor.observedAttributes) ? __ctor.observedAttributes : [];
+          if (typeof child.attributeChangedCallback === "function" && __obs.length) {
+            for (const __ak of __obs) {
+              const __lk = String(__ak).toLowerCase();
+              if (child._attrs && __lk in child._attrs) child.attributeChangedCallback(__lk, null, child._attrs[__lk]);
+            }
+          }
+        } catch (e) { __state.logs.push("ce_upg_err[" + __tagLow + "]: " + String(e)); }
+      }
+    }
     if (typeof child.connectedCallback === "function") {
       try { child.connectedCallback(); } catch (e) { __state.logs.push("ce_conn_err: " + String(e)); }
     }
@@ -284,6 +309,12 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (typeof child.onload === "function") { try { child.onload(ev); } catch (_) {} }
         child.dispatchEvent(ev);
       });
+    }
+    if (child.childNodes && child.childNodes.length) {
+      const __kids = child.childNodes.slice();
+      for (let __ci = 0; __ci < __kids.length; __ci++) {
+        if (__kids[__ci] && __kids[__ci].nodeType === 1) __onNodeAttached(child, __kids[__ci]);
+      }
     }
   }
   class Node extends EventTarget {
@@ -605,7 +636,15 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     getAttributeNames() { return Object.keys(this._attrs); }
     assignedNodes() { return this.childNodes.slice(); }
     assignedElements() { return this.childNodes.filter(c => c.nodeType === 1); }
-    get attributes() { return Object.keys(this._attrs).map(name => ({ name, value: this._attrs[name] })); }
+    get attributes() {
+      const self = this;
+      const arr = Object.keys(this._attrs).map(name => ({ name, localName: name, value: this._attrs[name], nodeType: 2, nodeName: name, ownerElement: self }));
+      arr.item = (i) => arr[i] || null;
+      arr.getNamedItem = (n) => { const k = String(n).toLowerCase(); return (k in self._attrs) ? { name: k, localName: k, value: self._attrs[k], nodeType: 2, nodeName: k, ownerElement: self } : null; };
+      arr.setNamedItem = (a) => { if (a && a.name) self.setAttribute(a.name, a.value != null ? a.value : ""); return null; };
+      arr.removeNamedItem = (n) => { const old = arr.getNamedItem(n); if (old) self.removeAttribute(n); return old; };
+      return arr;
+    }
     setAttribute(k, v) {
       const key = String(k).toLowerCase();
       const oldV = key in this._attrs ? this._attrs[key] : null;
@@ -657,6 +696,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           ch.parentNode = this;
           this.childNodes.push(ch);
           __indexSubtreeIds(ch);
+          if (this.isConnected && ch.nodeType === 1) __onNodeAttached(this, ch);
         }
         frag.childNodes.length = 0;
         this._parsedInnerHTML = true;

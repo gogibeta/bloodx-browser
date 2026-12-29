@@ -337,10 +337,11 @@ pub fn v8_session_set_current_script(sess: V8PageSession, script_idx: i64) needs
 
 pub fn v8_session_run_script(mut sess: V8PageSession, code: str, filename: str, is_module: bool) -> V8EvalResult needs { v8.Rt } {
     sess.scripts_run += 1
+    let eff_budget = if code.len() > 2_000_000 && sess.budget_ms > 0 && sess.budget_ms < 3800 { 3800 } else { sess.budget_ms }
     let r = if is_module {
-        v8_eval_module(sess.iso, sess.ctx, code, filename, sess.budget_ms)
+        v8_eval_module(sess.iso, sess.ctx, code, filename, eff_budget)
     } else {
-        v8_eval_script_budgeted(sess.iso, sess.ctx, code, filename, sess.budget_ms)
+        v8_eval_script_budgeted(sess.iso, sess.ctx, code, filename, eff_budget)
     }
     if !r.ok { sess.last_err = r.error.clone() }
     r
@@ -421,7 +422,8 @@ pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url
 /// Resolve a dynamically inserted <script src="..."> element, executing its body and firing load/error.
 pub fn v8_session_resolve_script(sess: V8PageSession, req_id: u64, ok: bool, url: str, code: str) needs { v8.Rt } {
     if ok && !code.is_empty() {
-        let er = v8_eval_script_budgeted(sess.iso, sess.ctx, code, url, sess.budget_ms)
+        let eff_b = if code.len() > 2_000_000 && sess.budget_ms > 0 && sess.budget_ms < 3800 { 3800 } else { sess.budget_ms }
+        let er = v8_eval_script_budgeted(sess.iso, sess.ctx, code, url, eff_b)
         if !er.ok && !er.error.is_empty() {
             let log_js = "(() => { const st = globalThis.__bx_internal_state; if (st && st.logs) st.logs.push('dyn_script_err[${json_esc(url)}]: ${json_esc(er.error)}'); })()"
             let _ = v8_eval_script(sess.iso, sess.ctx, log_js, "bloodx:dyn_script_err.js")

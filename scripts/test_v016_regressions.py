@@ -126,7 +126,7 @@ def test_2_tls12_coalesced_nginx_pattern():
     # Check JA4 unchanged via identity/tls probe
     r_doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=dict(os.environ, BLOODX_MODE="native"), timeout=10)
     doc = json.loads(r_doc.stdout)
-    assert doc.get("version") == "0.28.0", f"expected 0.28.0 got {doc.get('version')}"
+    assert doc.get("version") == "0.29.0", f"expected 0.28.0 got {doc.get('version')}"
 
     # Test real TLS 1.2 server using Python ssl.SSLContext (OpenSSL backend, coalesces TLS 1.2 ServerHello+Cert+SKE+SHD)
     port = free_port()

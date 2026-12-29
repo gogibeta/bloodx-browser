@@ -746,9 +746,9 @@ fn etag_store(mut cache: Vec<engine.NavHeader>, url: str, etag: str) {
 
 // Lean critical-subresource fetcher: ON by default (opt-out via BLOODX_SUBRESOURCES=0),
 // capped to 6 critical stylesheets/preloads/icon/image within 450ms (reusing open H2 conn).
-fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
+fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: str, html: str, t0: u64) -> u64 needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio } {
     let sub_env = match std.sys.Env.var("BLOODX_SUBRESOURCES") { .Some(v) => engine.ascii_lower(v.trim()), .None => "1" }
-    if sub_env == "0" || sub_env == "false" || sub_env == "off" || sub_env == "none" { return }
+    if sub_env == "0" || sub_env == "false" || sub_env == "off" || sub_env == "none" { return 0 }
     let low = engine.ascii_lower(html)
     let fetched: u64 = 0
     let c_style: u64 = 0
@@ -812,6 +812,7 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     if trace && fetched > 0 {
         std.sys.Stdio.eprintln("[net-trace] subresources-summary count=${std.text.show(fetched)} style=${std.text.show(c_style)} script=${std.text.show(c_script)} icon=${std.text.show(c_icon)} img=${std.text.show(c_img)} bytes=${std.text.show(total_bytes)}")
     }
+    fetched
 }
 
 fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
@@ -824,7 +825,7 @@ fn native_dispose_v8_session(mut s: BrowserSession) needs { v8.Rt } {
     }
 }
 
-fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
+fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, js_trace: bool, t0: u64) -> bool needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
     let total_reqs: u64 = 0
     let critical_reqs: u64 = 0
     let svg_reqs: u64 = 0
@@ -955,6 +956,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         let tot_ms = (std.perf.now_ns() - t0) / 1_000_000
         std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} deferred_dropped=${std.text.show(deferred_dropped)} elapsed_ms=${std.text.show(tot_ms)}")
     }
+    total_reqs > 0
 }
 
 pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Stdio, v8.Rt } {
@@ -1105,8 +1107,10 @@ fn native_run_v8blood_page(
     }
     // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop
     v8bridge.v8_session_drain_event_loop(mut sess, true, 32)
-    native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0)
-    v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+    let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0)
+    if had_net {
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 32)
+    }
 
     // Sync document.cookie writes into s.cookie_jar
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
@@ -1128,6 +1132,24 @@ fn native_run_v8blood_page(
     engine.context_add_scripts_executed(mut s.native_ctx, sess.scripts_run)
     s.v8_sess = .Some(sess)
     js_nav
+}
+
+fn has_runnable_scripts(script_tags: Vec<engine.DomScript>, fetch_ext: bool) -> bool {
+    loop (i: u64 = 0) {
+        if i >= script_tags.len() { break }
+        let tag = script_tags[i]
+        if is_js_script_type(tag.script_type) {
+            if tag.src.is_empty() {
+                if !tag.code.trim().is_empty() && (fetch_ext || tag.code.len() <= 131072) {
+                    return true
+                }
+            } else if fetch_ext && !is_skippable_script_url(tag.src) {
+                return true
+            }
+        }
+        continue(i + 1)
+    }
+    false
 }
 
 pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_history: bool, args_json: str) -> str needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt } {
@@ -1158,8 +1180,11 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let out = FetchOutcome { ok: false, status: 0, final_url: cur_target.clone(), html: "", error_code: "", error_detail: "", needs_fallback: false }
     let ctx_rep = engine.ChallengeReport { kind: engine.ChallengeKind.None, action: engine.ChallengeAction.Allow, fast_fail: false, reason: "ok" }
     let pre_js_dom_text = ""
+    let wire_hops: u64 = 0
+    let wire_subres: u64 = 0
     loop (js_hop: u64 = 0) {
         if js_hop >= 5 { break }
+        wire_hops += 1
         out = native_fetch_with_ref(mut s, cur_target, cur_ref, cur_sfs)
         if !out.ok {
             let detail = "${out.error_code}: ${out.error_detail}"
@@ -1182,10 +1207,10 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
         if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
-            native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, t0)
+            wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, t0)
         }
         let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
-        let js_nav = if script_tags.is_empty() && s.init_scripts.is_empty() {
+        let js_nav = if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
             native_dispose_v8_session(mut s)
             ""
         } else {
@@ -1208,6 +1233,13 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_to_json(s.cookie_jar))?; true } catch { _ => false }
     }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+    if net_trace_enabled() {
+        let wp_end = engine.parse_url(out.final_url)
+        let ck_names_end = engine.jar_cookie_names_redacted(s.cookie_jar, wp_end.host, wp_end.path, wp_end.scheme == "https")
+        let h2_active = match s.h2_conn { .Some(c) => c.active, .None => false }
+        let h2_next_sid: u64 = match s.h2_conn { .Some(c) => c.next_stream_id, .None => 0 }
+        std.sys.Stdio.eprintln("[wire-summary] url=${out.final_url} status=${std.text.show(out.status)} hops=${std.text.show(wire_hops)} h2_pool_active=${if h2_active { "1" } else { "0" }} next_sid=${std.text.show(h2_next_sid)} subresources=${std.text.show(wire_subres)} cookies_sent=[${ck_names_end}] elapsed_ms=${std.text.show(elapsed_ms)}")
+    }
     let np = engine.native_extract(out.final_url, out.status, out.html)
     let report = np.challenge.clone()
     let needs_fb = np.needs_fallback
