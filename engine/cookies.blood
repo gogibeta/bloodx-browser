@@ -136,7 +136,27 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
             let ma = try { std.num.parse_i64(attr[8..attr.len()].trim())? } catch { _ => 1 }
             if ma <= 0 { expired = true }
         } else if low.starts_with("expires=") {
-            if low.contains("1970") || low.contains("1990") || low.contains("1999") || low.contains("2000") {
+            // RFC 6265 §5.1.1: scan for 4-digit year in Expires date string
+            let yr: i64 = 0
+            let run: u64 = 0
+            let acc: i64 = 0
+            loop (ei: u64 = 8) {
+                if ei >= low.len() { break }
+                let b = low.byte(ei)
+                if b >= 48 && b <= 57 {
+                    acc = acc * 10 + (b - 48).to_i64()
+                    run += 1
+                    if run == 4 && acc >= 1900 && acc <= 2999 {
+                        yr = acc
+                        break
+                    }
+                } else {
+                    run = 0
+                    acc = 0
+                }
+                continue(ei + 1)
+            }
+            if yr > 0 && yr < 2026 {
                 expired = true
             }
         }
@@ -153,14 +173,34 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
 }
 
 pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
-    let pairs: Vec<str> = []
+    // RFC 6265 §5.4 Step 2: longer path first
+    let matched: Vec<JarCookie> = []
     loop (i: u64 = 0) {
         if i >= jar.cookies.len() { break }
         let c = jar.cookies[i]
         if (!c.secure || is_https) && domain_matches(c.domain, req_host, c.host_only) && path_matches(c.path, req_path) {
-            pairs.push("${c.name}=${c.value}")
+            matched.push(c.clone())
         }
         continue(i + 1)
+    }
+    // Insertion sort descending by path length (stable for equal path lengths)
+    loop (si: u64 = 1) {
+        if si >= matched.len() { break }
+        let key = matched[si].clone()
+        let j = si
+        loop () {
+            if j == 0 || matched[j - 1].path.len() >= key.path.len() { break }
+            matched[j] = matched[j - 1].clone()
+            j -= 1
+        }
+        matched[j] = key
+        continue(si + 1)
+    }
+    let pairs: Vec<str> = []
+    loop (pi: u64 = 0) {
+        if pi >= matched.len() { break }
+        pairs.push("${matched[pi].name}=${matched[pi].value}")
+        continue(pi + 1)
     }
     std.text.join(pairs, "; ")
 }

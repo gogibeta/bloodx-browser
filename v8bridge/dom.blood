@@ -158,8 +158,18 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
     let elems: Vec<str> = []
     let limit = if doc.nodes.len() > 8000 { 8000 } else { doc.nodes.len() }
     let script_seq: i64 = 0
+    let comment_cnt: u64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
+        if nd.tag == "#comment" {
+            if comment_cnt < 600 {
+                comment_cnt += 1
+                let ctxt = utf8_prefix(nd.text, 64)
+                let cobj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#comment\",\"text\":\"${json_esc(ctxt)}\"}"
+                elems.push(cobj)
+            }
+            continue
+        }
         if nd.tag.is_empty() || nd.tag.starts_with("#") { continue }
         let id_val = ""
         let cls_val = ""

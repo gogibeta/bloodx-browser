@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.26.0 Muse-Style Agentic Control Verification (ZERO Screenshots, MCP Only).
+"""BloodX v0.27.0 Muse-Style Agentic Control Verification (ZERO Screenshots, MCP Only).
 Drives BloodX across 10 real public sites purely via structured accessibility/DOM snapshots
 and ref-based actions (e1, e2...), recording per-site raw logs in evidence_v0140/after/mcp_agentic_<site>.log.
 """
@@ -254,7 +254,7 @@ def main():
     med_all = round(statistics.median(all_action_ms), 2) if all_action_ms else 0.0
     summary_path = os.path.join(OUT_DIR, "mcp_agentic_summary.log")
     with open(summary_path, "w") as f:
-        f.write(f"=== BloodX v0.26.0 MCP Agentic Matrix Summary (ZERO screenshots) ===\n")
+        f.write(f"=== BloodX v0.27.0 MCP Agentic Matrix Summary (ZERO screenshots) ===\n")
         f.write(f"passed={passed}/{len(rows)} median_action_roundtrip_ms={med_all}\n\n")
         for r in rows:
             med_a = round(statistics.median(r["action_ms"]), 2) if r["action_ms"] else 0.0

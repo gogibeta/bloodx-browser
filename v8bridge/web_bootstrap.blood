@@ -1451,7 +1451,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     for (const item of __cfg.elements) {
       const tUpper = String(item.tag || "DIV").toUpperCase();
       let el;
-      if (tUpper === "HTML") { el = __docEl; }
+      if (tUpper === "#COMMENT") { el = new Comment(item.text || ""); }
+      else if (tUpper === "HTML") { el = __docEl; }
       else if (tUpper === "HEAD") { el = __head; }
       else if (tUpper === "BODY") { el = __body; }
       else {
@@ -1561,22 +1562,60 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     },
     writeln(...args) { document.write(...args, "\\n"); },
     createTreeWalker(root, whatToShow, filter) {
-      const list = [];
+      const r = root || __body;
+      const mask = whatToShow == null ? 0xFFFFFFFF : (whatToShow >>> 0);
+      const accept = (n) => {
+        const bit = n && n.nodeType ? (1 << (n.nodeType - 1)) : 0;
+        if ((mask & bit) === 0) return false;
+        if (typeof filter === "function") return filter(n) === 1;
+        if (filter && typeof filter.acceptNode === "function") return filter.acceptNode(n) === 1;
+        return true;
+      };
+      const list = [r];
       function collect(n) {
         if (!n) return;
-        list.push(n);
-        for (const c of (n.childNodes || [])) collect(c);
+        for (const c of (n.childNodes || [])) {
+          if (accept(c)) list.push(c);
+          collect(c);
+        }
       }
-      collect(root || __body);
+      collect(r);
       let idx = 0;
       return {
-        root: root || __body,
-        currentNode: list[0] || null,
+        root: r,
+        whatToShow: mask,
+        filter: filter || null,
+        currentNode: r,
         nextNode() { if (idx + 1 < list.length) { this.currentNode = list[++idx]; return this.currentNode; } return null; },
         previousNode() { if (idx > 0) { this.currentNode = list[--idx]; return this.currentNode; } return null; }
       };
     },
-    createNodeIterator(root, whatToShow, filter) { return this.createTreeWalker(root, whatToShow, filter); },
+    createNodeIterator(root, whatToShow, filter) {
+      const r = root || __body;
+      const mask = whatToShow == null ? 0xFFFFFFFF : (whatToShow >>> 0);
+      const accept = (n) => {
+        const bit = n && n.nodeType ? (1 << (n.nodeType - 1)) : 0;
+        if ((mask & bit) === 0) return false;
+        if (typeof filter === "function") return filter(n) === 1;
+        if (filter && typeof filter.acceptNode === "function") return filter.acceptNode(n) === 1;
+        return true;
+      };
+      const list = [];
+      function collect(n) {
+        if (!n) return;
+        if (accept(n)) list.push(n);
+        for (const c of (n.childNodes || [])) collect(c);
+      }
+      collect(r);
+      let idx = -1;
+      return {
+        root: r,
+        whatToShow: mask,
+        filter: filter || null,
+        nextNode() { if (idx + 1 < list.length) return list[++idx]; return null; },
+        previousNode() { if (idx > 0) return list[--idx]; return null; }
+      };
+    },
     createRange() { return new Range(); },
     getElementById(id) { return __elementsById[String(id)] || null; },
     querySelector(sel) {

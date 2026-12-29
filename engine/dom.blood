@@ -234,9 +234,19 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
         }
         let b = raw_html.byte(i)
         if b == 60 { // '<'
-            // Check comment <!-- ... -->
+            // Check comment <!-- ... --> (preserve as #comment node for SSR hydration anchors)
             if i + 3 < n && raw_html.byte(i + 1) == 33 && raw_html.byte(i + 2) == 45 && raw_html.byte(i + 3) == 45 {
                 let end_c = try { raw_html.find_from("-->", i + 4)? } catch { _ => n }
+                if !in_script && !in_style && doc.nodes.len() < 12000 {
+                    let c_text = raw_html[i + 4..end_c].clone()
+                    let parent_id = if stack.is_empty() { 0 } else { stack[stack.len() - 1] }
+                    let nid = doc.nodes.len()
+                    doc.nodes.push(DomNode {
+                        id: nid, parent: parent_id.to_i64(), tag: "#comment", text: c_text,
+                        attrs: [], children: [], ref_num: 0, checked: false, value: ""
+                    })
+                    if parent_id < doc.nodes.len() { doc.nodes[parent_id].children.push(nid) }
+                }
                 i = if end_c < n { end_c + 3 } else { n }
                 continue
             }
@@ -406,7 +416,7 @@ pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
         let cid = try { stack.pop()? } catch { _ => break }
         if cid >= doc.nodes.len() { continue }
         let node = doc.nodes[cid]
-        if node.tag == "script" || node.tag == "style" || node.tag == "head" || node.tag == "noscript" {
+        if node.tag == "script" || node.tag == "style" || node.tag == "head" || node.tag == "noscript" || node.tag == "#comment" {
             continue
         }
         if node.tag == "#text" {

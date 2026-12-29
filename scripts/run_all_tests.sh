@@ -28,3 +28,4 @@ python3 scripts/test_v023_regressions.py
 python3 scripts/test_v024_regressions.py
 python3 scripts/test_v025_regressions.py
 python3 scripts/test_v026_regressions.py
+python3 scripts/test_v027_regressions.py
