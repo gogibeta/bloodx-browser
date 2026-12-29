@@ -128,7 +128,7 @@ test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle
             """
             let r = v8_session_run_script(mut sess, code, "page.js", false)
             assert r.ok && r.value == "undefined"
-            v8_session_drain_event_loop(mut sess, true, 4)
+            v8_session_drain_event_loop(mut sess, true, 4, true)
             let cookies = v8_session_take_cookies(sess)
             let nav = v8_session_take_nav_url(sess)
             let patched = v8_session_sync_to_doc(sess, mut doc)
@@ -182,7 +182,7 @@ test "v8bridge07_blob_file_formdata_multipart" {
             """
             let r = v8_session_run_script(mut sess, code, "t7.js", false)
             assert r.ok && r.value.contains("\"fName\":\"note.txt\"") && r.value.contains("\"fSize\":12") && r.value.contains("\"okUrl\":true") && r.value.contains("\"hasUpload\":true")
-            v8_session_drain_event_loop(mut sess, false, 8)
+            v8_session_drain_event_loop(mut sess, false, 8, true)
             let reqs = v8_session_take_http_reqs(sess)
             let r_fr = v8_session_run_script(mut sess, "frText", "t7_fr.js", false)
             v8_session_dispose(sess)
@@ -267,7 +267,7 @@ test "v8bridge09_mutation_observer_message_channel_shadow_dom" {
             """
             let r = v8_session_run_script(mut sess, code, "t9.js", false)
             assert r.ok && r.value.contains("\"nf\":1") && r.value.contains("\"meType\":\"click\"") && r.value.contains("\"hdocTitle\":\"sub\"")
-            v8_session_drain_event_loop(mut sess, false, 8)
+            v8_session_drain_event_loop(mut sess, false, 8, true)
             let r2 = v8_session_run_script(mut sess, "JSON.stringify({ observed, msgGot })", "t9_chk.js", false)
             let patched = v8_session_sync_to_doc(sess, mut doc)
             v8_session_dispose(sess)
@@ -314,7 +314,7 @@ test "v8bridge10_creepjs_template_patch_iframe_isolation_and_serialize" {
             """
             let r = v8_session_run_script(mut sess, code, "t10.js", false)
             assert r.ok
-            v8_session_drain_event_loop(mut sess, false, 8)
+            v8_session_drain_event_loop(mut sess, false, 8, true)
             let patched = v8_session_sync_to_doc(sess, mut doc)
             v8_session_dispose(sess)
             assert patched >= 1
@@ -338,7 +338,7 @@ test "v0.14 coherence: single Chrome version across UA, userAgentData.brands, an
                 "let out=''; navigator.userAgentData.getHighEntropyValues(['fullVersionList','platformVersion','architecture','bitness']).then(h => { out = navigator.userAgentData.brands.map(b=>b.brand+':'+b.version).join('|') + '||' + h.uaFullVersion + '||' + navigator.hardwareConcurrency + '||' + new Date().getTimezoneOffset() + '||' + window.innerHeight + '||' + screen.height + '||' + (typeof window.chrome) + '||' + navigator.plugins.length; });",
                 "coh.js", false)
             assert r.ok
-            v8_session_drain_event_loop(mut sess, false, 8)
+            v8_session_drain_event_loop(mut sess, false, 8, true)
             let chk = v8_session_run_script(mut sess, "out", "chk.js", false)
             assert chk.ok
             assert chk.value.contains("Chromium:154")

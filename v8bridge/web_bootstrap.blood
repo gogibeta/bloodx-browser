@@ -221,14 +221,28 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (i >= 0) this.__listeners[type].splice(i, 1);
     }
     dispatchEvent(ev) {
-      if (!ev || !this.__listeners) return true;
+      if (!ev) return true;
       ev.target = this;
-      ev.currentTarget = this;
-      const list = (this.__listeners[ev.type] || []).slice();
-      for (let i = 0; i < list.length; i++) {
-        const ent = list[i];
-        if (ent.once) this.removeEventListener(ev.type, ent.fn);
-        try { if (typeof ent.fn === "function") ent.fn.call(this, ev); else ent.fn.handleEvent(ev); } catch (_) {}
+      let cur = this;
+      const seen = new Set();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        ev.currentTarget = cur;
+        const list = (cur.__listeners && cur.__listeners[ev.type]) ? cur.__listeners[ev.type].slice() : [];
+        for (let i = 0; i < list.length; i++) {
+          const ent = list[i];
+          if (ent.once) cur.removeEventListener(ev.type, ent.fn);
+          try { if (typeof ent.fn === "function") ent.fn.call(cur, ev); else ent.fn.handleEvent(ev); } catch (_) {}
+        }
+        const h = cur["on" + ev.type];
+        if (typeof h === "function") {
+          try { if (h.call(cur, ev) === false) ev.preventDefault(); } catch (_) {}
+        }
+        if (!ev.bubbles || ev._stopped) break;
+        if (cur.parentNode) cur = cur.parentNode;
+        else if (cur !== document && cur !== window && cur.nodeType === 1) cur = document;
+        else if (cur === document) cur = window;
+        else cur = null;
       }
       return !ev.defaultPrevented;
     }
@@ -3142,15 +3156,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
 
   function __fire(el, type, EvCtor, init) {
     const ev = new (EvCtor || Event)(type, Object.assign({ bubbles: true, cancelable: true }, init || {}));
-    ev.target = el;
     el.dispatchEvent(ev);
-    let p = el.parentNode;
-    while (p && ev.bubbles && !ev._stopped) {
-      p.dispatchEvent(ev);
-      p = p.parentNode;
-    }
-    const h = el["on" + type];
-    if (typeof h === "function") { try { h.call(el, ev); } catch (_) {} }
     return !ev.defaultPrevented;
   }
 
