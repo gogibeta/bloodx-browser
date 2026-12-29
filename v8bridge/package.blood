@@ -1,7 +1,7 @@
 Package {
     name: "v8bridge"
     version: "0.29.0"
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["malloc_trim"] }
     deps: [
         Dep { name: "v8", allow_ffi: true }
         Dep { name: "engine" }

@@ -122,6 +122,15 @@ pub fn v8_create_isolate(enable_jit: bool) -> Result<v8.Iso, str> needs { v8.Rt 
     }
 }
 
+pub shareable extern service LibcMem {
+    fn malloc_trim(pad: u64) -> i32 = "malloc_trim";
+}
+
+/// Return freed glibc heap arena pages back to the OS.
+pub fn v8_trim_heap() needs { v8bridge.LibcMem } {
+    let _ = LibcMem.malloc_trim(0)
+}
+
 /// Dispose a v8-blood isolate and release all mmap'd heap + register stack pages.
 pub fn v8_dispose_isolate(iso: v8.Iso) needs { v8.Rt } {
     iso.dispose()
