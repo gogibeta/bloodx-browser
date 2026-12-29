@@ -832,13 +832,17 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     let prev_round_critical: bool = false
     let exit_reason: str = "quiescent"
     let rounds_done: u64 = 0
+    let deferred_dropped: u64 = 0
+    let last_progress_ms: u64 = (std.perf.now_ns() - t0) / 1_000_000
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         rounds_done = round
         if round >= 40 || total_reqs >= 80 { exit_reason = "req_or_round_cap"; break }
-        let drain_cap_ms: u64 = if prev_round_critical && round >= 4 && critical_reqs >= 10 && svg_reqs == 0 { 5500 } else if total_reqs > 0 { 3500 } else { 2800 }
         let cur_ms = (std.perf.now_ns() - t0) / 1_000_000
+        let active_chain = prev_round_critical && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
+        let drain_cap_ms: u64 = if active_chain { 5200 } else if total_reqs > 0 { 3400 } else { 2600 }
         if cur_ms > drain_cap_ms { exit_reason = "time_cap"; break }
+        if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
         loop (pci: u64 = 0) {
             if pci >= pre_ck.len() { break }
@@ -847,7 +851,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         }
         let raw_reqs = v8bridge.v8_session_take_http_reqs(sess)
         if raw_reqs.is_empty() { exit_reason = "quiescent"; break }
-        // Prioritize critical module/script/API requests ahead of beacons and SVG assets
+        // Prioritize critical module/script/API requests; defer low-priority beacons/SVGs past snapshot once warm
         let ordered: Vec<v8bridge.V8HttpReq> = []
         let deferred: Vec<v8bridge.V8HttpReq> = []
         loop (oi: u64 = 0) {
@@ -857,17 +861,30 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             if is_low { deferred.push(rq.clone()) } else { ordered.push(rq.clone()) }
             continue(oi + 1)
         }
-        loop (di: u64 = 0) {
-            if di >= deferred.len() { break }
-            ordered.push(deferred[di].clone())
-            continue(di + 1)
+        let keep_low = cur_ms < 900 && round < 2
+        if keep_low {
+            loop (di: u64 = 0) {
+                if di >= deferred.len() { break }
+                ordered.push(deferred[di].clone())
+                continue(di + 1)
+            }
+        } else {
+            deferred_dropped += deferred.len()
+            loop (di: u64 = 0) {
+                if di >= deferred.len() { break }
+                if deferred[di].url.ends_with(".svg") {
+                    v8bridge.v8_session_resolve_http(sess, deferred[di].id, true, 200, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
+                }
+                continue(di + 1)
+            }
+            if ordered.is_empty() { exit_reason = "low_prio_deferred"; break }
         }
         let round_critical: u64 = 0
         let round_resolved: u64 = 0
         loop (pi: u64 = 0) {
             if pi >= ordered.len() || total_reqs >= 80 { break }
             let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
-            let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 4 && critical_reqs >= 10 && svg_reqs == 0 { 5500 } else { drain_cap_ms }
+            let eff_cap: u64 = if (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5200 } else { drain_cap_ms }
             if elapsed_ms > eff_cap { exit_reason = "inner_time_cap"; break }
             let req = ordered[pi]
             total_reqs += 1
@@ -882,6 +899,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 critical_reqs += 1
                 round_resolved += 1
                 let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() { last_progress_ms = (std.perf.now_ns() - t0) / 1_000_000 }
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
@@ -890,12 +908,13 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 for su in seen_scripts { if su == target_u { already_ran = true; break } }
                 if already_ran {
                     v8bridge.v8_session_resolve_script(sess, req.id, true, target_u, "")
-                } else if elapsed_ms < 3000 {
+                } else if elapsed_ms < 2200 {
                     round_critical += 1
                     critical_reqs += 1
                     round_resolved += 1
                     seen_scripts.push(target_u.clone())
                     let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                    if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() { last_progress_ms = (std.perf.now_ns() - t0) / 1_000_000 }
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] script ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                     let ok_sz = res.ok && res.html.len() <= 12582912
@@ -904,20 +923,21 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
                 }
             } else if req.method == "__BEACON_POST__" || req.method == "__BEACON_GET__" {
-                if beacon_reqs < 6 && elapsed_ms < 1500 {
+                if beacon_reqs < 4 && elapsed_ms < 900 {
                     beacon_reqs += 1
                     let http_m = if req.method == "__BEACON_POST__" { "POST" } else { "GET" }
                     let res = native_http_request(mut s, http_m, target_u, req_hdrs, req.body, page_url)
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] beacon ${http_m} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 }
-            } else if target_u.ends_with(".svg") && (svg_reqs >= 6 || elapsed_ms > 1200) {
+            } else if target_u.ends_with(".svg") && (svg_reqs >= 4 || elapsed_ms > 900) {
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] svg-cap skip ${target_u}") }
                 v8bridge.v8_session_resolve_http(sess, req.id, true, 200, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
             } else {
                 if target_u.ends_with(".svg") { svg_reqs += 1 } else { round_critical += 1; critical_reqs += 1 }
                 round_resolved += 1
                 let res = native_http_request(mut s, req.method, target_u, req_hdrs, req.body, page_url)
+                if !target_u.ends_with(".svg") && res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() { last_progress_ms = (std.perf.now_ns() - t0) / 1_000_000 }
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] http ${req.method} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 v8bridge.v8_session_resolve_http(sess, req.id, res.ok, res.status, res.html)
@@ -933,7 +953,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     }
     if js_trace {
         let tot_ms = (std.perf.now_ns() - t0) / 1_000_000
-        std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} elapsed_ms=${std.text.show(tot_ms)}")
+        std.sys.Stdio.eprintln("[v8blood-trace] drain-exit reason=${exit_reason} rounds=${std.text.show(rounds_done)} reqs=${std.text.show(total_reqs)} critical=${std.text.show(critical_reqs)} deferred_dropped=${std.text.show(deferred_dropped)} elapsed_ms=${std.text.show(tot_ms)}")
     }
 }
 
@@ -999,7 +1019,7 @@ fn native_run_v8blood_page(
     let active_idx = s.native_ctx.active_idx
     let doc = s.native_ctx.contexts[active_idx].doc.clone()
     native_dispose_v8_session(mut s)
-    let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, cookie_str, enable_jit, 5000)
+    let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, cookie_str, enable_jit, 2500)
     let sess = match sess_res {
         .Ok(v) => v,
         .Err(e) => {
@@ -1021,7 +1041,7 @@ fn native_run_v8blood_page(
     let ext_fetched: u64 = 0
     loop (ti: u64 = 0) {
         if ti >= script_tags.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 3200 { break }
         let tag = script_tags[ti]
         if !is_js_script_type(tag.script_type) {
             continue(ti + 1)
@@ -1036,7 +1056,7 @@ fn native_run_v8blood_page(
                 v8bridge.v8_session_set_current_script(sess, -1)
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] inline[${std.text.show(ti)}] len=${std.text.show(code_len)} ok=${if r.ok { "1" } else { "0" }} term=${if r.terminated { "1" } else { "0" }} err=${r.error}") }
             }
-        } else if fetch_ext && ext_fetched < 12 && !is_skippable_script_url(tag.src) {
+        } else if fetch_ext && ext_fetched < 10 && !is_skippable_script_url(tag.src) {
             let s_url = engine.resolve_url(page_url, tag.src)
             if !s_url.is_empty() {
                 ext_fetched += 1
@@ -1067,7 +1087,7 @@ fn native_run_v8blood_page(
     }
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 3400 { break }
         v8bridge.v8_session_set_current_script(sess, deferred_idxs[di])
         let r = v8bridge.v8_session_run_script(mut sess, deferred_codes[di], deferred_urls[di], false)
         v8bridge.v8_session_set_current_script(sess, -1)
@@ -1076,7 +1096,7 @@ fn native_run_v8blood_page(
     }
     loop (ai: u64 = 0) {
         if ai >= async_codes.len() { break }
-        if (std.perf.now_ns() - t0) / 1_000_000 > 8000 { break }
+        if (std.perf.now_ns() - t0) / 1_000_000 > 2400 { break }
         v8bridge.v8_session_set_current_script(sess, async_idxs[ai])
         let r = v8bridge.v8_session_run_script(mut sess, async_codes[ai], async_urls[ai], false)
         v8bridge.v8_session_set_current_script(sess, -1)

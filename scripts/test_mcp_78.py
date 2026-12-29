@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.25.0 MCP 78/78 Full Tool Verification Suite (stdio + HTTP multi-session).
+"""BloodX v0.26.0 MCP 78/78 Full Tool Verification Suite (stdio + HTTP multi-session).
 Enumerates tools/list over BOTH stdio and HTTP, invokes every one of the 78 tools
 against a live local page/session, and writes raw request/response excerpts to
 evidence_v0140/after/mcp_78.log (or BLOODX_MCP_LOG).
@@ -292,7 +292,7 @@ def main():
     except Exception: pass
 
     with open(LOG_PATH, "w") as f:
-        f.write(f"=== BloodX v0.25.0 MCP 78/78 Verification Log ===\n")
+        f.write(f"=== BloodX v0.26.0 MCP 78/78 Verification Log ===\n")
         f.write(f"stdio_tools_count={len(stdio_tools)} http_tools_count={len(http_tools)} http_match={http_session_ok} http_multisession={http_multi_ok}\n")
         f.write(f"invoked={len(results)} passed={passed} failed={failed}\n\n")
         for r in results:

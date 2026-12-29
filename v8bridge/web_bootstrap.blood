@@ -330,8 +330,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         const kids = child.childNodes.slice();
         const htmlParts = [];
         for (let i = 0; i < kids.length; i++) {
-          if (kids[i]._innerHTML) htmlParts.push(kids[i]._innerHTML);
-          else if (kids[i].textContent) htmlParts.push(kids[i].textContent);
+          const kt = kids[i].tagName;
+          if (kt !== "STYLE" && kt !== "SCRIPT" && kt !== "NOSCRIPT" && kt !== "TEMPLATE") {
+            if (kids[i]._innerHTML) htmlParts.push(kids[i]._innerHTML);
+            else if (kids[i].textContent) htmlParts.push(kids[i].textContent);
+          }
           this.appendChild(kids[i]);
         }
         child.childNodes.length = 0;
@@ -369,11 +372,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         child.childNodes.length = 0;
         __state.mutated = true;
         if (kids.length) __notifyMutation(this, { type: "childList", target: this, addedNodes: kids, removedNodes: [], attributeName: null, oldValue: null });
+        for (let i = 0; i < kids.length; i++) __onNodeAttached(this, kids[i]);
         return child;
       }
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.splice(idx, 0, child);
+      __indexSubtreeIds(child);
       __state.mutated = true;
       __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
       __onNodeAttached(this, child);
@@ -1066,6 +1071,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   class HTMLIFrameElement extends HTMLElement {
     constructor(id, domId) { super("iframe", id || "", domId || 0); }
     get contentDocument() {
+      if (!this.isConnected) return null;
       if (!this._contentDoc) {
         const idoc = Object.create(document);
         const ihtml = new Element("HTML", "", 0);
@@ -1081,6 +1087,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return this._contentDoc;
     }
     get contentWindow() {
+      if (!this.isConnected) return null;
       if (!this._contentWin) {
         const self = this;
         let cw = null;
@@ -1144,7 +1151,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (this._attrs && c._attrs) Object.assign(c._attrs, this._attrs);
       if (this.id) c.id = this.id;
       if (this.className) c.className = this.className;
-      if (deep) c.innerHTML = this._innerHTML || "";
+      if (deep) { if (this._content) c._content = this._content.cloneNode(true); else c.innerHTML = this._innerHTML || ""; }
       return c;
     }
   }
@@ -1359,7 +1366,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         i = end + 1;
         continue;
       }
-      const gt = s.indexOf(">", lt + 1);
+      let gt = -1, qCh = "";
+      for (let gi = lt + 1; gi < n; gi++) {
+        const ch = s[gi];
+        if (qCh) { if (ch === qCh) qCh = ""; }
+        else if (ch === '"' || ch === "'") qCh = ch;
+        else if (ch === ">") { gt = gi; break; }
+      }
       if (gt < 0) {
         stack[stack.length - 1].appendChild(new Text(s.slice(lt)));
         break;
@@ -1382,7 +1395,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const upTag = rawTag.toUpperCase();
       const el = upTag === "TEMPLATE" ? new HTMLTemplateElement() : (upTag === "IFRAME" ? new HTMLIFrameElement() : new HTMLElement(rawTag, "", 0));
       if (attrStr) {
-        const re = /([a-zA-Z0-9_:@.-]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+)))?/g;
+        const re = /([a-zA-Z0-9_:@.$\\-]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+)))?/g;
         let am;
         while ((am = re.exec(attrStr)) !== null) {
           const ak = am[1].toLowerCase();
