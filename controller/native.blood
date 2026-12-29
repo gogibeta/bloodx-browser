@@ -942,7 +942,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         let credit_ms: u64 = if script_exec_ms > 1000 { 1000 } else { script_exec_ms }
         let cur_ms: u64 = if raw_ms > credit_ms { raw_ms - credit_ms } else { 0 }
         let active_chain = !ssr_rich && prev_round_critical && round >= 3 && critical_reqs >= 8 && (module_reqs >= 2 || critical_reqs >= 8) && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
-        let drain_cap_ms: u64 = if active_chain { 5000 } else if ssr_rich { 2150 } else if total_reqs > 0 { 2400 } else { 2100 }
+        let drain_cap_ms: u64 = if active_chain { 5000 } else if ssr_rich { 1500 } else if total_reqs > 0 { 2400 } else { 2100 }
         if cur_ms > drain_cap_ms || (!active_chain && raw_ms > 3400) { exit_reason = "time_cap"; break }
         if round >= 2 && cur_ms > last_progress_ms + 1500 { exit_reason = "no_progress"; break }
         let pre_ck = v8bridge.v8_session_take_cookies(sess)
@@ -980,7 +980,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 }
                 continue(di + 1)
             }
-            if ordered.is_empty() { exit_reason = "low_prio_deferred"; break }
+            if ordered.is_empty() { v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false); exit_reason = "low_prio_deferred"; break }
         }
         let round_critical: u64 = 0
         let round_resolved: u64 = 0
@@ -1069,7 +1069,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             continue(pi + 1)
         }
         prev_round_critical = round_critical > 0
-        if round_resolved > 0 {
+        if round_resolved > 0 || !raw_reqs.is_empty() {
             v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, false)
         }
         if exit_reason == "inner_time_cap" { break }
@@ -1252,7 +1252,7 @@ fn native_run_v8blood_page(
     if had_net {
         let mid_el = (std.perf.now_ns() - t0) / 1_000_000
         v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && mid_el < 1600)
-        if (std.perf.now_ns() - t0) / 1_000_000 < 2400 {
+        if !ssr_rich && (std.perf.now_ns() - t0) / 1_000_000 < 2400 {
             let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
             if had_net2 {
                 let end_el = (std.perf.now_ns() - t0) / 1_000_000
@@ -1382,7 +1382,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
         let pre_title = engine.context_document_title(s.native_ctx)
         let pre_ch = engine.classify_page(out.final_url, out.status, pre_title, init_text, out.html)
-        let js_nav = if pre_ch.fast_fail {
+        let skip_v8_wall = (pre_ch.fast_fail && pre_ch.kind != engine.ChallengeKind.AwsWaf) || (s.router.mode == engine.EngineMode.NativeOnly && pre_ch.kind == engine.ChallengeKind.Akamai)
+        let js_nav = if skip_v8_wall {
             native_dispose_v8_session(mut s)
             ""
         } else {

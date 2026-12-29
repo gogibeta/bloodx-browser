@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX v0.46.0 proven-cause regression suite.
+"""BloodX v0.47.0 proven-cause regression suite.
 
-Verifies all 5 v0.46.0 fixes end-to-end against real ./bin/bloodx:
+Verifies all 5 v0.47.0 fixes end-to-end against real ./bin/bloodx:
 1. Google multi-hop cookie persistence (Set-Cookie + document.cookie upsert + JS redirect + profile_dir persistence + redacted per-hop trace)
 2. TLS 1.2 coalesced ServerHello+Certificate+SKE+SHD (nginx/OpenSSL pattern) + TLS 1.3 JA4 unchanged
 3. NPM window/Element scrollTo/scroll/scrollBy + options-object form + scrollX/scrollY/scrollingElement
@@ -126,7 +126,7 @@ def test_2_tls12_coalesced_nginx_pattern():
     # Check JA4 unchanged via identity/tls probe
     r_doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=dict(os.environ, BLOODX_MODE="native"), timeout=10)
     doc = json.loads(r_doc.stdout)
-    assert doc.get("version") == "0.46.0", f"expected 0.46.0 got {doc.get('version')}"
+    assert doc.get("version") == "0.47.0", f"expected 0.47.0 got {doc.get('version')}"
 
     # Test real TLS 1.2 server using Python ssl.SSLContext (OpenSSL backend, coalesces TLS 1.2 ServerHello+Cert+SKE+SHD)
     port = free_port()

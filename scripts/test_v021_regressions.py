@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.46.0 proven-cause regression suite.
+"""BloodX v0.47.0 proven-cause regression suite.
 
 Tests:
 1. document_collections_and_script_attrs: document.scripts/links/images/forms/styleSheets/all return HTMLCollection with length/indexOf/item; script src & nonce hydrated.
@@ -160,7 +160,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failed += 1
-    print(f"=== v0.46.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+    print(f"=== v0.47.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
     sys.exit(0 if failed == 0 else 1)
 
 
