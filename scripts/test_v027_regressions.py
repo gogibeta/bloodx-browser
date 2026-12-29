@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""BloodX v0.47.0 proven-cause regression suite.
+"""BloodX v0.48.0 proven-cause regression suite.
 
-Verifies v0.47.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
+Verifies v0.48.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
   1. End-to-end SSR HTML Comment nodes (<!--...-->) preserved in initial DOM (nodeType 8, data) without leaking into visible text.
   2. TreeWalker and NodeIterator respect NodeFilter.SHOW_COMMENT (128), SHOW_ELEMENT (1), and custom filter callbacks.
   3. RFC 6265 cookie expiry (past 4-digit Expires year e.g. 2024 deletes cookie) and path-length-descending Cookie header ordering.
-  4. Version 0.47.0 doctor check.
+  4. Version 0.48.0 doctor check.
 """
 import http.server
 import json
@@ -131,7 +131,7 @@ def test_4_version_0270():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.47.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.48.0", r.stdout
 
 
 def main():
@@ -148,7 +148,7 @@ def main():
         dt = int((time.monotonic() - t0) * 1000)
         print(f"PASS {name} ({dt}ms)")
         passed += 1
-    print(f"=== v0.47.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.48.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":

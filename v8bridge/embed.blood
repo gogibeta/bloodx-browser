@@ -192,24 +192,41 @@ pub fn v8_run_microtasks(iso: v8.Iso) -> bool needs { v8.Rt } {
     true
 }
 
-// Watchdog thread control block (3 u64 words in shared_block):
+// Watchdog thread control block (4 u64 words in 32-byte shared_block):
 // [0] iso.addr
 // [1] budget_ms (u64)
-// [2] done flag (0 = running, 1 = finished before deadline)
+// [2] state (0 = armed, 1 = finished, 2 = paused between steps)
+// [3] epoch (incremented before each step to reset per-step budget without respawning thread)
 fn watchdog_loop(arg: u64) -> v8.Val needs { v8.Rt } {
     let iso_addr = v8.ld(arg)
     let budget_ms = v8.ld(arg + 8)
     let elapsed: u64 = 0
+    let last_epoch: u64 = v8.ld(arg + 24)
     let step_ms: u64 = 5
     let ts: [i64; 2] = [0, 5_000_000]
-    while elapsed < budget_ms {
-        if v8.ld(arg + 16) != 0 { return v8.Val { bits: 0 } }
+    while true {
+        let st = v8.ld(arg + 16)
+        if st == 1 { return v8.Val { bits: 0 } }
+        let ep = v8.ld(arg + 24)
+        if ep != last_epoch {
+            last_epoch = ep
+            elapsed = 0
+        }
         let _ = v8.Sys.nanosleep(ts, 0)
-        elapsed += step_ms
-    }
-    if v8.ld(arg + 16) == 0 {
-        let iso = v8.Iso { addr: iso_addr }
-        v8.request_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
+        let st2 = v8.ld(arg + 16)
+        if st2 == 1 { return v8.Val { bits: 0 } }
+        let ep2 = v8.ld(arg + 24)
+        if ep2 != last_epoch {
+            last_epoch = ep2
+            elapsed = 0
+        } else if st2 == 0 {
+            elapsed += step_ms
+            if elapsed >= budget_ms {
+                let iso = v8.Iso { addr: iso_addr }
+                v8.request_interrupt(iso, v8.INTERRUPT_TERMINATE_EXECUTION)
+                return v8.Val { bits: 0 }
+            }
+        }
     }
     v8.Val { bits: 0 }
 }
@@ -228,6 +245,7 @@ pub fn v8_eval_script_budgeted(iso: v8.Iso, ctx: v8.Val, code: str, filename: st
         v8.st(wd_mem, iso.addr)
         v8.st(wd_mem + 8, budget_ms)
         v8.st(wd_mem + 16, 0)
+        v8.st(wd_mem + 24, 0)
         let entry_addr = v8.Sys.entry(v8.entry_id(), |i, _a| watchdog_loop(i.addr))
         wd_tid = v8.start_thread(entry_addr, wd_mem, 262144)
     }
@@ -264,6 +282,72 @@ pub fn v8_eval_script_budgeted(iso: v8.Iso, ctx: v8.Val, code: str, filename: st
     }
     iso.set_root(v8.R_CURRENT_CONTEXT, saved)
     out
+}
+
+
+/// Drain up to `max_rounds` single macrotasks (with microtask checkpoint between every task, HTML5 §8.1.7.3)
+/// guarded by ONE reusable watchdog thread (per-step epoch reset, paused during microtask checkpoints)
+/// instead of spawning/joining an OS thread and recompiling the drain script on every macrotask.
+pub fn v8_drain_loop_budgeted(iso: v8.Iso, ctx: v8.Val, step_code: str, max_rounds: u64, wall_cap_ms: u64, budget_ms: u64) needs { v8.Rt } {
+    let saved = iso.root(v8.R_CURRENT_CONTEXT)
+    iso.set_root(v8.R_CURRENT_CONTEXT, ctx)
+    let src = v8_str_from_utf8(iso, step_code)
+    let name = v8_str_from_utf8(iso, "bloodx:drain.js")
+
+    let wd_mem: u64 = 0
+    let wd_tid: Option<u64> = .None
+    if budget_ms > 0 {
+        wd_mem = v8.shared_block(32)
+        v8.st(wd_mem, iso.addr)
+        v8.st(wd_mem + 8, budget_ms)
+        v8.st(wd_mem + 16, 2)
+        v8.st(wd_mem + 24, 0)
+        let entry_addr = v8.Sys.entry(v8.entry_id(), |i, _a| watchdog_loop(i.addr))
+        wd_tid = v8.start_thread(entry_addr, wd_mem, 262144)
+    }
+
+    let compiled = try { v8.compile_script(iso, src, v8.new_script_details(name), false)? }
+    match compiled {
+        .Ok(shared) => {
+            let r: u64 = 0
+            let drain_t0 = std.perf.now_ns()
+            while r < max_rounds {
+                let elapsed_d = (std.perf.now_ns() - drain_t0) / 1_000_000
+                if r >= 16 && elapsed_d >= wall_cap_ms { break }
+                if wd_mem != 0 { v8.st(wd_mem + 16, 2) }
+                let _ = v8_run_microtasks(iso)
+                if wd_mem != 0 {
+                    v8.st(wd_mem + 24, r + 1)
+                    v8.st(wd_mem + 16, 0)
+                }
+                let step_res = try { v8.run_script(iso, shared, ctx)? }
+                if wd_mem != 0 { v8.st(wd_mem + 16, 2) }
+                let _ = v8_run_microtasks(iso)
+                match step_res {
+                    .Ok(val) => {
+                        if v8_val_to_str(iso, val) == "0" { break }
+                    }
+                    .Err(_) => {
+                        v8_clear_terminate(iso)
+                        break
+                    }
+                }
+                r += 1
+            }
+        }
+        .Err(_) => {
+            v8_clear_terminate(iso)
+        }
+    }
+
+    if wd_tid is .Some(tid) {
+        v8.st(wd_mem + 16, 1)
+        v8.join_thread(tid)
+    }
+    if wd_mem != 0 {
+        v8.Sys.free(wd_mem)
+    }
+    iso.set_root(v8.R_CURRENT_CONTEXT, saved)
 }
 
 /// Compile and run a script in `ctx` without a watchdog (fast path for short trusted/bootstrap scripts).

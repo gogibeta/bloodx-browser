@@ -3602,6 +3602,66 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
     };
   }
+
+  __state.drainReset = function(allowLong) {
+    __state.rafInDrain = 0;
+    __state.idleRafStreak = 0;
+    __state.allowLong = !!allowLong;
+    if (__state.longTotal == null) __state.longTotal = 0;
+    if (__state.idleLongStreak == null) __state.idleLongStreak = 0;
+  };
+  __state.drainStep = function() {
+    const st = __state;
+    const hasNet = st.httpReqs.length > 0;
+    const maxDelay = hasNet ? 16 : 50;
+    const maxRaf = hasNet ? 2 : 4;
+    const pickOne = (maxD, allowRaf) => {
+      let bi = -1;
+      for (let i = 0; i < st.timers.length; i++) {
+        const t = st.timers[i];
+        if (t.cleared) continue;
+        if (t.isRaf && (!allowRaf || st.rafInDrain >= maxRaf || st.idleRafStreak >= 4)) continue;
+        if (t.delay > maxD) continue;
+        const bt = bi >= 0 ? st.timers[bi] : null;
+        const td = t.due != null ? t.due : t.delay;
+        const bd = bt ? (bt.due != null ? bt.due : bt.delay) : 0;
+        if (bi < 0 || td < bd || (td === bd && t.seq < bt.seq)) bi = i;
+      }
+      if (bi < 0) return null;
+      return st.timers.splice(bi, 1)[0];
+    };
+    const p0 = st.patches.length, c0 = st.cookiesWritten.length, h0 = st.httpReqs.length, n0 = st.navUrl;
+    let t = pickOne(maxDelay, true);
+    let isLong = false, prevLongCnt = 0;
+    if (!t && !hasNet) { t = pickOne(st.navUrl ? 500 : 1000, true); }
+    if (!t && !hasNet && !st.navUrl && st.allowLong && st.longTotal < 4 && st.idleLongStreak < 2) {
+      for (const x of st.timers) {
+        if (!x.cleared && !x.isRaf && x.delay > 1000 && x.delay <= 4500) prevLongCnt++;
+      }
+      if (prevLongCnt > 0) {
+        t = pickOne(4500, false);
+        if (t) { isLong = true; st.longTotal++; }
+      }
+    }
+    if (!t) return "0";
+    if (t.isRaf) st.rafInDrain++;
+    try { t.fn(); } catch (_) {}
+    const mutated = st.patches.length !== p0 || st.cookiesWritten.length !== c0 || st.httpReqs.length !== h0 || st.navUrl !== n0;
+    if (t.isRaf && !mutated) { st.idleRafStreak++; }
+    else if (mutated || !t.isRaf) { st.idleRafStreak = 0; }
+    if (isLong) {
+      if (mutated) { st.idleLongStreak = 0; }
+      else {
+        let remLong = 0;
+        for (const x of st.timers) {
+          if (!x.cleared && !x.isRaf && x.delay > 1000 && x.delay <= 4500) remLong++;
+        }
+        if (remLong >= prevLongCnt) st.idleLongStreak++; else st.idleLongStreak = 0;
+      }
+    }
+    return "1";
+  };
+
   try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
   for (const [fn, nm] of [
     [performance.now, "now"], [performance.mark, "mark"], [performance.measure, "measure"],

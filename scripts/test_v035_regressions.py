@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.47.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.48.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 import http.server
 import json
 import os
@@ -141,7 +141,7 @@ def test_2_esm_module_chain_preserves_hydration():
 
 
 def test_3_non_esm_slow_drain_capped():
-    # 12 sequential 450ms XHR/fetch hops = 5.4s uncapped; v0.47.0 non-ESM wall cap (3100ms) stops it early.
+    # 12 sequential 450ms XHR/fetch hops = 5.4s uncapped; v0.48.0 non-ESM wall cap (3100ms) stops it early.
     html = (
         "<!doctype html><html><body><h1>FAST_SSR_BODY</h1><div id='cnt'>0</div>"
         "<script>"
@@ -198,7 +198,7 @@ def test_4_version_0350():
     )
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["version"] == "0.47.0", data
+    assert data["version"] == "0.48.0", data
 
 
 if __name__ == "__main__":
@@ -212,4 +212,4 @@ if __name__ == "__main__":
         t0 = time.time()
         fn()
         print(f"PASS {fn.__name__} ({int((time.time() - t0) * 1000)}ms)")
-    print(f"v0.47.0 regressions: {len(tests)}/{len(tests)} PASS")
+    print(f"v0.48.0 regressions: {len(tests)}/{len(tests)} PASS")

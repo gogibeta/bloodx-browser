@@ -49,3 +49,4 @@ python3 scripts/test_v044_regressions.py
 python3 scripts/test_v045_regressions.py
 python3 scripts/test_v046_regressions.py
 python3 scripts/test_v047_regressions.py
+python3 scripts/test_v048_regressions.py

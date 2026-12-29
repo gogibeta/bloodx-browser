@@ -1582,7 +1582,7 @@ fn chrome_https_request_impl(
 
     // 4. TCP connect
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: port.to_u16() }
-    let ts = std.os.Timespec { sec: 10, nsec: 0 }
+    let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
         _ => return tls_fail("CHROME_TLS_CONNECT", "tcp connect failed to ${host}:${std.text.show(port)}", false)
     }

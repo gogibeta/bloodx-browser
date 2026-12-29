@@ -355,20 +355,9 @@ pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max
             "bloodx:load.js", sess.budget_ms)
     }
     let al_s = if allow_long { "true" } else { "false" }
-    let _ = v8_eval_script(sess.iso, sess.ctx, "(() => { const st = globalThis.__bx_internal_state; if (st) { st.rafInDrain = 0; st.idleRafStreak = 0; st.allowLong = ${al_s}; if (st.longTotal == null) st.longTotal = 0; if (st.idleLongStreak == null) st.idleLongStreak = 0; } })()", "bloodx:drain_reset.js")
-    // HTML5 §8.1.7.3: execute ONE earliest macrotask per round so v8_run_microtasks runs between every task.
-    let drain_code = "(() => { const st = globalThis.__bx_internal_state; const hasNet = st.httpReqs.length > 0; const maxDelay = hasNet ? 16 : 50; const maxRaf = hasNet ? 2 : 4; const pickOne = (maxD, allowRaf) => { let bi = -1; for (let i = 0; i < st.timers.length; i++) { const t = st.timers[i]; if (t.cleared) continue; if (t.isRaf && (!allowRaf || st.rafInDrain >= maxRaf || st.idleRafStreak >= 4)) continue; if (t.delay > maxD) continue; const bt = bi >= 0 ? st.timers[bi] : null; const td = t.due != null ? t.due : t.delay; const bd = bt ? (bt.due != null ? bt.due : bt.delay) : 0; if (bi < 0 || td < bd || (td === bd && t.seq < bt.seq)) bi = i; } if (bi < 0) return null; return st.timers.splice(bi, 1)[0]; }; const p0 = st.patches.length, c0 = st.cookiesWritten.length, h0 = st.httpReqs.length, n0 = st.navUrl; let t = pickOne(maxDelay, true); let isLong = false, prevLongCnt = 0; if (!t && !hasNet) { t = pickOne(st.navUrl ? 500 : 1000, true); } if (!t && !hasNet && !st.navUrl && st.allowLong && st.longTotal < 4 && st.idleLongStreak < 2) { for (const x of st.timers) { if (!x.cleared && !x.isRaf && x.delay > 1000 && x.delay <= 4500) prevLongCnt++; } if (prevLongCnt > 0) { t = pickOne(4500, false); if (t) { isLong = true; st.longTotal++; } } } if (!t) return '0'; if (t.isRaf) st.rafInDrain++; try { t.fn(); } catch(_) {} const mutated = st.patches.length !== p0 || st.cookiesWritten.length !== c0 || st.httpReqs.length !== h0 || st.navUrl !== n0; if (t.isRaf && !mutated) { st.idleRafStreak++; } else if (mutated || !t.isRaf) { st.idleRafStreak = 0; } if (isLong) { if (mutated) { st.idleLongStreak = 0; } else { let remLong = 0; for (const x of st.timers) { if (!x.cleared && !x.isRaf && x.delay > 1000 && x.delay <= 4500) remLong++; } if (remLong >= prevLongCnt) st.idleLongStreak++; else st.idleLongStreak = 0; } } return '1'; })()"
-    let r: u64 = 0
-    let drain_t0 = std.perf.now_ns()
-    while r < max_rounds {
-        let elapsed_d = (std.perf.now_ns() - drain_t0) / 1_000_000
-        if r >= 16 && elapsed_d >= 1800 { break }
-        let _ = v8_run_microtasks(sess.iso)
-        let res = v8_eval_script_budgeted(sess.iso, sess.ctx, drain_code, "bloodx:drain.js", sess.budget_ms)
-        let _ = v8_run_microtasks(sess.iso)
-        if !res.ok || res.value == "0" { break }
-        r += 1
-    }
+    let _ = v8_eval_script(sess.iso, sess.ctx, "globalThis.__bx_internal_state&&globalThis.__bx_internal_state.drainReset(${al_s})", "bloodx:drain_reset.js")
+    // HTML5 §8.1.7.3: execute ONE earliest macrotask per round via pre-compiled drainStep() so v8_run_microtasks runs between every task without re-parsing 1.8KB per round.
+    v8_drain_loop_budgeted(sess.iso, sess.ctx, "globalThis.__bx_internal_state.drainStep()", max_rounds, 1800, sess.budget_ms)
 }
 
 /// Pop pending fetch()/XMLHttpRequest requests queued by page JS.

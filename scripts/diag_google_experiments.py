@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.47.0 Google SearchGuard Diagnostic Experiment Harness (E1, E2, E3, E7, E8).
+"""BloodX v0.48.0 Google SearchGuard Diagnostic Experiment Harness (E1, E2, E3, E7, E8).
 
 Zero speculative scoring changes: purely diagnostic instrumentation and controlled A/B
 experiments derived from report.md (2026-12-29):
