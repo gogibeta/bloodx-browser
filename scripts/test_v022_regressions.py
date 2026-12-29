@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.39.0 proven-cause regression suite.
+"""BloodX v0.40.0 proven-cause regression suite.
 
 Tests:
 1. parent_node_children_and_iterables: DocumentFragment.children / document.children iterable HTMLCollection (YouTube Rz2.H.appendChild Array.from fix), CSSStyleDeclaration iterable, getAttributeNames/assignedNodes/getElementsByName.
@@ -134,7 +134,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failed += 1
-    print(f"=== v0.39.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+    print(f"=== v0.40.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
     sys.exit(0 if failed == 0 else 1)
 
 

@@ -354,20 +354,16 @@ pub fn v8_session_drain_event_loop(mut sess: V8PageSession, fire_load: bool, max
             "try{document.dispatchEvent(new Event('DOMContentLoaded'));window.dispatchEvent(new Event('load'));if(typeof window.onload==='function')window.onload();}catch(_){}",
             "bloodx:load.js", sess.budget_ms)
     }
-    let drain_code = "(() => { const st = globalThis.__bx_internal_state; let ran = 0; const q = st.timers.splice(0, 64); for (const t of q) { if (!t.cleared) { ran++; try { t.fn(); } catch(_) {} } } return String(ran); })()"
+    let drain_code = "(() => { const st = globalThis.__bx_internal_state; const hasNet = st.httpReqs.length > 0; const maxDelay = hasNet ? 16 : 50; const maxRaf = hasNet ? 2 : 4; const ready = []; const keep = []; for (const t of st.timers) { if (t.cleared) continue; if (t.isRaf && st.rafCount >= maxRaf) continue; if (t.delay <= maxDelay) ready.push(t); else keep.push(t); } st.timers = keep; ready.sort((a, b) => (a.delay - b.delay) || (a.seq - b.seq)); let ran = 0; for (let i = 0; i < ready.length && i < 64; i++) { const t = ready[i]; if (t.cleared) continue; if (t.isRaf) { if (st.rafCount >= maxRaf) continue; st.rafCount++; } ran++; try { t.fn(); } catch(_) {} } if (ready.length > 64) { for (let i = 64; i < ready.length; i++) st.timers.push(ready[i]); } if (ran === 0 && !hasNet && st.timers.length > 0) { const med = []; const rest = []; for (const t of st.timers) { if (t.cleared) continue; if (t.isRaf && st.rafCount >= maxRaf) continue; if (t.delay <= 250 || (!st.navUrl && t.delay <= 1000)) med.push(t); else rest.push(t); } st.timers = rest; med.sort((a, b) => (a.delay - b.delay) || (a.seq - b.seq)); for (let i = 0; i < med.length && i < 16; i++) { const t = med[i]; if (t.cleared) continue; if (t.isRaf) { if (st.rafCount >= maxRaf) continue; st.rafCount++; } ran++; try { t.fn(); } catch(_) {} } if (med.length > 16) { for (let i = 16; i < med.length; i++) st.timers.push(med[i]); } } return String(ran); })()"
     let r: u64 = 0
     let drain_t0 = std.perf.now_ns()
-    let pending_code = "(() => String(globalThis.__bx_internal_state.timers.length))()"
     while r < max_rounds {
-        if r >= 8 && (std.perf.now_ns() - drain_t0) / 1_000_000 >= 1200 { break }
+        let elapsed_d = (std.perf.now_ns() - drain_t0) / 1_000_000
+        if r >= 8 && elapsed_d >= 600 { break }
         let _ = v8_run_microtasks(sess.iso)
         let res = v8_eval_script_budgeted(sess.iso, sess.ctx, drain_code, "bloodx:drain.js", sess.budget_ms)
         let _ = v8_run_microtasks(sess.iso)
-        if !res.ok { break }
-        if res.value == "0" {
-            let pend = v8_eval_script(sess.iso, sess.ctx, pending_code, "bloodx:pend.js")
-            if !pend.ok || pend.value == "0" { break }
-        }
+        if !res.ok || res.value == "0" { break }
         r += 1
     }
 }

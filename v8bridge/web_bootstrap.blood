@@ -47,6 +47,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     nextHttpId: 1,
     timers: [],
     nextTimerId: 1,
+    rafCount: 0,
     logs: [],
     moduleCache: Object.create(null),
     modulePromises: Object.create(null),
@@ -632,7 +633,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     get className() { return this._attrs["class"] || ""; }
     set className(v) { this._attrs["class"] = String(v); }
     get src() { return this._attrs.src || ""; }
-    set src(v) { this._attrs.src = String(v == null ? "" : v); }
+    set src(v) { this._attrs.src = String(v == null ? "" : v); if (this.tagName === "SCRIPT" && !this._bxLoaded && this.parentNode && this._attrs.src.trim()) __onNodeAttached(this.parentNode, this); }
     get href() { return this._attrs.href || ""; }
     set href(v) { this._attrs.href = String(v == null ? "" : v); }
     get title() { return this._attrs.title || ""; }
@@ -2839,25 +2840,27 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   }
 
   let __timerDepth = 0;
+  let __timerSeq = 0;
   let __rafTs = 0.0;
-  function setTimeout(fn, ms) {
+  function __enqueueTimer(fn, ms, isRaf) {
     const id = __state.nextTimerId++;
     const rawDelay = Math.max(0, Number(ms) || 0);
     const delay = (__timerDepth >= 5 && rawDelay < 4) ? 4 : rawDelay;
     if (typeof fn === "function") {
       const wrapped = () => { __timerDepth++; try { fn(); } finally { __timerDepth--; } };
-      __state.timers.push({ id, fn: wrapped, delay, cleared: false });
+      __state.timers.push({ id, seq: ++__timerSeq, fn: wrapped, delay, isRaf: !!isRaf, cleared: false });
     }
     return id;
   }
+  function setTimeout(fn, ms) { return __enqueueTimer(fn, ms, false); }
   function clearTimeout(id) { for (const t of __state.timers) if (t.id === id) t.cleared = true; }
-  function setInterval(fn, ms) { return setTimeout(fn, ms); }
+  function setInterval(fn, ms) { return __enqueueTimer(fn, Math.max(16, Number(ms) || 16), false); }
   function clearInterval(id) { clearTimeout(id); }
   function requestAnimationFrame(fn) {
-    return setTimeout(() => {
+    return __enqueueTimer(() => {
       __rafTs = Math.max(__rafTs + 16.6666667, performance.now());
       fn(__rafTs);
-    }, 16);
+    }, 16, true);
   }
   function requestIdleCallback(fn) { return setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 0); }
   function cancelIdleCallback(id) { clearTimeout(id); }

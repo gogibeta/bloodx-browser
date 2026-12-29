@@ -1184,6 +1184,12 @@ fn native_run_v8blood_page(
     let had_net = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
     if had_net {
         v8bridge.v8_session_drain_event_loop(mut sess, false, 128)
+        if (std.perf.now_ns() - t0) / 1_000_000 < 2400 {
+            let had_net2 = native_v8_drain_network(mut s, mut sess, page_url, js_trace, t0, ssr_rich)
+            if had_net2 {
+                v8bridge.v8_session_drain_event_loop(mut sess, false, 64)
+            }
+        }
     }
 
     // Sync document.cookie writes into s.cookie_jar
@@ -1240,7 +1246,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let cur_target = target.clone()
     let cur_ref = ""
     let cur_sfs = "none"
-    if !s.current_url.is_empty() && s.current_url != cur_target {
+    if !s.current_url.is_empty() && s.current_url != cur_target && s.current_status >= 200 && s.current_status < 400 {
         let pp = engine.parse_url(s.current_url)
         let np0 = engine.parse_url(cur_target)
         if !pp.host.is_empty() && pp.scheme == np0.scheme && pp.host == np0.host && pp.port == np0.port {
