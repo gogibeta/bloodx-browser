@@ -37,3 +37,4 @@ python3 scripts/test_v032_regressions.py
 python3 scripts/test_v033_regressions.py
 python3 scripts/test_v034_regressions.py
 python3 scripts/test_v035_regressions.py
+python3 scripts/test_v036_regressions.py

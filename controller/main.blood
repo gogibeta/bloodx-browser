@@ -157,10 +157,10 @@ pub fn main() fails { std.sys.IoError } {
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.35.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
+            let v = "bloodx 0.36.0 (78 MCP tools, native Blood engine + optional CDP fallback)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.35.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.36.0 — usage: mcp [--port N] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
       }

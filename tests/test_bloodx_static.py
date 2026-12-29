@@ -31,11 +31,11 @@ all_blood = "\n".join(p.read_text() for p in blood_files)
 # Rename: binary, MCP server, usage, bench, doctor/health
 check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
-check("mcp serverInfo bloodx 0.33.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.33.0\\"' in read("controller/mcp.blood"))
+check("mcp serverInfo bloodx 0.36.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.36.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
       all_blood.count("molipanda-blood") == 1 and 'contains("molipanda-blood")' in all_blood)
-check("usage bloodx", "bloodx 0.33.0" in read("controller/main.blood"))
-check("bench bloodx", "bloodx-0.33.0" in read("controller/suite.blood"))
+check("usage bloodx", "bloodx 0.36.0" in read("controller/main.blood"))
+check("bench bloodx", "bloodx-0.36.0" in read("controller/suite.blood"))
 
 # Env: BLOODX_* primary, MOLIPANDA_* fallback
 for primary, legacy in [
