@@ -434,60 +434,92 @@ pub fn native_http_request(
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
     if is_https && !tls_use_legacy() {
         let m_up = if m == "post" { "POST" } else if m == "put" { "PUT" } else if m == "patch" { "PATCH" } else if m == "delete" { "DELETE" } else if m == "head" { "HEAD" } else { "GET" }
+        let cur_u = current.clone()
+        let cur_p = parts.clone()
+        let cur_m = m_up.clone()
+        let cur_body = body.clone()
+        let cur_ck = ck.clone()
         let has_ua = false
         loop (ci: u64 = 0) {
             if ci >= custom_headers.len() { break }
             if engine.ascii_lower(custom_headers[ci].name) == "user-agent" { has_ua = true; break }
             continue(ci + 1)
         }
-        let req_props: Vec<engine.NavHeader> = []
-        if has_ua {
-            loop (hi: u64 = 0) {
-                if hi >= custom_headers.len() { break }
-                req_props.push(custom_headers[hi].clone())
-                continue(hi + 1)
+        loop (redir: u64 = 0) {
+            if redir >= 5 { break }
+            let req_props: Vec<engine.NavHeader> = []
+            if has_ua && redir == 0 {
+                loop (hi: u64 = 0) {
+                    if hi >= custom_headers.len() { break }
+                    req_props.push(custom_headers[hi].clone())
+                    continue(hi + 1)
+                }
+            } else {
+                req_props.push(engine.NavHeader { name: "User-Agent", value: s.profile.user_agent.clone() })
+                req_props.push(engine.NavHeader { name: "Accept", value: "*/*" })
+                if !referer.is_empty() { req_props.push(engine.NavHeader { name: "Referer", value: referer.clone() }) }
+                req_props.push(engine.NavHeader { name: "Accept-Encoding", value: "gzip, br" })
+                req_props.push(engine.NavHeader { name: "Accept-Language", value: s.profile.accept_language.clone() })
+                if !cur_ck.is_empty() { req_props.push(engine.NavHeader { name: "Cookie", value: cur_ck.clone() }) }
+                if !has_ua {
+                    loop (hi: u64 = 0) {
+                        if hi >= custom_headers.len() { break }
+                        req_props.push(custom_headers[hi].clone())
+                        continue(hi + 1)
+                    }
+                }
             }
-        } else {
-            req_props.push(engine.NavHeader { name: "User-Agent", value: s.profile.user_agent.clone() })
-            req_props.push(engine.NavHeader { name: "Accept", value: "*/*" })
-            if !referer.is_empty() { req_props.push(engine.NavHeader { name: "Referer", value: referer.clone() }) }
-            req_props.push(engine.NavHeader { name: "Accept-Encoding", value: "gzip, br" })
-            if !ck.is_empty() { req_props.push(engine.NavHeader { name: "Cookie", value: ck.clone() }) }
-            loop (hi: u64 = 0) {
-                if hi >= custom_headers.len() { break }
-                req_props.push(custom_headers[hi].clone())
-                continue(hi + 1)
+            let verify = !tls_allow_insecure_localhost(cur_p.host)
+            let cr = chrome_https_request_pooled(mut s.h2_conn, cur_p.host, cur_p.port, cur_p.host_header, cur_m, cur_p.path, req_props, cur_body, verify, s.profile_dir)
+            if cr.reused { s.wire_reused_cnt += 1 }
+            if cr.stream_id > 0 {
+                let ref_host = if !referer.is_empty() { engine.parse_url(referer).host } else { "" }
+                let sid_tok = if !ref_host.is_empty() && cur_p.host != ref_host { "${cur_p.host}:${std.text.show(cr.stream_id)}" } else { std.text.show(cr.stream_id) }
+                s.wire_streams = if s.wire_streams.is_empty() { sid_tok } else { "${s.wire_streams},${sid_tok}" }
             }
-        }
-        let verify = !tls_allow_insecure_localhost(parts.host)
-        let cr = chrome_https_request_pooled(mut s.h2_conn, parts.host, parts.port, parts.host_header, m_up, parts.path, req_props, body, verify, s.profile_dir)
-        if cr.reused { s.wire_reused_cnt += 1 }
-        if cr.stream_id > 0 {
-            let ref_host = if !referer.is_empty() { engine.parse_url(referer).host } else { "" }
-            let sid_tok = if !ref_host.is_empty() && parts.host != ref_host { "${parts.host}:${std.text.show(cr.stream_id)}" } else { std.text.show(cr.stream_id) }
-            s.wire_streams = if s.wire_streams.is_empty() { sid_tok } else { "${s.wire_streams},${sid_tok}" }
-        }
-        if cr.psk_status == "resumed" || (cr.psk_status == "offered_rejected" && s.wire_psk == "none") { s.wire_psk = cr.psk_status.clone() }
-        s.wire_tickets += cr.tickets_saved
-        if cr.ok {
-            loop (ci: u64 = 0) {
-                if ci >= cr.set_cookies.len() { break }
-                engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], parts.host)
-                continue(ci + 1)
+            if cr.psk_status == "resumed" || (cr.psk_status == "offered_rejected" && s.wire_psk == "none") { s.wire_psk = cr.psk_status.clone() }
+            s.wire_tickets += cr.tickets_saved
+            if cr.ok {
+                loop (ci: u64 = 0) {
+                    if ci >= cr.set_cookies.len() { break }
+                    engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], cur_p.host)
+                    continue(ci + 1)
+                }
+                let is_redir = (cr.status == 301 || cr.status == 302 || cr.status == 303 || cr.status == 307 || cr.status == 308) && !cr.location.is_empty() && redir < 4
+                if is_redir {
+                    let next_u = engine.resolve_url(cur_u, cr.location)
+                    if !next_u.is_empty() {
+                        let next_p = engine.parse_url(next_u)
+                        if next_p.scheme == "https" {
+                            if cr.status == 303 || ((cr.status == 301 || cr.status == 302) && cur_m == "POST") {
+                                cur_m = "GET"
+                                cur_body = ""
+                            }
+                            cur_u = next_u
+                            cur_p = next_p
+                            cur_ck = engine.jar_cookie_header(s.cookie_jar, cur_p.host, cur_p.path, true)
+                            continue(redir + 1)
+                        }
+                    }
+                }
+                let body_str = decode_http_body(cr.body, cr.content_encoding)
+                return FetchOutcome {
+                    ok: true,
+                    status: cr.status,
+                    final_url: cur_u.clone(),
+                    html: body_str,
+                    error_code: cr.content_type,
+                    error_detail: cr.location,
+                    needs_fallback: false,
+                }
             }
-            let body_str = decode_http_body(cr.body, cr.content_encoding)
-            return FetchOutcome {
-                ok: true,
-                status: cr.status,
-                final_url: current.clone(),
-                html: body_str,
-                error_code: cr.content_type,
-                error_detail: cr.location,
-                needs_fallback: false,
+            if !cr.fallback_to_legacy {
+                return fetch_fail(cur_u, cr.err_code, cr.err_detail, false)
             }
-        }
-        if !cr.fallback_to_legacy {
-            return fetch_fail(current, cr.err_code, cr.err_detail, false)
+            current = cur_u
+            parts = cur_p
+            ck = cur_ck
+            break
         }
     }
     let ip_u32 = if !is_https { engine.ipv4_to_u32(parts.host) } else { 0 }
@@ -953,7 +985,11 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 critical_reqs += 1
                 module_reqs += 1
                 round_resolved += 1
-                let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                let mp = engine.parse_url(target_u)
+                let m_sfs = if mp.host == engine.parse_url(page_url).host { "same-origin" } else { "cross-site" }
+                let m_ck = engine.jar_cookie_header(s.cookie_jar, mp.host, mp.path, mp.scheme == "https")
+                let m_hdrs = engine.subresource_headers(s.profile, m_ck, page_url, "script", "cors", m_sfs, "")
+                let res = native_http_request(mut s, "GET", target_u, m_hdrs, "", page_url)
                 if res.ok && res.status >= 200 && res.status < 400 && !res.html.is_empty() { last_progress_ms = (std.perf.now_ns() - t0) / 1_000_000 }
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
@@ -969,7 +1005,11 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     round_resolved += 1
                     seen_scripts.push(target_u.clone())
                     let t_f0 = std.perf.now_ns()
-                    let res = native_http_request(mut s, "GET", target_u, req_hdrs, "", page_url)
+                    let dp = engine.parse_url(target_u)
+                    let d_sfs = if dp.host == engine.parse_url(page_url).host { "same-origin" } else { "cross-site" }
+                    let d_ck = engine.jar_cookie_header(s.cookie_jar, dp.host, dp.path, dp.scheme == "https")
+                    let d_hdrs = engine.subresource_headers(s.profile, d_ck, page_url, "script", "no-cors", d_sfs, "")
+                    let res = native_http_request(mut s, "GET", target_u, d_hdrs, "", page_url)
                     let fetch_ms = (std.perf.now_ns() - t_f0) / 1_000_000
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                     let ok_sz = res.ok && res.html.len() <= 12582912
@@ -1135,7 +1175,11 @@ fn native_run_v8blood_page(
             let s_url = engine.resolve_url(page_url, tag.src)
             if !s_url.is_empty() {
                 ext_fetched += 1
-                let s_res = native_http_request(mut s, "GET", s_url, [], "", page_url)
+                let sp = engine.parse_url(s_url)
+                let s_sfs = if sp.host == host { "same-origin" } else { "cross-site" }
+                let s_ck = engine.jar_cookie_header(s.cookie_jar, sp.host, sp.path, sp.scheme == "https")
+                let s_hdrs = engine.subresource_headers(s.profile, s_ck, page_url, "script", if is_mod { "cors" } else { "no-cors" }, s_sfs, "")
+                let s_res = native_http_request(mut s, "GET", s_url, s_hdrs, "", page_url)
                 if s_res.ok && s_res.status >= 200 && s_res.status < 300 && s_res.html.len() <= 12582912 {
                     engine.context_record_network(mut s.native_ctx, s_res.final_url, s_res.status, "application/javascript", s_res.html.len())
                     if is_mod {

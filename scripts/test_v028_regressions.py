@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""BloodX v0.41.0 proven-cause regression suite.
+"""BloodX v0.42.0 proven-cause regression suite.
 
-Verifies v0.41.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
+Verifies v0.42.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
   1. Real SSR #text + #comment + Element sibling projection without comment starvation (>300 comments before elements).
   2. Chrome-accurate RFC 6265 Google-shaped cookie jar: creation-time order within equal path, longer path first, in-place rotation, and expiry deletion.
   3. Non-duplicated text serialization when real #text children exist on projected elements.
-  4. Version 0.41.0 doctor check.
+  4. Version 0.42.0 doctor check.
 """
 import http.server
 import json
@@ -135,7 +135,7 @@ def test_4_version_0280():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.41.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.42.0", r.stdout
 
 
 def main():
@@ -152,7 +152,7 @@ def main():
         dt = int((time.monotonic() - t0) * 1000)
         print(f"PASS {name} ({dt}ms)")
         passed += 1
-    print(f"=== v0.41.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.42.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":
