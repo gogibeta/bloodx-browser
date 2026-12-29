@@ -1084,30 +1084,88 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!this._content) this._content = __parseHtmlFragment(this._innerHTML || "");
       return this._content;
     }
-    submit() {
-      if (this.tagName !== "FORM") return;
-      const ev = new Event("submit", { bubbles: true, cancelable: true });
-      this.dispatchEvent(ev);
-      if (ev.defaultPrevented) return;
-      const method = String((this._attrs && this._attrs.method) || "GET").toUpperCase();
-      const action = String((this._attrs && this._attrs.action) || location.pathname || "/");
+    get action() {
+      const a = (this._attrs && this._attrs.action != null) ? String(this._attrs.action) : "";
+      if (!a) return location.href;
+      try { return new URL(a, location.href).href; } catch (_) { return a; }
+    }
+    set action(v) { this.setAttribute("action", String(v == null ? "" : v)); }
+    get method() {
+      const m = String((this._attrs && this._attrs.method) || "get").toLowerCase();
+      return (m === "post" || m === "dialog") ? m : "get";
+    }
+    set method(v) { this.setAttribute("method", String(v == null ? "get" : v)); }
+    get formAction() {
+      const a = (this._attrs && this._attrs.formaction != null) ? String(this._attrs.formaction) : "";
+      if (!a) return location.href;
+      try { return new URL(a, location.href).href; } catch (_) { return a; }
+    }
+    set formAction(v) { this.setAttribute("formaction", String(v == null ? "" : v)); }
+    get formMethod() { return String((this._attrs && this._attrs.formmethod) || "").toLowerCase(); }
+    set formMethod(v) { this.setAttribute("formmethod", String(v == null ? "" : v)); }
+    get noValidate() { return !!(this._attrs && "novalidate" in this._attrs); }
+    set noValidate(v) { if (v) this.setAttribute("novalidate", ""); else this.removeAttribute("novalidate"); }
+    _doFormSubmit(submitter) {
+      const rawM = (submitter && submitter._attrs && submitter._attrs.formmethod) || (this._attrs && this._attrs.method) || "GET";
+      const method = String(rawM).toUpperCase();
+      const rawA = (submitter && submitter._attrs && submitter._attrs.formaction) || (this._attrs && this._attrs.action) || location.pathname || "/";
+      const action = String(rawA);
       const params = new URLSearchParams();
       const fields = this.querySelectorAll("input, textarea, select");
       for (let i = 0; i < fields.length; i++) {
         const f = fields[i];
         const nm = (f._attrs && f._attrs.name) || f.name || "";
-        if (!nm || (f._attrs && "disabled" in f._attrs)) continue;
+        if (!nm || (f._attrs && "disabled" in f._attrs) || f.disabled) continue;
         const tp = String((f._attrs && f._attrs.type) || "").toLowerCase();
         if ((tp === "checkbox" || tp === "radio") && !f.checked) continue;
-        if (tp === "submit" || tp === "button" || tp === "reset") continue;
+        if (tp === "submit" || tp === "button" || tp === "reset" || tp === "image") continue;
         const val = f.value != null ? String(f.value) : String((f._attrs && f._attrs.value) || "");
         params.append(nm, val);
+      }
+      if (submitter) {
+        const sn = (submitter._attrs && submitter._attrs.name) || submitter.name || "";
+        if (sn) {
+          const sv = submitter.value != null ? String(submitter.value) : String((submitter._attrs && submitter._attrs.value) || "");
+          params.append(sn, sv);
+        }
       }
       if (method === "GET") {
         const qs = params.toString();
         const sep = action.indexOf("?") >= 0 ? "&" : "?";
         location.href = qs ? (action + sep + qs) : action;
       }
+    }
+    submit() {
+      if (this.tagName !== "FORM") return;
+      this._doFormSubmit(null);
+    }
+    requestSubmit(submitter) {
+      if (this.tagName !== "FORM") return;
+      if (submitter !== undefined && submitter !== null) {
+        const stag = submitter.tagName || "";
+        const stype = String((submitter._attrs && submitter._attrs.type) || "").toLowerCase();
+        const isBtn = (stag === "BUTTON" && (stype === "" || stype === "submit")) || (stag === "INPUT" && (stype === "submit" || stype === "image"));
+        if (!isBtn) throw new TypeError("The specified element is not a submit button.");
+        const fAttr = submitter._attrs && submitter._attrs.form;
+        if (!this.contains(submitter) && (!this.id || fAttr !== this.id)) {
+          throw new DOMException("The specified element is not owned by this form element.", "NotFoundError");
+        }
+      }
+      const noVal = this.noValidate || !!(submitter && submitter._attrs && "formnovalidate" in submitter._attrs);
+      if (!noVal) {
+        const fields = this.querySelectorAll("input, textarea, select");
+        for (let i = 0; i < fields.length; i++) {
+          const f = fields[i];
+          if (f._attrs && "required" in f._attrs && !String(f.value != null ? f.value : ((f._attrs && f._attrs.value) || "")).trim()) {
+            f.dispatchEvent(new Event("invalid", { bubbles: false, cancelable: true }));
+            return;
+          }
+        }
+      }
+      const ev = new Event("submit", { bubbles: true, cancelable: true });
+      ev.submitter = submitter || null;
+      this.dispatchEvent(ev);
+      if (!ev.defaultPrevented) this._doFormSubmit(submitter || null);
     }
   }
   const __ceUpgradeStack = [];

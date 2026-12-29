@@ -1027,11 +1027,19 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
         let _ = v8bridge.v8_session_sync_to_doc(sess, mut doc)
         s.native_ctx.contexts[active_idx].doc = doc
     }
+    let js_nav = v8bridge.v8_session_take_nav_url(sess)
     let logs_str = v8bridge.v8_session_take_logs(sess)
     if !logs_str.is_empty() {
         engine.context_push_console_log(mut s.native_ctx, logs_str)
     }
     s.v8_sess = .Some(sess)
+    if !js_nav.is_empty() && js_nav != page_url {
+        let resolved_nav = engine.resolve_url(page_url, js_nav)
+        let target_nav = if resolved_nav.is_empty() { js_nav } else { resolved_nav }
+        if !target_nav.is_empty() && target_nav != page_url {
+            let _ = native_navigate(mut s, target_nav, false, true, "")
+        }
+    }
     r
 }
 
@@ -1431,15 +1439,17 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let expr = cur_str(args, "expression")
         if expr.is_empty() { expr = cur_str(args, "script") }
         if expr.is_empty() { return err_json("MISSING_ARG", "expression is required") }
+        let pre_url = s.current_url.clone()
         let er = native_v8_eval(mut s, expr)
         let dt = engine.context_document_text(s.native_ctx)
         let dti = engine.context_document_title(s.native_ctx)
         if !dt.is_empty() { s.current_text = dt }
         if !dti.is_empty() { s.current_title = dti }
+        let did_nav = !s.current_url.is_empty() && s.current_url != pre_url
         if !er.ok {
-            return "{\"ok\":false,\"error\":${cdp.json_quote(er.error)},\"value\":\"\",\"path\":\"native\",\"engine\":\"v8-blood\"}"
+            return "{\"ok\":false,\"error\":${cdp.json_quote(er.error)},\"value\":\"\",\"url\":${cdp.json_quote(s.current_url)},\"navigated\":${if did_nav { "true" } else { "false" }},\"path\":\"native\",\"engine\":\"v8-blood\"}"
         }
-        return "{\"ok\":true,\"value\":${cdp.json_quote(er.value)},\"path\":\"native\",\"engine\":\"v8-blood\"}"
+        return "{\"ok\":true,\"value\":${cdp.json_quote(er.value)},\"url\":${cdp.json_quote(s.current_url)},\"navigated\":${if did_nav { "true" } else { "false" }},\"path\":\"native\",\"engine\":\"v8-blood\"}"
     }
     if name == "tabs" {
         return std.json.encode(s.router.tabs)
