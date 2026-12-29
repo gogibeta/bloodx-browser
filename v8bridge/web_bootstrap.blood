@@ -350,7 +350,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     if (child.tagName === "LINK" || child.tagName === "IMG") {
       queueMicrotask(() => {
         const ev = new Event("load");
-        if (typeof child.onload === "function") { try { child.onload(ev); } catch (_) {} }
         child.dispatchEvent(ev);
       });
     }
@@ -2280,7 +2279,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       ev.renderedBuffer = rendered;
       const self = this;
       setTimeout(() => {
-        if (typeof self.oncomplete === "function") { try { self.oncomplete(ev); } catch (_) {} }
         self.dispatchEvent(ev);
       }, 0);
       return Promise.resolve(rendered);
@@ -2411,11 +2409,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         this.readyState = 2;
         const ev = new Event("load");
         ev.target = this;
-        if (typeof this.onload === "function") this.onload(ev);
         this.dispatchEvent(ev);
         const endEv = new Event("loadend");
         endEv.target = this;
-        if (typeof this.onloadend === "function") this.onloadend(endEv);
         this.dispatchEvent(endEv);
       });
     }
@@ -2602,7 +2598,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           setTimeout(() => {
             if (selfRef._terminated) return;
             const ev = { type: "message", data: d, target: selfRef };
-            if (typeof selfRef.onmessage === "function") selfRef.onmessage(ev);
             selfRef.dispatchEvent(ev);
           }, 0);
         },
@@ -2678,7 +2673,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (!other) return;
       setTimeout(() => {
         const ev = new MessageEvent("message", { data });
-        if (typeof other.onmessage === "function") other.onmessage(ev);
         other.dispatchEvent(ev);
       }, 0);
     }
@@ -2862,7 +2856,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     const delay = (__timerDepth >= 5 && rawDelay < 4) ? 4 : rawDelay;
     if (typeof fn === "function") {
       const wrapped = () => { __timerDepth++; try { fn(); } finally { __timerDepth--; } };
-      __state.timers.push({ id, seq: ++__timerSeq, fn: wrapped, delay, isRaf: !!isRaf, cleared: false });
+      __state.timers.push({ id, seq: ++__timerSeq, fn: wrapped, delay, due: performance.now() + delay, isRaf: !!isRaf, cleared: false });
     }
     return id;
   }
@@ -3456,7 +3450,6 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           }
           queueMicrotask(() => {
             const ev = new Event("load");
-            if (typeof el.onload === "function") { try { el.onload(ev); } catch (_) {} }
             el.dispatchEvent(ev);
           });
         },
@@ -3562,7 +3555,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     },
     addEventListener(t, fn) { document.addEventListener(t, fn); },
     removeEventListener(t, fn) { document.removeEventListener(t, fn); },
-    dispatchEvent(ev) { return document.dispatchEvent(ev); }
+    dispatchEvent(ev) { const r = document.dispatchEvent(ev); if (ev && !ev.bubbles) { const h = w["on" + ev.type]; if (typeof h === "function") { try { if (h.call(w, ev) === false) ev.preventDefault(); } catch (_) {} } } return r && !(ev && ev.defaultPrevented); }
   });
   Object.defineProperties(w, {
     scrollX: { get() { return __state.scrollX; }, configurable: true },

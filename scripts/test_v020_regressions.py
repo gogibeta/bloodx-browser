@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.43.0 proven-cause regression suite.
+"""BloodX v0.44.0 proven-cause regression suite.
 
 Tests:
 1. dom_exception_and_readable_stream: W3C DOMException + ReadableStream (LinkedIn ReferenceError fix).
@@ -123,7 +123,7 @@ def main():
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failed += 1
-    print(f"=== v0.43.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+    print(f"=== v0.44.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
     sys.exit(0 if failed == 0 else 1)
 
 
