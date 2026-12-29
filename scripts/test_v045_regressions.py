@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.53.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.54.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 
 import http.server
 import json
@@ -179,7 +179,7 @@ def test_3_slow_ttfb_does_not_starve_async_script_budget():
 
 def test_4_version_0450():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15, env=clean_env())
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.53.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.54.0", r.stdout
     print("PASS test_4_version_0450")
 
 
@@ -192,4 +192,4 @@ if __name__ == "__main__":
     ]
     for fn in tests:
         fn()
-    print(f"ALL {len(tests)}/{len(tests)} v0.53.0 REGRESSION TESTS PASSED")
+    print(f"ALL {len(tests)}/{len(tests)} v0.54.0 REGRESSION TESTS PASSED")

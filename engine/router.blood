@@ -18,8 +18,10 @@ namespace engine
 // - gogibeta/molipanda: src/cdp.rs (first-tab isolated BrowserContext recycle, wildcard_match)
 // - G-man3207/Hemoglobin: resting.blood (bounded resting/active tab eviction preventing 1.4 GiB pool leak)
 
-pub const MAX_TABS: u64 = 64
-pub const MAX_RESIDENT_TABS: u64 = 6
+pub const DEFAULT_AUTO_FREEZE_AFTER_TABS: u64 = 6
+pub const DEFAULT_AUTO_FREEZE_AFTER_MINUTES: u64 = 20
+pub const DEFAULT_AUTO_FREEZE_AFTER_MS: u64 = 1200000
+pub const DEFAULT_RESIDENT_CAP: u64 = 6
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum EngineMode {
@@ -42,8 +44,15 @@ pub struct TabRecord {
     pub title: str,
     pub active: bool,
     pub last_used: u64,
+    pub last_active_ms: u64,
     pub context_id: str,
+    pub resident: bool,
+    pub frozen: bool,
+    pub pinned: bool,
     pub discarded: bool,
+    pub scroll_y: i64,
+    pub history: Vec<str>,
+    pub form_state_json: str,
     pub tier: ActiveTier,
     pub isolated_context_id: str,
 }
@@ -67,6 +76,10 @@ pub struct RouterState {
     pub next_tab_id: u64,
     pub active_tab_id: u64,
     pub lru_clock: u64,
+    pub auto_freeze: bool,
+    pub auto_freeze_after_tabs: u64,
+    pub auto_freeze_after_minutes: u64,
+    pub auto_freeze_after_ms: u64,
     pub tabs: Vec<TabRecord>,
     pub total_escalations: u64,
     pub total_demotions: u64,
@@ -82,6 +95,10 @@ pub fn router_new(mode: EngineMode) -> RouterState {
         next_tab_id: 1,
         active_tab_id: 0,
         lru_clock: 0,
+        auto_freeze: true,
+        auto_freeze_after_tabs: DEFAULT_AUTO_FREEZE_AFTER_TABS,
+        auto_freeze_after_minutes: DEFAULT_AUTO_FREEZE_AFTER_MINUTES,
+        auto_freeze_after_ms: DEFAULT_AUTO_FREEZE_AFTER_MS,
         tabs: Vec.new<TabRecord>(),
         total_escalations: 0,
         total_demotions: 0,
@@ -268,17 +285,26 @@ pub fn route_tool(state: RouterState, current: ActiveTier, name: str, url: str) 
     ActiveTier.CdpFallback
 }
 
-pub fn open_tab(mut state: RouterState, url: str, title: str, ctx_id: str) -> u64 {
-    // Logical metadata-only tab table capped at MAX_TABS=64 (resident DOM contexts bounded separately at 6).
-    if state.tabs.len() >= MAX_TABS {
-        let kept = Vec.with_capacity<TabRecord>(MAX_TABS)
-        loop (i: u64 = 1) {
-            if i >= state.tabs.len() { break }
-            kept.push(state.tabs[i].clone())
-            continue(i + 1)
+pub fn set_freeze_policy(mut state: RouterState, auto_freeze: bool, after_tabs: u64, after_minutes: u64, after_ms: u64) {
+    state.auto_freeze = auto_freeze
+    state.auto_freeze_after_tabs = if after_tabs == 0 { 1 } else { after_tabs }
+    state.auto_freeze_after_minutes = after_minutes
+    state.auto_freeze_after_ms = after_ms
+}
+
+pub fn touch_tab_ms(mut state: RouterState, tab_id: u64, now_ms: u64) {
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            state.tabs[i].last_active_ms = now_ms
+            return
         }
-        state.tabs = move kept
+        continue(i + 1)
     }
+}
+
+pub fn open_tab(mut state: RouterState, url: str, title: str, ctx_id: str) -> u64 {
+    // Unlimited logical metadata-only tabs: dynamic Vec growth, never evicts oldest logical tab.
     loop (i: u64 = 0) {
         if i >= state.tabs.len() { break }
         state.tabs[i].active = false
@@ -288,14 +314,22 @@ pub fn open_tab(mut state: RouterState, url: str, title: str, ctx_id: str) -> u6
     let tid = state.next_tab_id
     state.next_tab_id += 1
     state.active_tab_id = tid
+    let is_res = !ctx_id.is_empty()
     state.tabs.push(TabRecord {
         id: tid,
         url: url.clone(),
         title: title.clone(),
         active: true,
         last_used: state.lru_clock,
+        last_active_ms: 0,
         context_id: ctx_id.clone(),
+        resident: is_res,
+        frozen: false,
+        pinned: false,
         discarded: false,
+        scroll_y: 0,
+        history: [url.clone()],
+        form_state_json: "",
         tier: state.active_tier,
         isolated_context_id: ctx_id.clone(),
     })
@@ -314,10 +348,12 @@ pub fn update_active_tab(mut state: RouterState, url: str, title: str, ctx_id: s
                 state.tabs[i].title = title.clone()
                 state.tabs[i].active = true
                 state.tabs[i].last_used = state.lru_clock
+                state.tabs[i].frozen = false
                 state.tabs[i].discarded = false
                 if !ctx_id.is_empty() {
                     state.tabs[i].context_id = ctx_id.clone()
                     state.tabs[i].isolated_context_id = ctx_id.clone()
+                    state.tabs[i].resident = true
                 }
                 return state.active_tab_id
             }
@@ -344,11 +380,50 @@ pub fn bind_tab_context(mut state: RouterState, tab_id: u64, ctx_id: str) {
         if state.tabs[i].id == tab_id {
             state.tabs[i].context_id = ctx_id.clone()
             state.tabs[i].isolated_context_id = ctx_id.clone()
-            state.tabs[i].discarded = ctx_id.is_empty()
+            let is_res = !ctx_id.is_empty()
+            state.tabs[i].resident = is_res
+            state.tabs[i].frozen = !is_res
+            state.tabs[i].discarded = !is_res
             return
         }
         continue(i + 1)
     }
+}
+
+pub fn pin_tab_by_id(mut state: RouterState, tab_id: u64, pinned: bool) -> bool {
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            state.tabs[i].pinned = pinned
+            return true
+        }
+        continue(i + 1)
+    }
+    false
+}
+
+pub fn mark_tab_frozen(mut state: RouterState, tab_id: u64, scroll_y: i64, history: Vec<str>, form_state_json: str) -> str {
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            let old_cid = state.tabs[i].context_id.clone()
+            state.tabs[i].context_id = ""
+            state.tabs[i].isolated_context_id = ""
+            state.tabs[i].resident = false
+            state.tabs[i].frozen = true
+            state.tabs[i].discarded = true
+            state.tabs[i].scroll_y = scroll_y
+            if !history.is_empty() {
+                state.tabs[i].history = history.clone()
+            }
+            if !form_state_json.is_empty() {
+                state.tabs[i].form_state_json = form_state_json.clone()
+            }
+            return old_cid
+        }
+        continue(i + 1)
+    }
+    ""
 }
 
 pub fn mark_context_discarded(mut state: RouterState, ctx_id: str) {
@@ -358,26 +433,72 @@ pub fn mark_context_discarded(mut state: RouterState, ctx_id: str) {
         if state.tabs[i].context_id == ctx_id {
             state.tabs[i].context_id = ""
             state.tabs[i].isolated_context_id = ""
+            state.tabs[i].resident = false
+            state.tabs[i].frozen = true
             state.tabs[i].discarded = true
         }
         continue(i + 1)
     }
 }
 
-// Returns the context_id of the least-recently-used non-active resident tab, or "" if none.
-pub fn select_lru_evict_context(state: RouterState, keep_tab_id: u64) -> str {
-    let best_cid = ""
+pub fn count_resident_tabs(state: RouterState) -> u64 {
+    let n: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        let t = state.tabs[i]
+        if t.resident && !t.frozen && !t.context_id.is_empty() { n += 1 }
+        continue(i + 1)
+    }
+    n
+}
+
+pub fn count_frozen_tabs(state: RouterState) -> u64 {
+    let n: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].frozen { n += 1 }
+        continue(i + 1)
+    }
+    n
+}
+
+// Returns the least-recently-used non-active, unpinned, resident tab eligible for auto-freeze.
+// Pinned tabs are exempt from auto-freeze (only manually freezable).
+pub fn select_lru_evict_tab(state: RouterState, keep_tab_id: u64) -> Option<TabRecord> {
+    let found = false
+    let best_idx: u64 = 0
     let best_lu: u64 = 18446744073709551615
     loop (i: u64 = 0) {
         if i >= state.tabs.len() { break }
         let t = state.tabs[i]
-        if t.id != keep_tab_id && !t.discarded && !t.context_id.is_empty() && t.last_used < best_lu {
+        if t.id != keep_tab_id && !t.pinned && !t.frozen && !t.context_id.is_empty() && t.last_used < best_lu {
             best_lu = t.last_used
-            best_cid = t.context_id.clone()
+            best_idx = i
+            found = true
         }
         continue(i + 1)
     }
-    best_cid
+    if found { .Some(state.tabs[best_idx].clone()) } else { .None }
+}
+
+// Returns all non-active, unpinned, resident tabs idle >= auto_freeze_after_ms.
+// Returns empty when auto_freeze is disabled or auto_freeze_after_ms == 0.
+pub fn select_idle_evict_tabs(state: RouterState, keep_tab_id: u64, now_ms: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if !state.auto_freeze || state.auto_freeze_after_ms == 0 {
+        return out
+    }
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        let t = state.tabs[i]
+        if t.id != keep_tab_id && !t.active && !t.pinned && !t.frozen && t.resident && !t.context_id.is_empty() {
+            if t.last_active_ms > 0 && now_ms >= t.last_active_ms && (now_ms - t.last_active_ms) >= state.auto_freeze_after_ms {
+                out.push(t.id)
+            }
+        }
+        continue(i + 1)
+    }
+    out
 }
 
 // Closes a specific tab by ID (fixes the pre-BloodX pop-last bug).
@@ -487,19 +608,21 @@ test "single-browser-resident escalation and auto-demotion invariant" {
     assert r.total_escalations == 1 && r.total_demotions == 1
 }
 
-test "bounded tab pool evicts oldest and closes by exact id" {
+test "unlimited logical tabs never evict oldest, pin exempts from lru, close by exact id" {
     let r = router_new(EngineMode.Auto)
     let t1 = open_tab(mut r, "https://t0.com", "T0", "ctx0")
     let t2 = open_tab(mut r, "https://t1.com", "T1", "ctx1")
     loop (i: u64 = 2) {
-        if i >= 65 { break }
+        if i >= 100 { break }
         let _ = open_tab(mut r, "https://t${std.text.show(i)}.com", "T${std.text.show(i)}", "ctx${std.text.show(i)}")
         continue(i + 1)
     }
-    assert r.tabs.len() == MAX_TABS
-    assert close_tab_by_id(mut r, t1) == false
-    assert close_tab_by_id(mut r, t2) == true
-    assert r.tabs.len() == 63
+    assert r.tabs.len() == 100
+    assert pin_tab_by_id(mut r, t1, true) == true
+    let ev = select_lru_evict_tab(r, r.active_tab_id)
+    assert match ev { .Some(t) => t.id == t2, .None => false }
+    assert close_tab_by_id(mut r, t1) == true
+    assert r.tabs.len() == 99
 }
 
 test "smart routing pre-escalates google and challenge hosts only" {
@@ -563,4 +686,20 @@ test "wildcard_match filters graphql and api urls" {
     assert wildcard_match("*api*/v?/users*", "https://site.com/api/v2/users?page=1") == true
     assert wildcard_match("*graphql*", "https://site.com/api/graphql") == true
     assert wildcard_match("*graphql*", "https://site.com/static/logo.png") == false
+}
+
+test "idle-time auto-freeze respects pin and active" {
+    let r = router_new(EngineMode.Auto)
+    let t1 = open_tab(mut r, "https://a.test", "A", "c1")
+    let t2 = open_tab(mut r, "https://b.test", "B", "c2")
+    let t3 = open_tab(mut r, "https://c.test", "C", "c3")
+    let _ = pin_tab_by_id(mut r, t1, true)
+    touch_tab_ms(mut r, t1, 100)
+    touch_tab_ms(mut r, t2, 100)
+    touch_tab_ms(mut r, t3, 100)
+    set_freeze_policy(mut r, true, 6, 1, 1000)
+    let idle_ids = select_idle_evict_tabs(r, t3, 1500)
+    assert idle_ids.len() == 1 && idle_ids[0] == t2
+    set_freeze_policy(mut r, true, 6, 0, 0)
+    assert select_idle_evict_tabs(r, t3, 999999).is_empty()
 }

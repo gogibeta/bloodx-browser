@@ -1513,28 +1513,150 @@ fn sync_discarded_tabs(mut s: BrowserSession) {
         if !cid.is_empty() && !engine.has_context_id(s.native_ctx, cid) {
             s.router.tabs[i].context_id = ""
             s.router.tabs[i].isolated_context_id = ""
+            s.router.tabs[i].resident = false
+            s.router.tabs[i].frozen = true
             s.router.tabs[i].discarded = true
+        } else if !cid.is_empty() {
+            s.router.tabs[i].resident = true
+            s.router.tabs[i].frozen = false
+            s.router.tabs[i].discarded = false
         }
         continue(i + 1)
     }
 }
 
-fn evict_lru_context_if_full(mut s: BrowserSession) needs { v8bridge.LibcMem } {
-    let evicted = false
-    loop (guard: u64 = 0) {
-        if guard >= 8 || s.native_ctx.contexts.len() < engine.MAX_RESIDENT_CONTEXTS { break }
-        let evict_cid = engine.select_lru_evict_context(s.router, s.router.active_tab_id)
-        if !evict_cid.is_empty() && engine.dispose_context(mut s.native_ctx, evict_cid) {
-            engine.mark_context_discarded(mut s.router, evict_cid)
-            evicted = true
-            continue(guard + 1)
+fn capture_active_v8_form_state(mut s: BrowserSession) -> str needs { v8.Rt } {
+    match s.v8_sess {
+        .Some(sess_ref) => {
+            let sess = sess_ref.clone()
+            let js = "(() => { const out = []; const els = document.querySelectorAll('input,textarea,select'); for (let i = 0; i < els.length && out.length < 32; i++) { const e = els[i]; const k = e.id ? ('#' + e.id) : (e.name || ''); if (!k) continue; const v = e.value != null ? String(e.value) : ''; const c = !!e.checked; if (v || c) out.push({k, v, c}); } return out.length ? JSON.stringify(out) : ''; })()"
+            let r = v8bridge.v8_session_run_script(mut sess, js, "bloodx:freeze_form.js", false)
+            if r.ok && !r.value.is_empty() && r.value != "undefined" { r.value } else { "" }
         }
-        break
+        .None => ""
+    }
+}
+
+fn restore_v8_form_state(mut s: BrowserSession, form_json: str) needs { v8.Rt } {
+    if form_json.is_empty() || form_json == "[]" { return }
+    match s.v8_sess {
+        .Some(sess_ref) => {
+            let sess = sess_ref.clone()
+            let js = "(() => { try { const arr = ${form_json}; for (const it of arr) { const el = it.k.startsWith('#') ? document.querySelector(it.k) : document.querySelector('[name=\"' + it.k + '\"]'); if (!el) continue; if (it.v) el.value = it.v; if (it.c) el.checked = true; } } catch (_) {} })()"
+            let _ = v8bridge.v8_session_run_script(mut sess, js, "bloodx:restore_form.js", false)
+        }
+        .None => ()
+    }
+}
+
+fn freeze_single_tab(mut s: BrowserSession, tid: u64) -> bool needs { v8.Rt, v8bridge.LibcMem } {
+    let tab = match engine.get_tab_by_id(s.router, tid) {
+        .Some(t) => t,
+        .None => return false,
+    }
+    if tab.frozen && tab.context_id.is_empty() { return true }
+    let is_active = s.router.active_tab_id == tid
+    let sy = if !tab.context_id.is_empty() { engine.context_scroll_y_by_id(s.native_ctx, tab.context_id) } else { tab.scroll_y }
+    let hist = if !tab.context_id.is_empty() { engine.context_history_by_id(s.native_ctx, tab.context_id) } else { tab.history.clone() }
+    let fjson = if is_active {
+        let vf = capture_active_v8_form_state(mut s)
+        if !vf.is_empty() { vf } else if !tab.context_id.is_empty() { engine.context_form_state_json_by_id(s.native_ctx, tab.context_id) } else { "" }
+    } else if !tab.context_id.is_empty() {
+        engine.context_form_state_json_by_id(s.native_ctx, tab.context_id)
+    } else { "" }
+    if is_active {
+        native_dispose_v8_session(mut s)
+    }
+    let old_cid = engine.mark_tab_frozen(mut s.router, tid, sy, hist, fjson)
+    if !old_cid.is_empty() {
+        let _ = engine.dispose_context(mut s.native_ctx, old_cid)
     }
     sync_discarded_tabs(mut s)
+    v8bridge.v8_trim_heap()
+    true
+}
+
+fn now_epoch_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_u64() / 1_000_000
+}
+
+fn enforce_auto_freeze_idle(mut s: BrowserSession, keep_tab_id: u64) needs { std.sys.Clock, v8.Rt, v8bridge.LibcMem } {
+    if !s.router.auto_freeze || s.router.auto_freeze_after_ms == 0 { return }
+    let now_ms = now_epoch_ms()
+    let idle_ids = engine.select_idle_evict_tabs(s.router, keep_tab_id, now_ms)
+    if idle_ids.is_empty() { return }
+    loop (i: u64 = 0) {
+        if i >= idle_ids.len() { break }
+        let _ = freeze_single_tab(mut s, idle_ids[i])
+        continue(i + 1)
+    }
+    v8bridge.v8_trim_heap()
+}
+
+fn enforce_auto_freeze_cap(mut s: BrowserSession, keep_tab_id: u64, reserve_slot: u64) needs { std.sys.Clock, v8.Rt, v8bridge.LibcMem } {
+    if !s.router.auto_freeze { return }
+    enforce_auto_freeze_idle(mut s, keep_tab_id)
+    let cap = if s.router.auto_freeze_after_tabs == 0 { 1 } else { s.router.auto_freeze_after_tabs }
+    let evicted = false
+    loop (guard: u64 = 0) {
+        if guard >= 256 { break }
+        let res_now = engine.count_resident_tabs(s.router)
+        if res_now + reserve_slot <= cap { break }
+        match engine.select_lru_evict_tab(s.router, keep_tab_id) {
+            .Some(ev_tab) => {
+                let _ = freeze_single_tab(mut s, ev_tab.id)
+                evicted = true
+                continue(guard + 1)
+            }
+            .None => break,
+        }
+    }
     if evicted {
         v8bridge.v8_trim_heap()
     }
+}
+
+fn unfreeze_and_restore_tab(mut s: BrowserSession, tid: u64) -> (bool, bool) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let tab = match engine.get_tab_by_id(s.router, tid) {
+        .Some(t) => t,
+        .None => return (false, false),
+    }
+    let saved_scroll = tab.scroll_y
+    let saved_hist = tab.history.clone()
+    let saved_form = tab.form_state_json.clone()
+    let sw = engine.switch_tab_by_id(mut s.router, tid)
+    if !sw { return (false, false) }
+    engine.touch_tab_ms(mut s.router, tid, now_epoch_ms())
+    enforce_auto_freeze_idle(mut s, tid)
+    sync_discarded_tabs(mut s)
+    native_dispose_v8_session(mut s)
+    if !tab.frozen && !tab.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, tab.context_id) {
+        restore_active_context_fields(mut s, tab.url, tab.title)
+        return (true, false)
+    }
+    enforce_auto_freeze_cap(mut s, tid, 1)
+    let new_cid = engine.create_isolated_context_raw(mut s.native_ctx, tab.url)
+    engine.bind_tab_context(mut s.router, tid, new_cid)
+    sync_discarded_tabs(mut s)
+    s.current_url = tab.url.clone()
+    s.current_title = tab.title.clone()
+    s.current_text = ""
+    s.current_markdown = ""
+    s.current_html = ""
+    let reloaded = false
+    if !tab.url.is_empty() && tab.url != "about:blank" {
+        let _ = native_navigate(mut s, tab.url, false, false, "{\"url\":${cdp.json_quote(tab.url)}}")
+        reloaded = true
+    }
+    engine.context_set_scroll_y(mut s.native_ctx, saved_scroll)
+    if !saved_hist.is_empty() {
+        engine.context_set_history(mut s.native_ctx, saved_hist)
+    }
+    if !saved_form.is_empty() {
+        restore_v8_form_state(mut s, saved_form)
+    }
+    v8bridge.v8_trim_heap()
+    (true, reloaded)
 }
 
 fn restore_active_context_fields(mut s: BrowserSession, fallback_url: str, fallback_title: str) {
@@ -1656,6 +1778,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         return "{\"ok\":true,\"value\":${cdp.json_quote(er.value)},\"url\":${cdp.json_quote(s.current_url)},\"navigated\":${if did_nav { "true" } else { "false" }},\"path\":\"native\",\"engine\":\"v8-blood\"}"
     }
     if name == "tabs" {
+        enforce_auto_freeze_idle(mut s, s.router.active_tab_id)
         sync_discarded_tabs(mut s)
         return std.json.encode(s.router.tabs)
     }
@@ -1920,9 +2043,10 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let u = cur_str(args, "url")
         let target = if u.is_empty() { "about:blank" } else { u }
         native_dispose_v8_session(mut s)
-        evict_lru_context_if_full(mut s)
-        let new_cid = engine.create_isolated_context(mut s.native_ctx, target)
+        enforce_auto_freeze_cap(mut s, 0, 1)
+        let new_cid = engine.create_isolated_context_raw(mut s.native_ctx, target)
         let tab_id = engine.open_tab(mut s.router, target, "", new_cid)
+        engine.touch_tab_ms(mut s.router, tab_id, now_epoch_ms())
         sync_discarded_tabs(mut s)
         s.current_url = target.clone()
         s.current_title = ""
@@ -1933,7 +2057,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let _ = native_navigate(mut s, target, false, true, "{\"url\":${cdp.json_quote(target)}}")
         }
         v8bridge.v8_trim_heap()
-        return "{\"ok\":true,\"tab_id\":${std.text.show(tab_id)},\"context_id\":${cdp.json_quote(new_cid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tab_id)},\"context_id\":${cdp.json_quote(new_cid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"auto_freeze\":${if s.router.auto_freeze { "true" } else { "false" }},\"auto_freeze_after_tabs\":${std.text.show(s.router.auto_freeze_after_tabs)},\"auto_freeze_after_minutes\":${std.text.show(s.router.auto_freeze_after_minutes)},\"auto_freeze_after_ms\":${std.text.show(s.router.auto_freeze_after_ms)},\"resident_cap\":${std.text.show(s.router.auto_freeze_after_tabs)},\"path\":\"native\"}"
     }
     if name == "close_tab" {
         let tid = cur_u64(args, "tab_id", 0)
@@ -1952,7 +2076,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             if was_active && s.router.active_tab_id > 0 {
                 match engine.get_tab_by_id(s.router, s.router.active_tab_id) {
                     .Some(nt) => {
-                        if !nt.discarded && !nt.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, nt.context_id) {
+                        if !nt.frozen && !nt.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, nt.context_id) {
                             restore_active_context_fields(mut s, nt.url, nt.title)
                         }
                     }
@@ -1961,40 +2085,75 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             }
             v8bridge.v8_trim_heap()
         }
-        return "{\"ok\":${if closed { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"remaining_tabs\":${std.text.show(s.router.tabs.len())},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
+        return "{\"ok\":${if closed { "true" } else { "false" }},\"tab_id\":${std.text.show(tid)},\"remaining_tabs\":${std.text.show(s.router.tabs.len())},\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"path\":\"native\"}"
     }
     if name == "switch_tab" {
         let tid = cur_u64(args, "tab_id", 0)
-        let sw = engine.switch_tab_by_id(mut s.router, tid)
-        if !sw {
+        let (ok_sw, reloaded) = unfreeze_and_restore_tab(mut s, tid)
+        if !ok_sw {
             return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
         }
-        sync_discarded_tabs(mut s)
-        let tab = match engine.get_tab_by_id(s.router, tid) {
-            .Some(t) => t,
-            .None => return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}",
+        let is_pin = match engine.get_tab_by_id(s.router, tid) { .Some(t) => t.pinned, .None => false }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text\":${cdp.json_quote(s.current_text)},\"reloaded\":${if reloaded { "true" } else { "false" }},\"frozen\":false,\"resident\":true,\"pinned\":${if is_pin { "true" } else { "false" }},\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"path\":\"native\"}"
+    }
+    if name == "set_tab_freeze_policy" {
+        let next_af = cur_bool(args, "auto_freeze", s.router.auto_freeze)
+        let next_tabs = cur_u64(args, "auto_freeze_after_tabs", 0)
+        if next_tabs == 0 {
+            next_tabs = cur_u64(args, "resident_cap", s.router.auto_freeze_after_tabs)
         }
-        native_dispose_v8_session(mut s)
-        let reloaded = false
-        if !tab.discarded && !tab.context_id.is_empty() && engine.select_context_by_id(mut s.native_ctx, tab.context_id) {
-            restore_active_context_fields(mut s, tab.url, tab.title)
-        } else {
-            evict_lru_context_if_full(mut s)
-            let new_cid = engine.create_isolated_context(mut s.native_ctx, tab.url)
-            engine.bind_tab_context(mut s.router, tid, new_cid)
-            sync_discarded_tabs(mut s)
-            s.current_url = tab.url.clone()
-            s.current_title = tab.title.clone()
-            s.current_text = ""
-            s.current_markdown = ""
-            s.current_html = ""
-            if !tab.url.is_empty() && tab.url != "about:blank" {
-                let _ = native_navigate(mut s, tab.url, false, false, "{\"url\":${cdp.json_quote(tab.url)}}")
-                reloaded = true
-            }
-            v8bridge.v8_trim_heap()
+        let next_mins = s.router.auto_freeze_after_minutes
+        let next_ms = s.router.auto_freeze_after_ms
+        if json_field_scaled_ms(args, "auto_freeze_after_minutes", 60000) is .Some(ms_v) {
+            next_ms = ms_v
+            next_mins = ms_v / 60000
         }
-        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text\":${cdp.json_quote(s.current_text)},\"reloaded\":${if reloaded { "true" } else { "false" }},\"resident_contexts\":${std.text.show(s.native_ctx.contexts.len())},\"path\":\"native\"}"
+        if json_field_scaled_ms(args, "auto_freeze_after_seconds", 1000) is .Some(ms_s) {
+            next_ms = ms_s
+            next_mins = ms_s / 60000
+        }
+        engine.set_freeze_policy(mut s.router, next_af, next_tabs, next_mins, next_ms)
+        if s.router.auto_freeze {
+            enforce_auto_freeze_cap(mut s, s.router.active_tab_id, 0)
+        }
+        return "{\"ok\":true,\"auto_freeze\":${if s.router.auto_freeze { "true" } else { "false" }},\"auto_freeze_after_tabs\":${std.text.show(s.router.auto_freeze_after_tabs)},\"auto_freeze_after_minutes\":${std.text.show(s.router.auto_freeze_after_minutes)},\"auto_freeze_after_ms\":${std.text.show(s.router.auto_freeze_after_ms)},\"resident_cap\":${std.text.show(s.router.auto_freeze_after_tabs)},\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"frozen_tabs\":${std.text.show(engine.count_frozen_tabs(s.router))},\"total_tabs\":${std.text.show(s.router.tabs.len())},\"path\":\"native\"}"
+    }
+    if name == "freeze_tab" {
+        let tid = cur_u64(args, "tab_id", s.router.active_tab_id)
+        let ok_f = freeze_single_tab(mut s, tid)
+        if !ok_f {
+            return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"frozen\":true,\"resident\":false,\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"frozen_tabs\":${std.text.show(engine.count_frozen_tabs(s.router))},\"path\":\"native\"}"
+    }
+    if name == "unfreeze_tab" {
+        let tid = cur_u64(args, "tab_id", s.router.active_tab_id)
+        let (ok_u, reloaded) = unfreeze_and_restore_tab(mut s, tid)
+        if !ok_u {
+            return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"text\":${cdp.json_quote(s.current_text)},\"reloaded\":${if reloaded { "true" } else { "false" }},\"frozen\":false,\"resident\":true,\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"path\":\"native\"}"
+    }
+    if name == "pin_tab" {
+        let tid = cur_u64(args, "tab_id", s.router.active_tab_id)
+        let ok_p = engine.pin_tab_by_id(mut s.router, tid, true)
+        if !ok_p {
+            return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        }
+        let t = match engine.get_tab_by_id(s.router, tid) { .Some(v) => v, .None => return err_json("TAB_NOT_FOUND", "tab not found") }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"pinned\":true,\"frozen\":${if t.frozen { "true" } else { "false" }},\"resident\":${if t.resident { "true" } else { "false" }},\"path\":\"native\"}"
+    }
+    if name == "unpin_tab" {
+        let tid = cur_u64(args, "tab_id", s.router.active_tab_id)
+        let ok_up = engine.pin_tab_by_id(mut s.router, tid, false)
+        if !ok_up {
+            return "{\"ok\":false,\"error\":\"TAB_NOT_FOUND\",\"tab_id\":${std.text.show(tid)},\"path\":\"native\"}"
+        }
+        if s.router.auto_freeze {
+            enforce_auto_freeze_cap(mut s, s.router.active_tab_id, 0)
+        }
+        let t = match engine.get_tab_by_id(s.router, tid) { .Some(v) => v, .None => return err_json("TAB_NOT_FOUND", "tab not found") }
+        return "{\"ok\":true,\"tab_id\":${std.text.show(tid)},\"pinned\":false,\"frozen\":${if t.frozen { "true" } else { "false" }},\"resident\":${if t.resident { "true" } else { "false" }},\"resident_contexts\":${std.text.show(engine.count_resident_tabs(s.router))},\"path\":\"native\"}"
     }
     if name == "cookies" {
         return "{\"ok\":true,\"cookies\":${engine.jar_to_json(s.cookie_jar)},\"count\":${std.text.show(s.cookie_jar.cookies.len())},\"path\":\"native\"}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.53.0 proven-cause regression suite (zero BLOODX_* env vars by default)."""
+"""BloodX v0.54.0 proven-cause regression suite (zero BLOODX_* env vars by default)."""
 import http.server
 import json
 import os
@@ -136,7 +136,7 @@ def test_3_e3_honest_ua_opt_in_does_not_affect_default():
         r2 = subprocess.run([BIN, "fetch", f"http://127.0.0.1:{port}/", "--text"], env={"PATH": "/usr/bin:/bin", "HOME": td, "BLOODX_HONEST_UA": "1"}, capture_output=True, text=True, timeout=15)
         assert r1.returncode == 0 and r2.returncode == 0
         assert "Chrome/" in seen_ua[0], f"default UA altered: {seen_ua[0]!r}"
-        assert "BloodX/0.53.0" in seen_ua[1] and "Chrome/" not in seen_ua[1], f"honest UA not applied: {seen_ua[1]!r}"
+        assert "BloodX/0.54.0" in seen_ua[1] and "Chrome/" not in seen_ua[1], f"honest UA not applied: {seen_ua[1]!r}"
     finally:
         srv.shutdown()
         srv.server_close()
@@ -151,7 +151,7 @@ def test_4_version_0380():
     )
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["version"] == "0.53.0", data
+    assert data["version"] == "0.54.0", data
 
 
 if __name__ == "__main__":
@@ -165,4 +165,4 @@ if __name__ == "__main__":
         t0 = time.time()
         fn()
         print(f"PASS {fn.__name__} ({int((time.time() - t0) * 1000)}ms)")
-    print(f"v0.53.0 regressions: {len(tests)}/{len(tests)} PASS")
+    print(f"v0.54.0 regressions: {len(tests)}/{len(tests)} PASS")

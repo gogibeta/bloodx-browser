@@ -87,6 +87,191 @@ fn parse_host_port(env_val: str, def_host: str, def_port: u16) -> (str, u16) {
     if p == 0 || p > 65535 { (h, def_port) } else { (h, p.to_u16()) }
 }
 
+fn parse_bool_str(raw: str) -> Option<bool> {
+    let v = engine.ascii_lower(raw.trim())
+    if v == "1" || v == "true" || v == "on" || v == "yes" { return .Some(true) }
+    if v == "0" || v == "false" || v == "off" || v == "no" { return .Some(false) }
+    .None
+}
+
+fn resolve_config_path(cli_cfg: str) -> str needs { std.sys.Env } {
+    if !cli_cfg.is_empty() { return cli_cfg.clone() }
+    let env_cfg = match std.sys.Env.var("BLOODX_CONFIG") { .Some(v) => v.trim(), .None => "" }
+    if !env_cfg.is_empty() { return env_cfg }
+    let xdg = match std.sys.Env.var("XDG_CONFIG_HOME") { .Some(v) => v.trim(), .None => "" }
+    if !xdg.is_empty() { return "${xdg}/bloodx/config.json" }
+    let home = match std.sys.Env.var("HOME") { .Some(v) => v.trim(), .None => "" }
+    if !home.is_empty() { return "${home}/.config/bloodx/config.json" }
+    ""
+}
+
+pub fn parse_decimal_scaled_ms(raw: str, unit_ms: u64) -> Option<u64> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let bs = std.bytes.of_str(t)
+    let int_part: u64 = 0
+    let frac_part: u64 = 0
+    let frac_div: u64 = 1
+    let in_frac = false
+    let digits: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= bs.len() { break }
+        let b = bs[i]
+        if b == 46 && !in_frac {
+            in_frac = true
+            continue(i + 1)
+        }
+        if b < 48 || b > 57 { return .None }
+        let d = (b - 48).to_u64()
+        digits += 1
+        if !in_frac {
+            int_part = int_part * 10 + d
+        } else if frac_div < 1000000 {
+            frac_part = frac_part * 10 + d
+            frac_div = frac_div * 10
+        }
+        continue(i + 1)
+    }
+    if digits == 0 { return .None }
+    let ms = int_part * unit_ms + (frac_part * unit_ms) / frac_div
+    .Some(ms)
+}
+
+fn json_field_scaled_ms(cur: std.json.Cursor, key: str, unit_ms: u64) -> Option<u64> {
+    let f = try { cur.field(key)? } catch { _ => return .None }
+    let as_i = try { f.as_i64()? } catch { _ => -1 }
+    if as_i >= 0 {
+        return .Some(as_i.to_u64() * unit_ms)
+    }
+    let as_f = try { f.as_f64()? } catch { _ => -1.0 }
+    if as_f >= 0.0 {
+        let scaled = as_f * (unit_ms.to_f64())
+        return .Some(scaled.to_u64())
+    }
+    let as_s = try { f.as_str()? } catch { _ => "" }
+    if !as_s.is_empty() {
+        return parse_decimal_scaled_ms(as_s, unit_ms)
+    }
+    .None
+}
+
+fn apply_freeze_policy_from_config_and_env(mut router: engine.RouterState, cli_cfg: str) needs { std.sys.Env, std.sys.Fs } {
+    // Precedence: defaults (auto_freeze=true, auto_freeze_after_tabs=6, auto_freeze_after_minutes=20)
+    //   < config file < env vars < CLI flags < runtime MCP set_tab_freeze_policy
+    let af = true
+    let after_tabs: u64 = engine.DEFAULT_AUTO_FREEZE_AFTER_TABS
+    let after_mins: u64 = engine.DEFAULT_AUTO_FREEZE_AFTER_MINUTES
+    let after_ms: u64 = engine.DEFAULT_AUTO_FREEZE_AFTER_MS
+    let cfg_path = resolve_config_path(cli_cfg)
+    if !cfg_path.is_empty() {
+        let raw_cfg = try { std.sys.Fs.read_text(cfg_path)? } catch { _ => "" }
+        if !raw_cfg.is_empty() {
+            let cur = std.json.Cursor.new(std.bytes.of_str(raw_cfg))
+            af = try { cur.field("auto_freeze")?.as_bool()? } catch { _ => af }
+            let cap_i = try { cur.field("auto_freeze_after_tabs")?.as_i64()? } catch { _ => -1 }
+            if cap_i < 1 {
+                cap_i = try { cur.field("resident_cap")?.as_i64()? } catch { _ => -1 }
+            }
+            if cap_i >= 1 { after_tabs = cap_i.to_u64() }
+            if json_field_scaled_ms(cur, "auto_freeze_after_minutes", 60000) is .Some(ms_v) {
+                after_ms = ms_v
+                after_mins = ms_v / 60000
+            }
+            if json_field_scaled_ms(cur, "auto_freeze_after_seconds", 1000) is .Some(ms_s) {
+                after_ms = ms_s
+                after_mins = ms_s / 60000
+            }
+        }
+    }
+    let env_af = match std.sys.Env.var("BLOODX_AUTO_FREEZE") { .Some(v) => v, .None => "" }
+    if parse_bool_str(env_af) is .Some(b) { af = b }
+    let env_tabs = match std.sys.Env.var("BLOODX_AUTO_FREEZE_AFTER_TABS") { .Some(v) => v.trim(), .None => "" }
+    if env_tabs.is_empty() {
+        env_tabs = match std.sys.Env.var("BLOODX_RESIDENT_CAP") { .Some(v) => v.trim(), .None => "" }
+    }
+    if !env_tabs.is_empty() {
+        let parsed = try { std.num.parse_u64(env_tabs)? } catch { _ => 0 }
+        if parsed >= 1 { after_tabs = parsed }
+    }
+    let env_mins = match std.sys.Env.var("BLOODX_AUTO_FREEZE_AFTER_MINUTES") { .Some(v) => v.trim(), .None => "" }
+    if !env_mins.is_empty() {
+        if parse_decimal_scaled_ms(env_mins, 60000) is .Some(ms_v) {
+            after_ms = ms_v
+            after_mins = ms_v / 60000
+        }
+    }
+    let env_secs = match std.sys.Env.var("BLOODX_AUTO_FREEZE_AFTER_SECONDS") { .Some(v) => v.trim(), .None => "" }
+    if !env_secs.is_empty() {
+        if parse_decimal_scaled_ms(env_secs, 1000) is .Some(ms_s) {
+            after_ms = ms_s
+            after_mins = ms_s / 60000
+        }
+    }
+    engine.set_freeze_policy(mut router, af, after_tabs, after_mins, after_ms)
+}
+
+pub fn apply_cli_freeze_flags(mut s: BrowserSession, args: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let cli_cfg = ""
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        if args[i] == "--config" && i + 1 < args.len() {
+            cli_cfg = args[i + 1].clone()
+        } else if args[i].starts_with("--config=") {
+            cli_cfg = args[i][9..args[i].len()].clone()
+        }
+        continue(i + 1)
+    }
+    if !cli_cfg.is_empty() {
+        apply_freeze_policy_from_config_and_env(mut s.router, cli_cfg)
+    }
+    let af = s.router.auto_freeze
+    let after_tabs = s.router.auto_freeze_after_tabs
+    let after_mins = s.router.auto_freeze_after_minutes
+    let after_ms = s.router.auto_freeze_after_ms
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        let a = args[i]
+        if a == "--auto-freeze" {
+            af = true
+        } else if a == "--no-auto-freeze" {
+            af = false
+        } else if a.starts_with("--auto-freeze=") {
+            if parse_bool_str(a[14..a.len()].clone()) is .Some(b) { af = b }
+        } else if (a == "--auto-freeze-after-tabs" || a == "--resident-cap") && i + 1 < args.len() {
+            let parsed = try { std.num.parse_u64(args[i + 1].trim())? } catch { _ => 0 }
+            if parsed >= 1 { after_tabs = parsed }
+        } else if a.starts_with("--auto-freeze-after-tabs=") {
+            let parsed = try { std.num.parse_u64(a[25..a.len()].trim())? } catch { _ => 0 }
+            if parsed >= 1 { after_tabs = parsed }
+        } else if a.starts_with("--resident-cap=") {
+            let parsed = try { std.num.parse_u64(a[15..a.len()].trim())? } catch { _ => 0 }
+            if parsed >= 1 { after_tabs = parsed }
+        } else if a == "--auto-freeze-after-minutes" && i + 1 < args.len() {
+            if parse_decimal_scaled_ms(args[i + 1], 60000) is .Some(ms_v) {
+                after_ms = ms_v
+                after_mins = ms_v / 60000
+            }
+        } else if a.starts_with("--auto-freeze-after-minutes=") {
+            if parse_decimal_scaled_ms(a[28..a.len()].clone(), 60000) is .Some(ms_v) {
+                after_ms = ms_v
+                after_mins = ms_v / 60000
+            }
+        } else if a == "--auto-freeze-after-seconds" && i + 1 < args.len() {
+            if parse_decimal_scaled_ms(args[i + 1], 1000) is .Some(ms_s) {
+                after_ms = ms_s
+                after_mins = ms_s / 60000
+            }
+        } else if a.starts_with("--auto-freeze-after-seconds=") {
+            if parse_decimal_scaled_ms(a[28..a.len()].clone(), 1000) is .Some(ms_s) {
+                after_ms = ms_s
+                after_mins = ms_s / 60000
+            }
+        }
+        continue(i + 1)
+    }
+    engine.set_freeze_policy(mut s.router, af, after_tabs, after_mins, after_ms)
+}
+
 pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     let (tz, offset) = resolve_effective_timezone()
     let cores = host_core_count()
@@ -96,7 +281,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.53.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.54.0"
     }
     // Optional external CDP fallback endpoint. BLOODX_CDP_FALLBACK is the
     // canonical name; BLOODX_STEALTH_CDP / BLOODX_TIER3_CDP are aliases and
@@ -120,6 +305,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         engine.EngineMode.NativeOnly
     }
     let router = engine.router_new(mode)
+    apply_freeze_policy_from_config_and_env(mut router, "")
     let client_tier = engine.ActiveTier.Native
     if mode == engine.EngineMode.FallbackOnly {
         let _plan = engine.commit_tier_switch(mut router, engine.ActiveTier.CdpFallback, "cdp-fallback-only mode")
@@ -440,10 +626,15 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("init_script", "Register CDP Page.addScriptToEvaluateOnNewDocument", "\"script\":{\"type\":\"string\"}"),
         tool_def("wait", "Wait for JS predicate or DOM state via CDP", "\"selector\":{\"type\":\"string\"},\"ms\":{\"type\":\"integer\"}"),
         tool_def("viewport", "Set coherent viewport via CDP Emulation.setDeviceMetricsOverride", "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}"),
-        tool_def("tabs", "List all logical open tabs (up to 64, LRU resident contexts)", ""),
-        tool_def("new_tab", "Open a new isolated CDP target", "\"url\":{\"type\":\"string\"}"),
-        tool_def("close_tab", "Close tab and recycle isolated BrowserContext via CDP", "\"tab_id\":{\"type\":\"integer\"}"),
-        tool_def("switch_tab", "Switch active tab by tab_id", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("tabs", "List all logical open tabs (unlimited, with per-tab frozen/pinned/resident/active metadata)", ""),
+        tool_def("new_tab", "Open a new logical tab with isolated context", "\"url\":{\"type\":\"string\"}"),
+        tool_def("close_tab", "Close tab by tab_id and dispose its context", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("switch_tab", "Switch active tab by tab_id (auto-unfreezes/reloads frozen tabs)", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("set_tab_freeze_policy", "Configure tab auto-freeze (default: on, auto_freeze_after_tabs=6, auto_freeze_after_minutes=20; 0 disables idle rule)", "\"auto_freeze\":{\"type\":\"boolean\"},\"auto_freeze_after_tabs\":{\"type\":\"integer\"},\"auto_freeze_after_minutes\":{\"type\":\"number\"},\"auto_freeze_after_seconds\":{\"type\":\"number\"},\"resident_cap\":{\"type\":\"integer\"}"),
+        tool_def("freeze_tab", "Manually freeze a specific tab (disposes DOM/V8 context, retains metadata)", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("unfreeze_tab", "Unfreeze and reload a frozen tab, restoring retained metadata/session", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("pin_tab", "Pin a tab to exempt it from auto-freeze", "\"tab_id\":{\"type\":\"integer\"}"),
+        tool_def("unpin_tab", "Unpin a tab to re-enable auto-freeze eligibility", "\"tab_id\":{\"type\":\"integer\"}"),
         tool_def("switch_engine", "Switch mode (auto | native | fallback): native = BloodX engine only, fallback = external CDP only", "\"mode\":{\"type\":\"string\"}"),
         tool_def("cookies", "Get cookies via CDP Network.getCookies", ""),
         tool_def("import_cookies", "Set cookie via CDP Network.setCookie", "\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\"}"),
@@ -495,7 +686,7 @@ pub fn mcp_tools_list_json() -> str {
 }
 
 pub fn count_mcp_tools() -> u64 {
-    78
+    83
 }
 
 fn err_json(code: str, detail: str) -> str {
@@ -999,7 +1190,7 @@ pub fn dispatch_live_tool(
         let tz_applied = live_tz == s.profile.timezone
         let cores_match = live_cores != 0 && live_cores == s.profile.hardware_concurrency
         let gaps = engine.coherence_gaps(s.profile, live_cores, live_voices, live_fonts, live_platform, live_webdriver)
-        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.53.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.54.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
     }
     if name == "console_logs" {
         let logs: Vec<str> = []
@@ -1183,7 +1374,7 @@ pub fn handle_mcp_frame(
     if method.starts_with("notifications/") { return "" }
 
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.53.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.54.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
@@ -1336,7 +1527,12 @@ pub fn handle_mcp_frame(
 // needs no external process; the CDP fallback client is connected lazily
 // only when routing escalates, and torn down on demote/exit.
 pub fn run_mcp_stdio() needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
+    run_mcp_stdio_with_args([])?
+}
+
+pub fn run_mcp_stdio_with_args(cli_args: Vec<str>) needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
     let s = session_new()
+    apply_cli_freeze_flags(mut s, cli_args)
     let live_res = Option<cdp.CdpClient>.None
 
     let pending = std.bytes.Bytes.new()

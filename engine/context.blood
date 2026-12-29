@@ -131,12 +131,84 @@ pub fn context_raw_html(eng: BrowserEngine) -> str {
     eng.contexts[eng.active_idx].doc.raw_html.clone()
 }
 
-pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str {
-    if eng.contexts.len() >= MAX_RESIDENT_CONTEXTS {
+pub fn context_scroll_y_by_id(eng: BrowserEngine, cid: str) -> i64 {
+    loop (i: u64 = 0) {
+        if i >= eng.contexts.len() { break }
+        if eng.contexts[i].context_id == cid { return eng.contexts[i].scroll_y }
+        continue(i + 1)
+    }
+    0
+}
+
+pub fn context_history_by_id(eng: BrowserEngine, cid: str) -> Vec<str> {
+    loop (i: u64 = 0) {
+        if i >= eng.contexts.len() { break }
+        if eng.contexts[i].context_id == cid { return eng.contexts[i].history.clone() }
+        continue(i + 1)
+    }
+    []
+}
+
+pub fn context_set_scroll_y(mut eng: BrowserEngine, y: i64) {
+    if eng.contexts.is_empty() { return }
+    eng.contexts[eng.active_idx].scroll_y = if y < 0 { 0 } else { y }
+}
+
+pub fn context_set_history(mut eng: BrowserEngine, h: Vec<str>) {
+    if eng.contexts.is_empty() || h.is_empty() { return }
+    eng.contexts[eng.active_idx].history = h.clone()
+    eng.contexts[eng.active_idx].history_idx = eng.contexts[eng.active_idx].history.len() - 1
+}
+
+pub fn context_form_state_json_by_id(eng: BrowserEngine, cid: str) -> str {
+    let cidx: i64 = -1
+    loop (i: u64 = 0) {
+        if i >= eng.contexts.len() { break }
+        if eng.contexts[i].context_id == cid { cidx = i.to_i64(); break }
+        continue(i + 1)
+    }
+    if cidx < 0 { return "" }
+    let doc = eng.contexts[cidx.to_u64()].doc
+    let items: Vec<str> = []
+    loop (ni: u64 = 0) {
+        if ni >= doc.nodes.len() || items.len() >= 32 { break }
+        let nd = doc.nodes[ni]
+        let tl = ascii_lower(nd.tag)
+        if tl == "input" || tl == "textarea" || tl == "select" {
+            let key = ""
+            loop (ai: u64 = 0) {
+                if ai >= nd.attrs.len() { break }
+                let ak = ascii_lower(nd.attrs[ai].name)
+                if ak == "id" && !nd.attrs[ai].value.is_empty() { key = "#${nd.attrs[ai].value}"; break }
+                if ak == "name" && key.is_empty() && !nd.attrs[ai].value.is_empty() { key = nd.attrs[ai].value.clone() }
+                continue(ai + 1)
+            }
+            if !key.is_empty() && (!nd.value.is_empty() || nd.checked) {
+                let ek = key.replace("\"", "")
+                let ev = nd.value.replace("\"", "")
+                items.push("{\"k\":\"${ek}\",\"v\":\"${ev}\",\"c\":${if nd.checked { "true" } else { "false" }}}")
+            }
+        }
+        continue(ni + 1)
+    }
+    if items.is_empty() { return "" }
+    "[${std.text.join(items, ",")}]"
+}
+
+pub fn create_isolated_context_bounded(mut eng: BrowserEngine, initial_url: str, max_resident: u64) -> str {
+    if max_resident > 0 && eng.contexts.len() >= max_resident {
         let evict_idx: u64 = if eng.active_idx == 0 { 1 } else { 0 }
         let evict_id = eng.contexts[evict_idx].context_id.clone()
         let _ = dispose_context(mut eng, evict_id)
     }
+    create_isolated_context_raw(mut eng, initial_url)
+}
+
+pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str {
+    create_isolated_context_bounded(mut eng, initial_url, MAX_RESIDENT_CONTEXTS)
+}
+
+pub fn create_isolated_context_raw(mut eng: BrowserEngine, initial_url: str) -> str {
     let seq = eng.next_seq
     eng.next_seq += 1
     let cid = "BX-CTX-${std.text.show(seq)}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.33.0 MCP 78/78 Full Tool Verification Suite (stdio + HTTP multi-session).
+"""BloodX v0.54.0 MCP 83/83 Full Tool Verification Suite (stdio + HTTP multi-session).
 Enumerates tools/list over BOTH stdio and HTTP, invokes every one of the 78 tools
 against a live local page/session, and writes raw request/response excerpts to
 evidence_v0140/after/mcp_78.log (or BLOODX_MCP_LOG).
@@ -189,6 +189,11 @@ def main():
         "new_tab": {"url": page_url},
         "switch_tab": {"tab_id": 1},
         "close_tab": {"tab_id": 2},
+        "set_tab_freeze_policy": {"auto_freeze": True, "auto_freeze_after_tabs": 6, "auto_freeze_after_minutes": 20},
+        "freeze_tab": {"tab_id": 1},
+        "unfreeze_tab": {"tab_id": 1},
+        "pin_tab": {"tab_id": 1},
+        "unpin_tab": {"tab_id": 1},
         "switch_engine": {"mode": "native"},
         "cookies": {},
         "get_cookies": {},
@@ -246,6 +251,8 @@ def main():
             except Exception: args["tab_id"] = created_tab_id
         elif name == "close_tab":
             args["tab_id"] = created_tab_id
+        elif name in ("freeze_tab", "unfreeze_tab", "pin_tab", "unpin_tab"):
+            args["tab_id"] = 1
         resp, txt, ms = cli.call(name, args)
         is_err = False
         err_reason = ""
@@ -292,7 +299,7 @@ def main():
     except Exception: pass
 
     with open(LOG_PATH, "w") as f:
-        f.write(f"=== BloodX v0.33.0 MCP 78/78 Verification Log ===\n")
+        f.write(f"=== BloodX v0.54.0 MCP 83/83 Verification Log ===\n")
         f.write(f"stdio_tools_count={len(stdio_tools)} http_tools_count={len(http_tools)} http_match={http_session_ok} http_multisession={http_multi_ok}\n")
         f.write(f"invoked={len(results)} passed={passed} failed={failed}\n\n")
         for r in results:
@@ -302,12 +309,12 @@ def main():
                 f.write(f"  ERR={r['error']}")
             f.write("\n")
 
-    print(f"MCP 78/78: stdio={len(stdio_tools)} http={len(http_tools)} multi_http={http_multi_ok} | PASS={passed}/{len(results)} FAIL={failed}")
+    print(f"MCP 83/83: stdio={len(stdio_tools)} http={len(http_tools)} multi_http={http_multi_ok} | PASS={passed}/{len(results)} FAIL={failed}")
     if failed > 0:
         for r in results:
             if not r["ok"]:
                 print(f"  FAIL {r['tool']}: {r['error']} | {r['excerpt']}")
-    sys.exit(0 if (failed == 0 and len(stdio_tools) == 78 and http_session_ok) else 1)
+    sys.exit(0 if (failed == 0 and len(stdio_tools) == 83 and http_session_ok) else 1)
 
 if __name__ == "__main__":
     main()

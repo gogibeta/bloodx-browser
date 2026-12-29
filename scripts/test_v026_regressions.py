@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""BloodX v0.53.0 proven-cause regression suite.
+"""BloodX v0.54.0 proven-cause regression suite.
 
-Verifies v0.53.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
+Verifies v0.54.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
   1. Disconnected HTMLIFrameElement returns null contentWindow/contentDocument (WHATWG HTML 4.8.5 -> CreepJS hasIframeProxy=false), while connected iframe returns distinct per-realm Window.
   2. Polymer template parsing (class$=, quote-aware '>', HTMLTemplateElement.cloneNode(true) live _content) + <style> excluded from DocumentFragment appendChild text.
   3. Node.prototype.insertBefore(DocumentFragment) triggers connectedCallback and indexes subtree IDs.
-  4. Version 0.53.0 + drain-exit telemetry (deferred_dropped field).
+  4. Version 0.54.0 + drain-exit telemetry (deferred_dropped field).
 """
 import http.server
 import json
@@ -112,7 +112,7 @@ def test_4_version_0260_and_drain_exit_telemetry():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.53.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.54.0", r.stdout
     rc, out, err = run_html("<!doctype html><html><body><script>document.title='ok';</script><p>hi</p></body></html>", {"BLOODX_JS_TRACE": "1"})
     assert rc == 0 and "drain-exit reason=" in err and "deferred_dropped=" in err, f"err={err!r}"
 
@@ -131,7 +131,7 @@ def main():
         dt = int((time.monotonic() - t0) * 1000)
         print(f"PASS {name} ({dt}ms)")
         passed += 1
-    print(f"=== v0.53.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.54.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":

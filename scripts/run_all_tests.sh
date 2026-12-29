@@ -60,3 +60,4 @@ python3 scripts/test_v051_regressions.py
 python3 scripts/test_v052_regressions.py
 
 python3 scripts/test_v053_regressions.py
+python3 scripts/test_v054_regressions.py

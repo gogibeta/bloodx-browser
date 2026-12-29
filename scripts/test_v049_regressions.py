@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""BloodX v0.53.0 proven-cause regression suite (zero BLOODX_* env vars).
+"""BloodX v0.54.0 proven-cause regression suite (zero BLOODX_* env vars).
 
-Verifies v0.53.0 generic HTML5/Web-API fixes end-to-end against ./bin/bloodx:
+Verifies v0.54.0 generic HTML5/Web-API fixes end-to-end against ./bin/bloodx:
   1. location.reload() executes same-URL reload with updated cookies (bounded to
      prevent infinite reload loops) + XMLHttpRequest Content-Type & addEventListener("load").
   2. Cold-RTT / slow-TTFB main document does not starve post-load JS event-loop
      and network drain budgets (js_t0 isolation parity between fresh and warm).
   3. Heavy (>512KB) dynamic script bundle execution credit + eff_cap script gate
      preserves post-bundle hydration round.
-  4. Version 0.53.0 doctor check.
+  4. Version 0.54.0 doctor check.
 """
 import http.server
 import json
@@ -232,7 +232,7 @@ def test_version_049_doctor():
     r = run_bloodx(["doctor"])
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["ok"] is True and data["version"] == "0.53.0", data
+    assert data["ok"] is True and data["version"] == "0.54.0", data
 
 
 def main():
@@ -245,7 +245,7 @@ def main():
     for fn in tests:
         fn()
         print(f"PASS {fn.__name__}")
-    print(f"v0.53.0 regressions: {len(tests)}/{len(tests)} PASS")
+    print(f"v0.54.0 regressions: {len(tests)}/{len(tests)} PASS")
 
 
 if __name__ == "__main__":

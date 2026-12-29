@@ -4,8 +4,8 @@
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
-[![MCP tools](https://img.shields.io/badge/MCP-78%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-9.6%20MB-orange)](#numbers)
+[![MCP tools](https://img.shields.io/badge/MCP-83%20tools-green)](#mcp)
+[![Binary](https://img.shields.io/badge/binary-9.8%20MB-orange)](#numbers)
 [![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.2%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
@@ -24,12 +24,12 @@ gzip/DEFLATE, HTML5 DOM, JS engine (closures, Promise, async/await, ES modules, 
 rasterization, composited PNG screenshots, RFC 6265 cookie jar, and live DOM
 interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
-server with 78 tools over stdio or multi-session HTTP.
+server with 83 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 9.7 MB Linux x86-64 binary, ~4.3 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.8 MB Linux x86-64 binary, ~4.4 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  347 ms median across the 40-site suite (34 PASS / 1 PARTIAL / 5 FAIL, zero environment variables; rerun 34/1/5, median 301 ms); local extraction of 12,000 rows in ~4 ms.
+  364 ms median across the 40-site suite (34 PASS / 2 PARTIAL / 4 FAIL, zero environment variables; rerun 34/2/4, median 379 ms); local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -144,10 +144,10 @@ Or add stdio MCP manually:
 
 ### Tools
 
-78 tools, grouped by job:
+83 tools, grouped by job:
 
 **Navigation** — `goto`, `smart_goto`, `back`, `forward`, `reload`,
-`tabs`, `new_tab`, `close_tab`, `switch_tab`, `switch_engine`, `wait`,
+`tabs`, `new_tab`, `close_tab`, `switch_tab`, `set_tab_freeze_policy`, `freeze_tab`, `unfreeze_tab`, `pin_tab`, `unpin_tab`, `switch_engine`, `wait`,
 `viewport`
 
 **Reading a page** — `text`, `markdown`, `html`, `snapshot`, `diff`, `links`,
@@ -179,6 +179,46 @@ Or add stdio MCP manually:
 Element tools accept a CSS selector or a snapshot ref such as `@3` or `[e3]`,
 piercing open Shadow DOM and same-origin iframes. Mouse and typing input uses
 125 Hz cubic-Bezier paths, native wheel ticks, and realistic key timing.
+
+### Tab Management & Auto-Freeze
+
+BloodX supports **unlimited logical tabs** (metadata-only records; no hard cap or oldest-tab eviction). Background tabs are automatically frozen to keep RAM bounded while preserving tab metadata and session state, and automatically unfrozen/reloaded on `switch_tab`.
+
+**Settings & defaults:**
+
+| Setting | Default | Config JSON key | Env var | CLI flag |
+| --- | --- | --- | --- | --- |
+| Auto-freeze enabled | `true` | `auto_freeze` | `BLOODX_AUTO_FREEZE` | `--auto-freeze` / `--no-auto-freeze` |
+| Resident-count threshold | `6` (`>= 1`) | `auto_freeze_after_tabs` | `BLOODX_AUTO_FREEZE_AFTER_TABS` | `--auto-freeze-after-tabs N` |
+| Idle-time threshold (min) | `20` (`0` = disabled) | `auto_freeze_after_minutes` | `BLOODX_AUTO_FREEZE_AFTER_MINUTES` | `--auto-freeze-after-minutes M` |
+| Sub-minute idle override (sec) | *(unset)* | `auto_freeze_after_seconds` | `BLOODX_AUTO_FREEZE_AFTER_SECONDS` | `--auto-freeze-after-seconds S` |
+| Config file path | `~/.config/bloodx/config.json` | — | `BLOODX_CONFIG` | `--config PATH` |
+
+*(Backward-compatible aliases: `resident_cap`, `BLOODX_RESIDENT_CAP`, `--resident-cap N`.)*
+
+**Precedence** (lowest to highest): built-in defaults (`auto_freeze=true`, `auto_freeze_after_tabs=6`, `auto_freeze_after_minutes=20`) < config file (`$BLOODX_CONFIG` / `$XDG_CONFIG_HOME/bloodx/config.json` / `~/.config/bloodx/config.json` / `--config`) < env vars < CLI flags < runtime MCP `set_tab_freeze_policy`.
+
+**MCP tools:** `set_tab_freeze_policy`, `freeze_tab`, `unfreeze_tab`, `pin_tab`, `unpin_tab`, plus `tabs`/`list_tabs` (returns `id`, `url`, `title`, `active`, `resident`, `frozen`, `pinned`, `discarded`, `last_used`, `last_active_ms`, `context_id` for every logical tab). Pinned tabs are exempt from both count-based and idle-time auto-freeze until unpinned or manually frozen.
+
+**Retained vs. discarded on freeze:** Freezing disposes the tab's DOM arena, isolated context, and active V8 session and trims the heap (`malloc_trim(0)`). Metadata (`url`, `title`, `history`, `scroll_y`, basic input/textarea/select `form_state_json`) and the session cookie jar are retained; in-memory JS closures, timers, WebSockets, and unserialized DOM mutations are discarded and re-fetched on `switch_tab` / `unfreeze_tab`.
+
+**Examples:**
+
+```bash
+# CLI: keep 8 tabs resident, freeze idle tabs after 10 minutes
+./bin/bloodx mcp --auto-freeze-after-tabs 8 --auto-freeze-after-minutes 10
+
+# CLI: disable auto-freeze (unlimited resident tabs)
+./bin/bloodx mcp --no-auto-freeze
+
+# Env: count-only auto-freeze (disable idle-time rule with 0)
+BLOODX_AUTO_FREEZE_AFTER_TABS=4 BLOODX_AUTO_FREEZE_AFTER_MINUTES=0 ./bin/bloodx mcp
+```
+
+```json
+// ~/.config/bloodx/config.json
+{"auto_freeze": true, "auto_freeze_after_tabs": 6, "auto_freeze_after_minutes": 20}
+```
 
 ### Scraping
 
@@ -251,15 +291,15 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,734,552 B (9.7 MB) |
-| Idle RAM (PSS) | 4,209–4,284 KB (~4.2 MB) zero-env `doctor`; ~6,308–6,321 KB after 12k-row `bench`; 40-site suite-end ~21,609–21,672 KB (conditional `malloc_trim`) |
-| MCP tools | 78 |
-| Native 40-site suite (zero env vars) | 34 PASS / 1 PARTIAL / 5 FAIL, median 347 ms, p95 4,473 ms, 40/40 native, 0 CDP fallback (rerun: 34/1/5, median 301 ms, p95 4,812 ms) |
-| 20 Wikipedia tabs | 20/20 listed and switchable (first tab reloads from discard, last resident), 5 resident / 15 discarded, 45.9 MB PSS after opening all 20, 4.26 s total |
-| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run: fresh-profile direct 0/3, homepage form via MCP 0/3, Enter-key `/sorry`, warm homepage→direct `/sorry`, same-profile repeat 0/4 `/sorry`, legacy-TLS diagnostic `/sorry`; TLS 1.3 PSK session resumption verified live) |
-| CreepJS | 35,504 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
+| Binary | 9,820,568 B (9.8 MB) |
+| Idle RAM (PSS) | 4,403–4,747 KB (~4.4 MB) zero-env `doctor`; ~6,478–6,610 KB after 12k-row `bench`; 40-site suite-end ~21,712–22,041 KB (conditional `malloc_trim`) |
+| MCP tools | 83 |
+| Native 40-site suite (zero env vars) | 34 PASS / 2 PARTIAL / 4 FAIL, median 364 ms, p95 5,370 ms, 40/40 native, 0 CDP fallback (rerun: 34/2/4, median 379 ms, p95 4,671 ms) |
+| 20 Wikipedia tabs | 20/20 listed and switchable (first tab reloads from freeze, last resident), 6 resident / 14 frozen, 50.6 MB PSS after opening all 20, 43.7 MB final, 4.29 s total; 100 local tabs listed 100/100, 6 resident / 94 frozen, 10.2 MB PSS |
+| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run: fresh-profile direct 1/3 SERP, homepage form via MCP 0/3, Enter-key `/sorry`, warm homepage→direct `/sorry`, same-profile repeat 3/4 SERP after trust accrual, legacy-TLS diagnostic `/sorry`; TLS 1.3 PSK session resumption verified live) |
+| CreepJS | 35,499 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 86 Blood unit + 976 integration + 78/78 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 + 4/4 v0.34 + 4/4 v0.35 + 4/4 v0.36 + 4/4 v0.37 + 4/4 v0.38 + 4/4 v0.39 + 4/4 v0.40 + 4/4 v0.41 + 4/4 v0.42 + 4/4 v0.43 + 4/4 v0.44 + 4/4 v0.45 + 4/4 v0.46 + 4/4 v0.47 + 4/4 v0.48 + 4/4 v0.49 + 4/4 v0.50 + 4/4 v0.51 + 4/4 v0.52 + 4/4 v0.53 regressions (1,300 + 10 agentic + headless/headed + 115 static, 0 failed) |
+| Tests | 87 Blood unit + 976 integration + 83/83 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 + 4/4 v0.34 + 4/4 v0.35 + 4/4 v0.36 + 4/4 v0.37 + 4/4 v0.38 + 4/4 v0.39 + 4/4 v0.40 + 4/4 v0.41 + 4/4 v0.42 + 4/4 v0.43 + 4/4 v0.44 + 4/4 v0.45 + 4/4 v0.46 + 4/4 v0.47 + 4/4 v0.48 + 4/4 v0.49 + 4/4 v0.50 + 4/4 v0.51 + 4/4 v0.52 + 4/4 v0.53 + 5/5 v0.54 regressions (1,311 + 10 agentic + headless/headed + 115 static, 0 failed) |
 
 ## Current limits
 
@@ -320,7 +360,7 @@ bloodx-browser/
 │   └── router.blood    # Native-first routing, tab pool, teardown
 ├── controller/         # BloodX Controller — CLI, native transport, MCP servers
 │   ├── main.blood      # CLI entrypoint (mcp, serve, fetch, agent, integrate, ...)
-│   ├── mcp.blood       # Shared 78-tool JSON-RPC 2.0 MCP stdio server & CDP bridge
+│   ├── mcp.blood       # Shared 83-tool JSON-RPC 2.0 MCP stdio server & CDP bridge
 │   ├── server.blood    # Pure-Blood HTTP multi-session MCP + headed live-view
 │   ├── native.blood    # Native HTTPS/TLS transport & native tool dispatch
 │   ├── scrape.blood    # Multi-format scrape & network capture
@@ -342,7 +382,7 @@ bloodx-browser/
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 86 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 78 MCP, 140 regression tests
+./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, 145 regression tests
 ```
 
 ## License
