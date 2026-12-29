@@ -1537,20 +1537,24 @@ fn chrome_https_request_impl(
     verify_certs: bool,
     profile_dir: str,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
-    // 1. Resolve hostname to IPv4 (or parse literal IPv4)
-    let ip_u32 = engine.ipv4_to_u32(host)
-    if ip_u32 == 0 {
+    // 1. Resolve hostname to IPv4 list (or parse literal IPv4); keep up to 4 A records for connect failover
+    let ips: Vec<u64> = []
+    let lit_ip = engine.ipv4_to_u32(host)
+    if lit_ip != 0 {
+        ips.push(lit_ip)
+    } else {
         let addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
         loop (ai: u64 = 0) {
-            if ai >= addrs.len() { break }
+            if ai >= addrs.len() || ips.len() >= 4 { break }
             let parsed = engine.ipv4_to_u32(addrs[ai])
-            if parsed != 0 { ip_u32 = parsed; break }
+            if parsed != 0 { ips.push(parsed) }
             continue(ai + 1)
         }
-        if ip_u32 == 0 {
+        if ips.is_empty() {
             return tls_fail("CHROME_TLS_DNS", "no IPv4 address resolved for ${host}", true)
         }
     }
+    let ip_u32 = ips[0]
 
     // 2. Generate fresh CSPRNG ephemeral X25519 keypair, client_random, and legacy_session_id
     let ent = try { std.sys.Random.bytes(97)? } catch { _ => [] }
@@ -1580,11 +1584,18 @@ fn chrome_https_request_impl(
     let psk_offered = if psk_tkt.found { psk_append_ext_and_binder(mut ch_rec, psk_tkt, now_ms_ch) } else { false }
     let fp = engine.parse_client_hello_fingerprint(ch_rec.view_of())
 
-    // 4. TCP connect
-    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: port.to_u16() }
-    let ts = std.os.Timespec { sec: 5, nsec: 0 }
-    let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
-        _ => return tls_fail("CHROME_TLS_CONNECT", "tcp connect failed to ${host}:${std.text.show(port)}", false)
+    // 4. TCP connect with bounded 2-attempt retry (3.5s + 4.0s) across resolved IPv4s to recover from single SYN drop without 22s tail
+    let addr0 = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: port.to_u16() }
+    let ts0 = std.os.Timespec { sec: 3, nsec: 500_000_000 }
+    let fd = try { std.sys.Net.connect(addr0, .Some(ts0))? } catch {
+        _ => {
+            let ip_retry = if ips.len() > 1 { ips[1] } else { ip_u32 }
+            let addr1 = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_retry.to_u32() }, port: port.to_u16() }
+            let ts1 = std.os.Timespec { sec: 4, nsec: 0 }
+            try { std.sys.Net.connect(addr1, .Some(ts1))? } catch {
+                _ => return tls_fail("CHROME_TLS_CONNECT", "tcp connect failed to ${host}:${std.text.show(port)}", false)
+            }
+        }
     }
 
     // 5. Send ClientHello record & start transcript with ClientHello handshake message (skip 5-byte record header)
