@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.40.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+"""BloodX v0.41.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 import http.server
 import json
 import os
@@ -121,7 +121,7 @@ def test_4_version_0290():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.40.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.41.0", r.stdout
 
 
 def main():
@@ -138,7 +138,7 @@ def main():
         dt = int((time.monotonic() - t0) * 1000)
         print(f"PASS {name} ({dt}ms)")
         passed += 1
-    print(f"=== v0.40.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+    print(f"=== v0.41.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":
