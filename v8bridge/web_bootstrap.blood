@@ -180,7 +180,20 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     constructor(t, init) { super(t, init); this.deltaX = (init && init.deltaX) || 0; this.deltaY = (init && init.deltaY) || 0; }
   }
   class KeyboardEvent extends UIEvent {
-    constructor(t, init) { super(t, init); this.key = (init && init.key) || ""; this.code = (init && init.code) || ""; this.keyCode = (init && init.keyCode) || 0; }
+    constructor(t, init) {
+      super(t, init);
+      this.key = (init && init.key) || "";
+      this.code = (init && init.code) || "";
+      this.keyCode = (init && init.keyCode) || 0;
+      this.which = (init && init.which != null) ? init.which : this.keyCode;
+      this.charCode = (init && init.charCode) || 0;
+      this.ctrlKey = Boolean(init && init.ctrlKey);
+      this.shiftKey = Boolean(init && init.shiftKey);
+      this.altKey = Boolean(init && init.altKey);
+      this.metaKey = Boolean(init && init.metaKey);
+      this.repeat = Boolean(init && init.repeat);
+      this.isComposing = Boolean(init && init.isComposing);
+    }
   }
   class FocusEvent extends UIEvent {
     constructor(t, init) { super(t, init); this.relatedTarget = (init && init.relatedTarget) || null; }
@@ -299,11 +312,54 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
     globalThis.length = __childFrames.length;
   }
+  function __queueIframeLoad(ifr) {
+    if (!ifr || ifr._bxIfrQueued) return;
+    const rawSrc = (ifr._attrs && ifr._attrs.src) || "";
+    if (!rawSrc || rawSrc === "about:blank" || rawSrc.startsWith("javascript:") || rawSrc.startsWith("data:")) return;
+    ifr._bxIfrQueued = true;
+    const id = __state.nextHttpId++;
+    __state.httpResolvers[id] = {
+      resolve(res) {
+        try {
+          const html = (res && res.body != null) ? String(res.body) : "";
+          const idoc = ifr.contentDocument;
+          if (idoc && idoc.body) {
+            const bm = /<body[^>]*>([\\s\\S]*?)<\\/body>/i.exec(html);
+            idoc.body.innerHTML = bm ? bm[1] : html;
+            const tm = /<title[^>]*>([\\s\\S]*?)<\\/title>/i.exec(html);
+            if (tm) idoc.title = tm[1].trim();
+          }
+          const isSb = ifr.hasAttribute && ifr.hasAttribute("sandbox");
+          const sbToks = isSb ? String(ifr.getAttribute("sandbox") || "").toLowerCase().split(/\\s+/) : [];
+          const allowSc = !isSb || sbToks.indexOf("allow-scripts") >= 0;
+          if (allowSc) {
+            const scRe = /<script[^>]*>([\\s\\S]*?)<\\/script>/gi;
+            let sm;
+            while ((sm = scRe.exec(html)) !== null) {
+              if (sm[1] && sm[1].trim()) {
+                try {
+                  const iw = ifr.contentWindow || window;
+                  const fn = new Function("window", "document", "parent", "top", sm[1]);
+                  fn(iw, idoc || document, window, window);
+                } catch (_) {}
+              }
+            }
+          }
+        } catch (_) {}
+        try { __fire(ifr, "load", Event, { bubbles: false }); } catch (_) {}
+      },
+      reject() { try { __fire(ifr, "error", Event, { bubbles: false }); } catch (_) {} }
+    };
+    __state.httpReqs.push({ id, method: "__IFRAME__", url: rawSrc, body: "", contentType: "" });
+  }
   function __onNodeAttached(parent, child) {
     if (!__bootDone || !parent || !parent.isConnected || !child || child.nodeType !== 1) return;
-    if (child.tagName === "IFRAME" && __childFrames.indexOf(child) < 0) {
-      __childFrames.push(child);
-      __syncWindowFrames();
+    if (child.tagName === "IFRAME") {
+      if (__childFrames.indexOf(child) < 0) {
+        __childFrames.push(child);
+        __syncWindowFrames();
+      }
+      __queueIframeLoad(child);
     }
     const __tagLow = child.tagName ? child.tagName.toLowerCase() : "";
     if (__tagLow.indexOf("-") >= 0) {
@@ -431,6 +487,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.push(child);
+      this._elVer = 0;
       if (child.nodeType === 1 && ((child._attrs && child._attrs.id) || (child.childNodes && child.childNodes.length > 0))) __indexSubtreeIds(child);
       __state.mutated = true;
       if (__mutationObservers.length > 0) __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
@@ -448,6 +505,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           __indexSubtreeIds(kids[i]);
         }
         this.childNodes.splice(idx, 0, ...kids);
+        this._elVer = 0;
         child.childNodes.length = 0;
         __state.mutated = true;
         if (kids.length) __notifyMutation(this, { type: "childList", target: this, addedNodes: kids, removedNodes: [], attributeName: null, oldValue: null });
@@ -457,6 +515,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
       this.childNodes.splice(idx, 0, child);
+      this._elVer = 0;
       __indexSubtreeIds(child);
       __state.mutated = true;
       __notifyMutation(this, { type: "childList", target: this, addedNodes: [child], removedNodes: [], attributeName: null, oldValue: null });
@@ -467,6 +526,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const idx = this.childNodes.indexOf(child);
       if (idx >= 0) {
         this.childNodes.splice(idx, 1);
+        this._elVer = 0;
         child.parentNode = null;
         __state.mutated = true;
         __notifyMutation(this, { type: "childList", target: this, addedNodes: [], removedNodes: [child], attributeName: null, oldValue: null });
@@ -631,6 +691,258 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const __reSimpleTag = /^([a-zA-Z][a-zA-Z0-9-]*)$$/;
   const __reTagCls = /^([a-zA-Z][a-zA-Z0-9-]*)\\.([a-zA-Z0-9_-]+)$$/;
   const __reSimpleAttr = /^\\[([a-zA-Z0-9_:@.-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\\]]*)))?(?:\\s+([isIS]))?\\]$$/;
+  function __getElKids(p) {
+    const cn = p.childNodes;
+    const cnLen = cn ? cn.length : 0;
+    if (p._elVer === 1 && p._elCnLen === cnLen && p._elKids) return p._elKids;
+    const ek = [];
+    for (let i = 0; i < cnLen; i++) {
+      const c = cn[i];
+      if (c.nodeType === 1) { c._elIdx = ek.length; ek.push(c); }
+    }
+    p._elKids = ek;
+    p._elCnLen = cnLen;
+    p._elVer = 1;
+    return ek;
+  }
+  function __parseAnPlusB(expr) {
+    const e = String(expr || "").trim().toLowerCase();
+    if (e === "odd") return { a: 2, b: 1 };
+    if (e === "even") return { a: 2, b: 0 };
+    if (/^[+-]?\\d+$$/.test(e)) return { a: 0, b: parseInt(e, 10) };
+    const m = e.replace(/\\s+/g, "").match(/^([+-]?\\d*)n([+-]\\d+)?$$/);
+    if (!m) return null;
+    const a = m[1] === "" || m[1] === "+" ? 1 : (m[1] === "-" ? -1 : parseInt(m[1], 10));
+    const b = m[2] ? parseInt(m[2], 10) : 0;
+    return { a, b };
+  }
+  function __testAnB(ab, idx1) {
+    if (!ab) return false;
+    if (ab.a === 0) return idx1 === ab.b;
+    const diff = idx1 - ab.b;
+    return diff % ab.a === 0 && diff / ab.a >= 0;
+  }
+  function __splitTopLevel(str, delim) {
+    const out = [];
+    let depth = 0, q = "", start = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (q) { if (ch === q && str[i - 1] !== "\\\\") q = ""; continue; }
+      if (ch === '"' || ch === "'") { q = ch; continue; }
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") { if (depth > 0) depth--; }
+      else if (depth === 0 && ch === delim) { out.push(str.slice(start, i)); start = i + 1; }
+    }
+    out.push(str.slice(start));
+    return out;
+  }
+  function __compileCompound(raw) {
+    let s = raw.trim();
+    if (!s || s === "*") return () => true;
+    const attrs = [];
+    const pseudos = [];
+    let tag = "", id = "";
+    const classes = [];
+    let i = 0, n = s.length;
+    while (i < n) {
+      const ch = s[i];
+      if (ch === "[") {
+        let j = i + 1, q = "";
+        while (j < n) {
+          if (q) { if (s[j] === q && s[j - 1] !== "\\\\") q = ""; j++; continue; }
+          if (s[j] === '"' || s[j] === "'") { q = s[j]; j++; continue; }
+          if (s[j] === "]") break;
+          j++;
+        }
+        const inside = s.slice(i + 1, j).trim();
+        const am = inside.match(/^([a-zA-Z0-9_:@.-]+)(?:\\s*([*^$|~]?=)\\s*(?:"([^"]*)"|'([^']*)'|([^\\s\\]]*))(?:\\s+([isIS]))?)?$$/);
+        if (am) {
+          const ci = !!(am[6] && am[6].toLowerCase() === "i");
+          const wantRaw = am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : (am[5] !== undefined ? am[5] : ""));
+          attrs.push({ k: am[1].toLowerCase(), op: am[2] || "", val: ci ? wantRaw.toLowerCase() : wantRaw, ci });
+        }
+        i = j + 1;
+      } else if (ch === ":") {
+        i++;
+        if (i < n && s[i] === ":") i++;
+        let j = i;
+        while (j < n && /[a-zA-Z0-9_-]/.test(s[j])) j++;
+        const pn = s.slice(i, j).toLowerCase();
+        let pa = "";
+        if (j < n && s[j] === "(") {
+          let depth = 1, k = j + 1, q = "";
+          while (k < n && depth > 0) {
+            if (q) { if (s[k] === q && s[k - 1] !== "\\\\") q = ""; k++; continue; }
+            if (s[k] === '"' || s[k] === "'") { q = s[k]; k++; continue; }
+            if (s[k] === "(") depth++;
+            else if (s[k] === ")") depth--;
+            k++;
+          }
+          pa = s.slice(j + 1, k - 1).trim();
+          j = k;
+        }
+        if (pn === "nth-child" || pn === "nth-last-child") {
+          let anbStr = pa, ofPred = null;
+          const ofIdx = pa.toLowerCase().indexOf(" of ");
+          if (ofIdx >= 0) { anbStr = pa.slice(0, ofIdx).trim(); ofPred = __compileSelector(pa.slice(ofIdx + 4).trim()); }
+          pseudos.push({ pn, ab: __parseAnPlusB(anbStr), ofPred });
+        } else if (pn === "not" || pn === "is" || pn === "where") {
+          pseudos.push({ pn, subPred: pa ? __compileSelector(pa) : null });
+        } else if (pn) {
+          pseudos.push({ pn });
+        }
+        i = j;
+      } else if (ch === "#") {
+        let j = i + 1;
+        while (j < n && /[a-zA-Z0-9_-]/.test(s[j])) j++;
+        id = s.slice(i + 1, j);
+        i = j;
+      } else if (ch === ".") {
+        let j = i + 1;
+        while (j < n && /[a-zA-Z0-9_-]/.test(s[j])) j++;
+        const cn = s.slice(i + 1, j);
+        if (cn) classes.push(cn);
+        i = j;
+      } else if (ch === "*") {
+        i++;
+      } else {
+        let j = i;
+        while (j < n && /[a-zA-Z0-9_-]/.test(s[j])) j++;
+        if (j === i) { i++; continue; }
+        tag = s.slice(i, j).toUpperCase();
+        i = j;
+      }
+    }
+    const cLen = classes.length, aLen = attrs.length, pLen = pseudos.length;
+    if (!id && aLen === 0 && pLen === 0) {
+      if (tag && cLen === 0) return (el) => el.tagName === tag;
+      if (!tag && cLen === 1) { const c0 = classes[0]; return (el) => __hasClassFast(el, c0); }
+      if (tag && cLen === 1) { const c0 = classes[0]; return (el) => el.tagName === tag && __hasClassFast(el, c0); }
+      if (tag && cLen === 2) { const c0 = classes[0], c1 = classes[1]; return (el) => el.tagName === tag && __hasClassFast(el, c0) && __hasClassFast(el, c1); }
+    }
+    return (el) => {
+      if (tag && el.tagName !== tag) return false;
+      if (id && !(el._attrs && el._attrs.id === id)) return false;
+      for (let ci = 0; ci < cLen; ci++) { if (!__hasClassFast(el, classes[ci])) return false; }
+      for (let ai = 0; ai < aLen; ai++) {
+        const a = attrs[ai];
+        if (!el._attrs || !(a.k in el._attrs)) return false;
+        if (a.op) {
+          const avRaw = String(el._attrs[a.k] || "");
+          const av = a.ci ? avRaw.toLowerCase() : avRaw;
+          const want = a.val;
+          if (a.op === "=" && av !== want) return false;
+          else if (a.op === "*=" && (!want || !av.includes(want))) return false;
+          else if (a.op === "^=" && (!want || !av.startsWith(want))) return false;
+          else if (a.op === "$=" && (!want || !av.endsWith(want))) return false;
+          else if (a.op === "~=" && !av.split(/\\s+/).includes(want)) return false;
+          else if (a.op === "|=" && av !== want && !av.startsWith(want + "-")) return false;
+        }
+      }
+      for (let pi = 0; pi < pLen; pi++) {
+        const ps = pseudos[pi], pn = ps.pn;
+        if (pn === "popover-open") { if (!el._popoverOpen) return false; }
+        else if (pn === "open") { if (!el._popoverOpen && !(el._attrs && "open" in el._attrs)) return false; }
+        else if (pn === "focus") { if (__state.activeElement !== el) return false; }
+        else if (pn === "focus-visible") {
+          if (__state.activeElement !== el) return false;
+          if (__state.lastFocusModality === "mouse" || __state.lastFocusModality === "script") {
+            const t = el.tagName;
+            const it = String((el._attrs && el._attrs.type) || "text").toLowerCase();
+            const isTextInput = (t === "TEXTAREA") || (t === "INPUT" && it !== "checkbox" && it !== "radio" && it !== "button" && it !== "submit" && it !== "reset");
+            if (!isTextInput) return false;
+          }
+        } else if (pn === "first-child" || pn === "last-child" || pn === "only-child" || pn === "nth-child" || pn === "nth-last-child") {
+          const p = el.parentNode;
+          if (!p || !p.childNodes) return false;
+          const ek = __getElKids(p);
+          if (ps.ofPred) {
+            if (!ps.ofPred(el)) return false;
+            let pos = 0, total = 0;
+            for (let k = 0; k < ek.length; k++) {
+              const ch = ek[k];
+              if (ps.ofPred(ch)) { total++; if (ch === el) pos = total; }
+            }
+            if (pos === 0) return false;
+            if (pn === "nth-child") { if (!__testAnB(ps.ab, pos)) return false; }
+            else if (pn === "nth-last-child") { if (!__testAnB(ps.ab, total - pos + 1)) return false; }
+          } else {
+            const idx0 = el._elIdx;
+            if (idx0 == null || ek[idx0] !== el) return false;
+            if (pn === "first-child") { if (idx0 !== 0) return false; }
+            else if (pn === "last-child") { if (idx0 !== ek.length - 1) return false; }
+            else if (pn === "only-child") { if (ek.length !== 1) return false; }
+            else if (pn === "nth-child") { if (!__testAnB(ps.ab, idx0 + 1)) return false; }
+            else if (pn === "nth-last-child") { if (!__testAnB(ps.ab, ek.length - idx0)) return false; }
+          }
+        } else if (pn === "not") {
+          if (ps.subPred && ps.subPred(el)) return false;
+        } else if (pn === "is" || pn === "where") {
+          if (ps.subPred && !ps.subPred(el)) return false;
+        }
+      }
+      return true;
+    };
+  }
+  function __compileComplex(raw) {
+    const s = raw.trim();
+    if (!s) return () => false;
+    if (s === "*") return () => true;
+    const segs = [];
+    const combs = [];
+    let depth = 0, q = "", segStart = 0, i = 0, n = s.length;
+    while (i < n) {
+      const ch = s[i];
+      if (q) { if (ch === q && s[i - 1] !== "\\\\") q = ""; i++; continue; }
+      if (ch === '"' || ch === "'") { q = ch; i++; continue; }
+      if (ch === "(" || ch === "[") { depth++; i++; continue; }
+      if (ch === ")" || ch === "]") { if (depth > 0) depth--; i++; continue; }
+      if (depth === 0 && (ch === " " || ch === "\\t" || ch === ">" || ch === "+" || ch === "~")) {
+        const part = s.slice(segStart, i).trim();
+        let comb = " ";
+        while (i < n && (s[i] === " " || s[i] === "\\t" || s[i] === ">" || s[i] === "+" || s[i] === "~")) {
+          if (s[i] === ">" || s[i] === "+" || s[i] === "~") comb = s[i];
+          i++;
+        }
+        if (part) { segs.push(__compileCompound(part)); combs.push(comb); }
+        segStart = i;
+        continue;
+      }
+      i++;
+    }
+    const lastPart = s.slice(segStart).trim();
+    if (lastPart) segs.push(__compileCompound(lastPart));
+    if (segs.length === 0) return () => false;
+    if (segs.length === 1) return segs[0];
+    if (segs.length === 2) {
+      const p0 = segs[0], p1 = segs[1], c0 = combs[0];
+      if (c0 === ">") return (el) => { if (!p1(el)) return false; const pn = el.parentNode; return !!(pn && pn.nodeType === 1 && p0(pn)); };
+      if (c0 === " ") return (el) => { if (!p1(el)) return false; let a = el.parentNode; while (a && a.nodeType === 1) { if (p0(a)) return true; a = a.parentNode; } return false; };
+      if (c0 === "+") return (el) => { if (!p1(el)) return false; const pn = el.parentNode; if (!pn) return false; const ek = __getElKids(pn); const idx = el._elIdx; return idx > 0 && ek[idx] === el && p0(ek[idx - 1]); };
+      if (c0 === "~") return (el) => { if (!p1(el)) return false; const pn = el.parentNode; if (!pn) return false; const ek = __getElKids(pn); const idx = el._elIdx; if (idx == null || ek[idx] !== el) return false; for (let k = idx - 1; k >= 0; k--) { if (p0(ek[k])) return true; } return false; };
+    }
+    const matchAt = (el, si) => {
+      if (!el || el.nodeType !== 1 || !segs[si](el)) return false;
+      if (si === 0) return true;
+      const comb = combs[si - 1];
+      if (comb === ">") return matchAt(el.parentNode, si - 1);
+      if (comb === " ") {
+        let a = el.parentNode;
+        while (a && a.nodeType === 1) { if (matchAt(a, si - 1)) return true; a = a.parentNode; }
+        return false;
+      }
+      const pn = el.parentNode;
+      if (!pn) return false;
+      const ek = __getElKids(pn);
+      const idx = el._elIdx;
+      if (idx == null || ek[idx] !== el) return false;
+      if (comb === "+") return idx > 0 && matchAt(ek[idx - 1], si - 1);
+      for (let k = idx - 1; k >= 0; k--) { if (matchAt(ek[k], si - 1)) return true; }
+      return false;
+    };
+    const lastIdx = segs.length - 1;
+    return (el) => matchAt(el, lastIdx);
+  }
   function __compileSelector(sel) {
     const raw = String(sel || "").trim();
     if (!raw) return () => false;
@@ -663,9 +975,20 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
             ? (el) => !!(el._attrs && ak in el._attrs && String(el._attrs[ak] || "").toLowerCase() === wantLow)
             : (el) => !!(el._attrs && ak in el._attrs && el._attrs[ak] === want));
     } else {
-      fn = (el) => el._matchesSlow(raw);
+      const parts = raw.includes(",") ? __splitTopLevel(raw, ",") : [raw];
+      if (parts.length === 1) {
+        fn = __compileComplex(parts[0]);
+      } else {
+        const fns = [];
+        for (let pi = 0; pi < parts.length; pi++) {
+          const p = parts[pi].trim();
+          if (p) fns.push(__compileComplex(p));
+        }
+        const fLen = fns.length;
+        fn = (el) => { for (let fi = 0; fi < fLen; fi++) { if (fns[fi](el)) return true; } return false; };
+      }
     }
-    if (__selCacheSize >= 64) {
+    if (__selCacheSize >= 512) {
       for (const k of Object.keys(__selCache)) { delete __selCache[k]; break; }
       __selCacheSize--;
     }
@@ -725,7 +1048,23 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     setCurrentTime(t) { this._svgTime = Number(t) || 0; }
     pauseAnimations() { this._svgPaused = true; }
     unpauseAnimations() { this._svgPaused = false; }
-    get x() { const v = parseFloat((this._attrs && this._attrs.x) || "0") || 0; return { baseVal: { value: v }, animVal: { value: v } }; }
+    get x() {
+      const base = parseFloat((this._attrs && this._attrs.x) || "0") || 0;
+      let anim = base;
+      for (const ch of (this.childNodes || [])) {
+        const anAttr = ch._attrs ? (ch._attrs.attributename || ch._attrs.attributeName || "") : "";
+        if (ch.nodeType === 1 && ch.tagName === "ANIMATE" && String(anAttr).toLowerCase() === "x") {
+          const fr = parseFloat((ch._attrs && ch._attrs.from) || String(base)) || base;
+          const to = parseFloat((ch._attrs && ch._attrs.to) || String(base)) || base;
+          const dur = parseFloat(String((ch._attrs && ch._attrs.dur) || "1").replace(/s$/i, "")) || 1;
+          const t = typeof this._svgTime === "number" ? this._svgTime : (typeof this.getCurrentTime === "function" ? this.getCurrentTime() : (typeof performance !== "undefined" ? performance.now() / 1000 : 0));
+          const frac = Math.max(0, Math.min(1, dur > 0 ? (t / dur) : 1));
+          anim = fr + (to - fr) * frac;
+          break;
+        }
+      }
+      return { baseVal: { value: base }, animVal: { value: anim } };
+    }
     get y() { const v = parseFloat((this._attrs && this._attrs.y) || "0") || 0; return { baseVal: { value: v }, animVal: { value: v } }; }
     set sheet(v) { this._sheet = v; }
     get id() { return this._attrs.id || ""; }
@@ -853,8 +1192,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (this.id || this === __body) {
         __state.patches.push({ id: this.id || "", tag: this.tagName || "", kind: "html", value: s });
       }
+      this._elVer = 0;
       this._parsedInnerHTML = false;
-      if (s.length <= 65536) {
+      if (s.length <= 2097152) {
         const frag = __parseHtmlFragment(s);
         for (let ci = 0; ci < frag.childNodes.length; ci++) {
           const ch = frag.childNodes[ci];
@@ -975,146 +1315,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     matches(sel) { return __compileSelector(sel)(this); }
-    _matchesSlow(raw) {
-      if (!raw) return false;
-      const parts = raw.includes(",") ? raw.split(",") : [raw];
-      for (let pi = 0; pi < parts.length; pi++) {
-        let s = parts[pi].trim();
-        if (!s) continue;
-        if (s === "*") return true;
-        let depth = 0, lastSplit = -1;
-        for (let ci = 0; ci < s.length; ci++) {
-          const ch = s[ci];
-          if (ch === "(" || ch === "[") depth++;
-          else if (ch === ")" || ch === "]") { if (depth > 0) depth--; }
-          else if (depth === 0 && (ch === " " || ch === ">" || ch === "+" || ch === "~")) lastSplit = ci;
-        }
-        let parentSel = "";
-        let combKind = " ";
-        if (lastSplit >= 0) {
-          const left = s.slice(0, lastSplit).trim();
-          const comb = s[lastSplit];
-          if (comb === ">" || left.endsWith(">")) combKind = ">";
-          else if (comb === "+" || left.endsWith("+")) combKind = "+";
-          else if (comb === "~" || left.endsWith("~")) combKind = "~";
-          parentSel = left.replace(/[>+~\\s]+$$/, "").trim();
-          s = s.slice(lastSplit + 1).trim();
-        }
-        let ok = true;
-        if (parentSel) {
-          if (combKind === ">") {
-            if (!this.parentNode || !this.parentNode.matches || !this.parentNode.matches(parentSel)) ok = false;
-          } else if (combKind === "+") {
-            const p = this.parentNode;
-            let prevEl = null;
-            if (p && p.childNodes) {
-              for (let si = 0; si < p.childNodes.length; si++) {
-                const ch = p.childNodes[si];
-                if (ch === this) break;
-                if (ch.nodeType === 1) prevEl = ch;
-              }
-            }
-            if (!prevEl || !prevEl.matches || !prevEl.matches(parentSel)) ok = false;
-          } else if (combKind === "~") {
-            const p = this.parentNode;
-            let foundSib = false;
-            if (p && p.childNodes) {
-              for (let si = 0; si < p.childNodes.length; si++) {
-                const ch = p.childNodes[si];
-                if (ch === this) break;
-                if (ch.nodeType === 1 && ch.matches && ch.matches(parentSel)) { foundSib = true; break; }
-              }
-            }
-            if (!foundSib) ok = false;
-          } else {
-            let anc = this.parentNode, found = false;
-            while (anc) { if (anc.matches && anc.matches(parentSel)) { found = true; break; } anc = anc.parentNode; }
-            if (!found) ok = false;
-          }
-        }
-        const attrs = [];
-        s = s.replace(/\\[([^\\]]+)\\]/g, (_, a) => { attrs.push(a); return ""; });
-        const pseudos = [];
-        s = s.replace(/:([a-zA-Z0-9_-]+)(?:\\(([^)]*)\\))?/g, (_, pn, pa) => { pseudos.push([pn.toLowerCase(), (pa || "").trim()]); return ""; });
-        const idM = s.match(/#([a-zA-Z0-9_-]+)/);
-        if (idM) { if (this.id !== idM[1]) ok = false; s = s.replace(idM[0], ""); }
-        const clsRe = /\\.([a-zA-Z0-9_-]+)/g;
-        let cm;
-        while (ok && (cm = clsRe.exec(s)) !== null) { if (!this.classList.contains(cm[1])) ok = false; }
-        const __matchAnPlusB = (expr, idx1) => {
-          const e = String(expr || "").trim().toLowerCase();
-          if (e === "odd") return idx1 % 2 === 1;
-          if (e === "even") return idx1 % 2 === 0;
-          if (/^[+-]?\\d+$$/.test(e)) return idx1 === parseInt(e, 10);
-          const m = e.replace(/\\s+/g, "").match(/^([+-]?\\d*)n([+-]\\d+)?$$/);
-          if (!m) return false;
-          const a = m[1] === "" || m[1] === "+" ? 1 : (m[1] === "-" ? -1 : parseInt(m[1], 10));
-          const b = m[2] ? parseInt(m[2], 10) : 0;
-          if (a === 0) return idx1 === b;
-          const diff = idx1 - b;
-          return diff % a === 0 && diff / a >= 0;
-        };
-        for (let pi2 = 0; ok && pi2 < pseudos.length; pi2++) {
-          const pn = pseudos[pi2][0], pa = pseudos[pi2][1];
-          if (pn === "popover-open") { if (!this._popoverOpen) ok = false; }
-          else if (pn === "open") { if (!this._popoverOpen && !("open" in this._attrs)) ok = false; }
-          else if (pn === "focus") { if (__state.activeElement !== this) ok = false; }
-          else if (pn === "focus-visible") {
-            if (__state.activeElement !== this) ok = false;
-            else if (__state.lastFocusModality === "mouse") {
-              const t = this.tagName;
-              const it = String((this._attrs && this._attrs.type) || "text").toLowerCase();
-              const isTextInput = (t === "TEXTAREA") || (t === "INPUT" && it !== "checkbox" && it !== "radio" && it !== "button" && it !== "submit" && it !== "reset");
-              if (!isTextInput) ok = false;
-            }
-          }
-          else if (pn === "first-child" || pn === "last-child" || pn === "only-child" || pn === "nth-child" || pn === "nth-last-child") {
-            const p = this.parentNode;
-            if (!p || !p.childNodes) { ok = false; break; }
-            let ofSel = "";
-            let anb = pa;
-            const ofIdx = pa.toLowerCase().indexOf(" of ");
-            if (ofIdx >= 0) { anb = pa.slice(0, ofIdx).trim(); ofSel = pa.slice(ofIdx + 4).trim(); }
-            const sibs = [];
-            for (const ch of p.childNodes) {
-              if (ch.nodeType === 1 && (!ofSel || ch.matches(ofSel))) sibs.push(ch);
-            }
-            const pos0 = sibs.indexOf(this);
-            if (pos0 < 0) { ok = false; break; }
-            if (pn === "first-child") { if (pos0 !== 0) ok = false; }
-            else if (pn === "last-child") { if (pos0 !== sibs.length - 1) ok = false; }
-            else if (pn === "only-child") { if (sibs.length !== 1) ok = false; }
-            else if (pn === "nth-child") { if (!__matchAnPlusB(anb, pos0 + 1)) ok = false; }
-            else if (pn === "nth-last-child") { if (!__matchAnPlusB(anb, sibs.length - pos0)) ok = false; }
-          } else if (pn === "not" && pa) {
-            if (this.matches(pa)) ok = false;
-          }
-        }
-        s = s.replace(/\\.[a-zA-Z0-9_-]+/g, "").replace(/:[a-zA-Z0-9_-]+(?:\\([^)]*\\))?/g, "").trim();
-        if (ok && s && s !== "*" && this.tagName !== s.toUpperCase()) ok = false;
-        for (let ai = 0; ok && ai < attrs.length; ai++) {
-          const am = attrs[ai].trim().match(/^([a-zA-Z0-9_:@.-]+)(?:\\s*([*^$|~]?=)\\s*(?:"([^"]*)"|'([^']*)'|([^\\s\\]]*))(?:\\s+([isIS]))?)?$/);
-          if (!am) continue;
-          const ak = am[1].toLowerCase();
-          if (!(ak in this._attrs)) { ok = false; break; }
-          if (am[2]) {
-            const ci = (am[6] && am[6].toLowerCase() === "i");
-            const avRaw = String(this._attrs[ak] || "");
-            const wantRaw = am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : (am[5] || ""));
-            const av = ci ? avRaw.toLowerCase() : avRaw;
-            const want = ci ? wantRaw.toLowerCase() : wantRaw;
-            if (am[2] === "=" && av !== want) ok = false;
-            else if (am[2] === "*=" && (!want || !av.includes(want))) ok = false;
-            else if (am[2] === "^=" && (!want || !av.startsWith(want))) ok = false;
-            else if (am[2] === "$=" && (!want || !av.endsWith(want))) ok = false;
-            else if (am[2] === "~=" && !av.split(/\\s+/).includes(want)) ok = false;
-            else if (am[2] === "|=" && av !== want && !av.startsWith(want + "-")) ok = false;
-          }
-        }
-        if (ok) return true;
-      }
-      return false;
-    }
+    _matchesSlow(raw) { return __compileSelector(raw)(this); }
     getElementsByClassName(c) {
       const out = [];
       const walk = (n) => { for (const ch of (n.childNodes || [])) { if (ch.nodeType === 1) { if (ch.classList.contains(c)) out.push(ch); walk(ch); } } };
@@ -1179,22 +1380,40 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const so = this._style;
       const txtLen = (this._text || "").length;
       const isInline = tg === "SPAN" || tg === "A" || tg === "EM" || tg === "STRONG" || tg === "B" || tg === "I" || tg === "SMALL" || tg === "LABEL" || tg === "CODE";
-      const estW = (tg === "HTML" || tg === "BODY") ? (__cfg.innerW || 1920) : (isInline ? Math.max(8, Math.min(960, Math.round(txtLen * 7.5))) : (this.offsetWidth || 120));
-      const estH = (tg === "HTML" || tg === "BODY") ? (__cfg.innerH || 963) : (isInline ? 19 : (this.offsetHeight || Math.max(24, Math.ceil((txtLen || 1) / 80) * 20)));
-      if (!st && !so) {
-        return { x: 0, y: 0, left: 0, top: 0, right: estW, bottom: estH, width: estW, height: estH };
-      }
+      const shVal = (k) => {
+        let best = "", bestSc = -1, ord = 0;
+        for (let i = 0; i < __allElements.length; i++) {
+          const e = __allElements[i];
+          if (e.tagName !== "STYLE" || !e.sheet || !e.sheet.cssRules) continue;
+          for (const r of e.sheet.cssRules) {
+            ord++;
+            if (r._pseudo || r._container || !r._decls || !(k in r._decls)) continue;
+            if (this.matches && this.matches(r._base)) {
+              const sc = (r._decls[k].important ? 10000000 : 0) + r._spec * 1000 + ord;
+              if (sc >= bestSc) { bestSc = sc; best = r._decls[k].value; }
+            }
+          }
+        }
+        return best;
+      };
+      const fwM = st ? /(?:^|;)\\s*font-weight\\s*:\\s*([^;]+)/i.exec(st) : null;
+      const fwVal = (so && so.fontWeight) || (fwM ? fwM[1].trim() : "") || shVal("font-weight");
+      const isBold = fwVal === "bold" || (parseInt(fwVal, 10) >= 600);
+      const estW = (tg === "HTML" || tg === "BODY") ? (__cfg.innerW || 1920) : (isInline ? Math.max(8, Math.min(960, Math.round(txtLen * (isBold ? 8.4 : 7.5)))) : (this._offsetW || 120));
+      const estH = (tg === "HTML" || tg === "BODY") ? (__cfg.innerH || 963) : (isInline ? 19 : (this._offsetH || Math.max(24, Math.ceil((txtLen || 1) / 80) * 20)));
       let disp = (so && so.display) ? String(so.display) : "";
       if (!disp && st) { const m = __rectStyleRe.display.exec(st); if (m) disp = m[1].trim(); }
+      if (!disp) disp = shVal("display");
       if (disp && disp.toLowerCase() === "none") return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-      let sw = (so && so.width) ? String(so.width) : ""; if (!sw && st) { const m = __rectStyleRe.width.exec(st); if (m) sw = m[1].trim(); }
-      let sh = (so && so.height) ? String(so.height) : ""; if (!sh && st) { const m = __rectStyleRe.height.exec(st); if (m) sh = m[1].trim(); }
-      let sl = (so && so.left) ? String(so.left) : ""; if (!sl && st) { const m = __rectStyleRe.left.exec(st); if (m) sl = m[1].trim(); }
-      let stp = (so && so.top) ? String(so.top) : ""; if (!stp && st) { const m = __rectStyleRe.top.exec(st); if (m) stp = m[1].trim(); }
+      let sw = (so && so.width) ? String(so.width) : ""; if (!sw && st) { const m = __rectStyleRe.width.exec(st); if (m) sw = m[1].trim(); } if (!sw) sw = shVal("width");
+      let sh = (so && so.height) ? String(so.height) : ""; if (!sh && st) { const m = __rectStyleRe.height.exec(st); if (m) sh = m[1].trim(); } if (!sh) sh = shVal("height");
+      let sl = (so && so.left) ? String(so.left) : ""; if (!sl && st) { const m = __rectStyleRe.left.exec(st); if (m) sl = m[1].trim(); } if (!sl) sl = shVal("left");
+      let stp = (so && so.top) ? String(so.top) : ""; if (!stp && st) { const m = __rectStyleRe.top.exec(st); if (m) stp = m[1].trim(); } if (!stp) stp = shVal("top");
       const nw = parseFloat(sw), nh = parseFloat(sh), nl = parseFloat(sl), nt = parseFloat(stp);
       let w = isFinite(nw) ? nw : estW, h = isFinite(nh) ? nh : estH, l = isFinite(nl) ? nl : 0, t = isFinite(nt) ? nt : 0;
       let tr = (so && so.transform) ? String(so.transform) : "";
       if (!tr && st) { const tm = /(?:^|;)\\s*transform\\s*:\\s*([^;]+)/i.exec(st); if (tm) tr = tm[1].trim(); }
+      if (!tr) tr = shVal("transform");
       if (tr && tr !== "none") {
         const txy = /translate(?:3d)?\\(\\s*([+-]?[\\d.]+)px?(?:\\s*,\\s*([+-]?[\\d.]+)px?)?/i.exec(tr);
         if (txy) { const dx = parseFloat(txy[1]), dy = parseFloat(txy[2] || "0"); if (isFinite(dx)) l += dx; if (isFinite(dy)) t += dy; }
@@ -1204,6 +1423,41 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (ty) { const dy = parseFloat(ty[1]); if (isFinite(dy)) t += dy; }
         const sc = /scale\\(\\s*([+-]?[\\d.]+)(?:\\s*,\\s*([+-]?[\\d.]+))?\\s*\\)/i.exec(tr);
         if (sc) { const sx = parseFloat(sc[1]), sy = parseFloat(sc[2] || sc[1]); if (isFinite(sx) && sx > 0) w *= sx; if (isFinite(sy) && sy > 0) h *= sy; }
+      }
+      if (this.parentNode && this.parentNode.nodeType === 1) {
+        const pSt = String((this.parentNode._attrs && this.parentNode._attrs.style) || "").toLowerCase();
+        let pDisp = String((this.parentNode._style && this.parentNode._style.display) || "").toLowerCase();
+        if (!pDisp && !pSt.includes("display:")) {
+          for (let i = 0; i < __allElements.length; i++) {
+            const e = __allElements[i];
+            if (e.tagName !== "STYLE" || !e.sheet || !e.sheet.cssRules) continue;
+            for (const r of e.sheet.cssRules) {
+              if (!r._pseudo && !r._container && r._decls && r._decls.display && this.parentNode.matches && this.parentNode.matches(r._base)) {
+                pDisp = String(r._decls.display.value || "").toLowerCase();
+              }
+            }
+          }
+        }
+        const isGridP = pDisp === "grid" || pDisp === "inline-grid" || pSt.includes("display:grid") || pSt.includes("display: grid");
+        if (isGridP) {
+          const pRect = this.parentNode.getBoundingClientRect();
+          if (!sw && pRect.width > 0) w = pRect.width;
+          if (sh && sh.endsWith("%") && pRect.height > 0) {
+            const pct = parseFloat(sh) / 100;
+            if (isFinite(pct)) h = Math.round(pRect.height * pct);
+          }
+          if (!stp) {
+            let accY = pRect.top || 0;
+            for (const sib of (this.parentNode.childNodes || [])) {
+              if (sib === this) break;
+              if (sib.nodeType === 1) {
+                const sr = sib.getBoundingClientRect();
+                accY += sr.height || 0;
+              }
+            }
+            t = accY;
+          }
+        }
       }
       return { x: l, y: t, left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
     }
@@ -1366,7 +1620,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         getAttribLocation() { return 0; }, enableVertexAttribArray() {}, vertexAttribPointer() {},
         _uniforms: new Map(),
         _lastError: 0,
+        NO_ERROR: 0, INVALID_ENUM: 0x0500, INVALID_VALUE: 0x0501, INVALID_OPERATION: 0x0502, OUT_OF_MEMORY: 0x0505,
         _clearRgba: null,
+        _drawRgba: null,
+        _lastVec4: null,
         _drawn: false,
         getError() { const e = this._lastError || 0; this._lastError = 0; return e; },
         getUniformLocation(p, n) { return { _p: p, _n: String(n) }; },
@@ -1376,22 +1633,27 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         uniform2f(l, a, b) { if (l) this._uniforms.set(l._n, new Float32Array([a, b])); mix("u2:" + a + "," + b); },
         uniform2i(l, a, b) { if (l) this._uniforms.set(l._n, new Int32Array([a | 0, b | 0])); mix("u2i:" + a + "," + b); },
         uniform3f(l, a, b, c) { if (l) this._uniforms.set(l._n, new Float32Array([a, b, c])); mix("u3:" + a + "," + b + "," + c); },
-        uniform4f(l, a, b, c, d) { if (l) this._uniforms.set(l._n, new Float32Array([a, b, c, d])); mix("u4:" + a + "," + b + "," + c + "," + d); },
+        uniform4f(l, a, b, c, d) { if (l) this._uniforms.set(l._n, new Float32Array([a, b, c, d])); this._lastVec4 = [Math.round(Math.max(0, Math.min(1, a)) * 255), Math.round(Math.max(0, Math.min(1, b)) * 255), Math.round(Math.max(0, Math.min(1, c)) * 255), Math.round(Math.max(0, Math.min(1, d)) * 255)]; mix("u4:" + a + "," + b + "," + c + "," + d); },
         uniform1fv(l, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("u1v:" + (v ? v[0] : 0)); },
         uniform2fv(l, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("u2v:" + (v ? v[0] : 0)); },
         uniform3fv(l, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("u3v:" + (v ? v[0] : 0)); },
-        uniform4fv(l, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("u4:" + (v ? v[0] : 0)); },
-        uniformMatrix2fv(l, tr, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um2:" + (v ? v[0] : 0)); },
-        uniformMatrix3fv(l, tr, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um3:" + (v ? v[0] : 0)); },
-        uniformMatrix4fv(l, tr, v) { if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um4:" + (v ? v[0] : 0)); },
-        drawArrays(m, f, c) { this._drawn = true; mix("da:" + m + "," + f + "," + c); },
-        drawElements(m, c) { this._drawn = true; mix("de:" + m + "," + c); },
+        uniform4fv(l, v) { if (l && v) { this._uniforms.set(l._n, new Float32Array(v)); if (v.length >= 4) this._lastVec4 = [Math.round(Math.max(0, Math.min(1, v[0])) * 255), Math.round(Math.max(0, Math.min(1, v[1])) * 255), Math.round(Math.max(0, Math.min(1, v[2])) * 255), Math.round(Math.max(0, Math.min(1, v[3])) * 255)]; } mix("u4:" + (v ? v[0] : 0)); },
+        uniformMatrix2fv(l, tr, v) { if (tr) { this._lastError = 0x0501; return; } if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um2:" + (v ? v[0] : 0)); },
+        uniformMatrix3fv(l, tr, v) { if (tr) { this._lastError = 0x0501; return; } if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um3:" + (v ? v[0] : 0)); },
+        uniformMatrix4fv(l, tr, v) { if (tr) { this._lastError = 0x0501; return; } if (l && v) this._uniforms.set(l._n, new Float32Array(v)); mix("um4:" + (v ? v[0] : 0)); },
+        drawArrays(m, f, c) { this._drawn = true; if (this._lastVec4) this._drawRgba = this._lastVec4; mix("da:" + m + "," + f + "," + c); },
+        drawElements(m, c) { this._drawn = true; if (this._lastVec4) this._drawRgba = this._lastVec4; mix("de:" + m + "," + c); },
         viewport(x, y, w, h) { if (w < 0 || h < 0) this._lastError = 0x0501; mix("vp:" + x + "," + y + "," + w + "," + h); },
         clearColor(r, g, b, a) { this._clearRgba = [Math.round(Math.max(0, Math.min(1, r)) * 255), Math.round(Math.max(0, Math.min(1, g)) * 255), Math.round(Math.max(0, Math.min(1, b)) * 255), Math.round(Math.max(0, Math.min(1, a)) * 255)]; mix("cc:" + r + "," + g + "," + b + "," + a); },
-        clear(m) { mix("cl:" + m); }, finish() {}, flush() {},
+        clear(m) { this._drawn = false; this._drawRgba = null; mix("cl:" + m); }, finish() {}, flush() {},
         readPixels(x, y, w, h, f, t, arr) {
           if (!arr) return;
           if (w < 0 || h < 0) { this._lastError = 0x0501; return; }
+          if (this._drawn && this._drawRgba) {
+            const c = this._drawRgba;
+            for (let i = 0; i < arr.length; i += 4) { arr[i] = c[0]; arr[i+1] = c[1]; arr[i+2] = c[2]; arr[i+3] = c[3]; }
+            return;
+          }
           if (this._clearRgba && !this._drawn) {
             const c = this._clearRgba;
             for (let i = 0; i < arr.length; i += 4) { const d = (i > 0 && arr.length > 4) ? ((i >> 2) & 1) : 0; arr[i] = c[0] ^ d; arr[i+1] = c[1]; arr[i+2] = c[2]; arr[i+3] = c[3]; }
@@ -1469,8 +1731,11 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       }
       if (method === "GET") {
         const qs = params.toString();
-        const sep = action.indexOf("?") >= 0 ? "&" : "?";
-        location.href = qs ? (action + sep + qs) : action;
+        const baseA = (action || location.href).split("#")[0].split("?")[0];
+        location.href = qs ? (baseA + "?" + qs) : baseA;
+      } else if (method === "POST") {
+        const targetUrl = __parseUrl(action || location.href.split("#")[0], location.href).href;
+        __state.navUrl = "__FORM_POST__:" + JSON.stringify({ url: targetUrl, body: params.toString(), content_type: "application/x-www-form-urlencoded" });
       }
     }
     submit() {
@@ -2322,13 +2587,17 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (tg === "HEAD" || tg === "SCRIPT" || tg === "STYLE" || tg === "META" || tg === "LINK" || tg === "TITLE" || tg === "HTML" || tg === "BODY") continue;
         const cs = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
         if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none")) continue;
+        if (cs && cs.backfaceVisibility === "hidden" && /rotate[XY]\\(\\s*180deg\\s*\\)/i.test(String(cs.transform || ""))) continue;
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0 && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom) {
           const z = cs ? (parseInt(cs.zIndex, 10) || 0) : 0;
-          hits.push({ el, z, idx: i });
+          const pos = cs ? String(cs.position || "").toLowerCase() : "";
+          const isPos = (pos === "absolute" || pos === "fixed" || pos === "relative" || pos === "sticky") ? 1 : 0;
+          const ord = cs ? (parseInt(cs.order, 10) || 0) : 0;
+          hits.push({ el, z, isPos, ord, idx: i });
         }
       }
-      hits.sort((a, b) => (b.z - a.z) || (b.idx - a.idx));
+      hits.sort((a, b) => (b.z - a.z) || (b.isPos - a.isPos) || (b.ord - a.ord) || (b.idx - a.idx));
       const out = hits.map(h => h.el);
       if (!out.includes(__body)) out.push(__body);
       if (!out.includes(__docEl)) out.push(__docEl);
@@ -3342,9 +3611,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         }
       }
       if (src) {
-        if (!this._terminated) {
+        setTimeout(() => {
+          if (this._terminated) return;
           try {
-            const fn = new Function("self", "postMessage", "importScripts", src);
+            const fn = new Function("self", "postMessage", "importScripts", "with(self){ " + src + " }");
             fn(scope, scope.postMessage, scope.importScripts);
           } catch (e) {
             const msg = (e && e.name === "RangeError") ? ("Worker memory limit (64 MiB) exceeded: " + e.message) : String(e && e.message || e);
@@ -3352,7 +3622,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
             if (typeof this.onerror === "function") this.onerror(ev);
             this.dispatchEvent(ev);
           }
-        }
+        }, 0);
       }
     }
     postMessage(d) {
@@ -3421,12 +3691,16 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       setTimeout(() => {
         if (!self._targets.has(target) || typeof self._cb !== "function") return;
         const r = typeof target.getBoundingClientRect === "function" ? target.getBoundingClientRect() : { x: 0, y: 0, top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0 };
+        const csR = typeof globalThis.getComputedStyle === "function" ? globalThis.getComputedStyle(target) : null;
+        const gut = (csR && String(csR.scrollbarGutter || "").includes("stable") && (csR.overflowY === "scroll" || csR.overflowY === "auto" || csR.overflow === "scroll")) ? 15 : 0;
+        const cw = Math.max(0, r.width - gut);
+        const cr = { x: r.x, y: r.y, top: r.top, left: r.left, width: cw, height: r.height, right: r.left + cw, bottom: r.bottom };
         const entry = {
           target,
-          contentRect: r,
+          contentRect: cr,
           borderBoxSize: [{ inlineSize: r.width, blockSize: r.height }],
-          contentBoxSize: [{ inlineSize: r.width, blockSize: r.height }],
-          devicePixelContentBoxSize: [{ inlineSize: r.width, blockSize: r.height }]
+          contentBoxSize: [{ inlineSize: cw, blockSize: r.height }],
+          devicePixelContentBoxSize: [{ inlineSize: cw, blockSize: r.height }]
         };
         try { self._cb([entry], self); } catch (_) {}
       }, 0);
@@ -4004,8 +4278,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     if (method === "POST") {
       return { submitted: true, form_post: { url: targetUrl, body: qs, content_type: "application/x-www-form-urlencoded" }, validation_errors: [] };
     }
-    const sep = targetUrl.includes("?") ? "&" : "?";
-    const navUrl = qs ? (targetUrl + sep + qs) : targetUrl;
+    const baseAction = targetUrl.split("#")[0].split("?")[0];
+    const navUrl = qs ? (baseAction + "?" + qs) : baseAction;
     return { submitted: true, nav_url: navUrl, validation_errors: [] };
   }
 
@@ -4045,9 +4319,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const target = op.selector ? __resolveRefOrSelector(op.selector).el : (__state.activeElement || __body);
       if (!target) return { ok: false, error: "ELEMENT_NOT_FOUND", detail: "no target for press_key" };
       const mods = op.modifiers || {};
-      const evInit = { key, code: key, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta };
+      const __kcMap = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, " ": 32 };
+      const __keyCps = Array.from(key);
+      const __kc = __kcMap[key] || (__keyCps.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+      const __cc = key === "Enter" ? 13 : (__keyCps.length === 1 ? key.codePointAt(0) : 0);
+      const evInit = { key, code: key === " " ? "Space" : key, keyCode: __kc, which: __kc, charCode: 0, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta };
       const allowKd = __fire(target, "keydown", KeyboardEvent, evInit);
-      __fire(target, "keypress", KeyboardEvent, evInit);
+      if (__cc) __fire(target, "keypress", KeyboardEvent, Object.assign({}, evInit, { keyCode: __cc, which: __cc, charCode: __cc }));
       if (allowKd && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
         const ctrlKeys = new Set(["Enter","Tab","Escape","Shift","Control","Alt","Meta","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown","Delete","CapsLock","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"]);
         if (key === "Backspace") {
@@ -4516,9 +4794,25 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const evalContainer = (cq, node) => {
         let cur = node ? node.parentNode : null;
         while (cur && cur.nodeType === 1) {
-          const ct = (cur._style && cur._style.containerType) || (cur._attrs && cur._attrs.style && /container-type\\s*:\\s*([^;]+)/i.exec(cur._attrs.style)?.[1]) || "";
+          let ct = (cur._style && cur._style.containerType) || (cur._attrs && cur._attrs.style && /container-type\\s*:\\s*([^;]+)/i.exec(cur._attrs.style)?.[1]) || "";
+          let zmSheet = "";
+          if (!ct) {
+            for (let i = 0; i < __allElements.length; i++) {
+              const e = __allElements[i];
+              if (e.tagName !== "STYLE" || !e.sheet || !e.sheet.cssRules) continue;
+              for (const r of e.sheet.cssRules) {
+                if (!r._pseudo && !r._container && r._decls && cur.matches && cur.matches(r._base)) {
+                  if (r._decls["container-type"]) ct = r._decls["container-type"].value;
+                  if (r._decls["zoom"]) zmSheet = r._decls["zoom"].value;
+                }
+              }
+            }
+          }
           if (ct && ct.trim() !== "normal") {
-            const cw = cur.getBoundingClientRect().width || (__cfg.innerW || 1920);
+            const rawCw = cur.getBoundingClientRect().width;
+            const zmStr = (cur._style && cur._style.zoom) || (cur._attrs && cur._attrs.style && /(?:^|;)\\s*zoom\\s*:\\s*([0-9.]+)/i.exec(cur._attrs.style)?.[1]) || zmSheet || "1";
+            const zm = parseFloat(zmStr) || 1;
+            const cw = (isFinite(rawCw) ? rawCw : (__cfg.innerW || 1920)) * zm;
             const mMin = /min-width\\s*:\\s*([0-9.]+)px/i.exec(cq);
             const mMax = /max-width\\s*:\\s*([0-9.]+)px/i.exec(cq);
             if (mMin && cw < parseFloat(mMin[1])) return false;
@@ -4620,6 +4914,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         zIndex: resolved["z-index"] || "auto", contentVisibility: resolved["content-visibility"] || "visible",
         scrollbarGutter: resolved["scrollbar-gutter"] || "auto", pointerEvents: resolved["pointer-events"] || "auto",
         content: resolved.content || "none",
+        fill: resolved.fill || (el && el._attrs && el._attrs.fill) || "",
+        webkitTextStrokeWidth: resolved["-webkit-text-stroke-width"] || (resolved["-webkit-text-stroke"] ? String(resolved["-webkit-text-stroke"]).trim().split(/\\s+/)[0] : ""),
+        webkitTextStrokeColor: resolved["-webkit-text-stroke-color"] || (resolved["-webkit-text-stroke"] ? resolveVal(String(resolved["-webkit-text-stroke"]).trim().replace(/^\\S+\\s*/, ""), 0) : ""),
         width: resolved.width || (rect.width + "px"), height: resolved.height || (rect.height + "px"),
         cssText: st ? (st.cssText || "") : "",
         length: 22,
@@ -4644,7 +4941,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           if (typeof p === "symbol") return t[p];
           const ps = String(p);
           if (st) { const sv = st[ps]; if (sv !== undefined && sv !== "") return resolveVal(sv, 0); }
-          const kebab = ps.replace(/([A-Z])/g, "-$1").toLowerCase();
+          let kebab = ps.replace(/([A-Z])/g, "-$1").toLowerCase();
+          if (kebab.startsWith("webkit-")) kebab = "-" + kebab;
           if (resolved[kebab] !== undefined) return resolved[kebab];
           return t[ps] !== undefined ? t[ps] : "";
         }
@@ -5158,7 +5456,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     if (vw > 0) { __cfg.innerW = vw; try { w.innerWidth = vw; w.outerWidth = vw; if (document.documentElement) document.documentElement.clientWidth = vw; } catch (_) {} }
     if (vh > 0) { __cfg.innerH = vh; try { w.innerHeight = vh; w.outerHeight = vh; if (document.documentElement) document.documentElement.clientHeight = vh; } catch (_) {} }
     if (dpr && parseFloat(dpr) > 0) { try { Object.defineProperty(w, "devicePixelRatio", { value: parseFloat(dpr), configurable: true, enumerable: true }); } catch (_) {} }
-    if (touchPts != null && Number(touchPts) > 0) { try { Object.defineProperty(Object.getPrototypeOf(navigator), "maxTouchPoints", { get() { return Number(touchPts); }, configurable: true, enumerable: true }); } catch (_) {} }
+    if (touchPts != null && touchPts !== "" && Number(touchPts) >= 0) { const __tpv = Number(touchPts); try { Object.defineProperty(Object.getPrototypeOf(navigator), "maxTouchPoints", { get() { return __tpv; }, configurable: true, enumerable: true }); } catch (_) {} }
     if (media != null) __state.emulatedMedia = String(media).toLowerCase();
     if (colorScheme != null) __state.emulatedColorScheme = String(colorScheme).toLowerCase();
     if (csp) __state.csp = String(csp);
@@ -5253,21 +5551,70 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       if (disp === "none") return;
       const pos = String((el._style && el._style.position) || (cs && cs.position) || "").toLowerCase();
       const isFixed = (pos === "fixed");
+      if (cs && cs.backfaceVisibility === "hidden" && /rotate[XY]\\(\\s*180deg\\s*\\)/i.test(String(cs.transform || ""))) return;
       const r = el.getBoundingClientRect();
       let bx = Math.round(r.left || 0), by = Math.round(r.top || 0), bw = Math.round(r.width || 0), bh = Math.round(r.height || 0);
+      if (isFixed) {
+        const stL = (st + ";" + String((cs && cs.cssText) || "")).toLowerCase();
+        const csInset = cs ? String(cs.inset || "").trim() : "";
+        const csL = cs ? String(cs.left || "").trim() : "";
+        const csR = cs ? String(cs.right || "").trim() : "";
+        const csT = cs ? String(cs.top || "").trim() : "";
+        const csB = cs ? String(cs.bottom || "").trim() : "";
+        const fullW = csInset === "0" || csInset === "0px" || ((csL === "0" || csL === "0px") && (csR === "0" || csR === "0px"));
+        const fullH = csInset === "0" || csInset === "0px" || ((csT === "0" || csT === "0px") && (csB === "0" || csB === "0px"));
+        if (fullW || stL.includes("inset:0") || stL.includes("inset: 0") || stL.includes("100vw") || (stL.includes("left:0") && stL.includes("right:0")) || (stL.includes("left: 0") && stL.includes("right: 0"))) { bx = 0; bw = vw; }
+        if (fullH || stL.includes("inset:0") || stL.includes("inset: 0") || stL.includes("100vh") || (stL.includes("top:0") && stL.includes("bottom:0")) || (stL.includes("top: 0") && stL.includes("bottom: 0"))) { by = 0; bh = vh; }
+      }
       if (tg !== "HTML" && tg !== "BODY") {
         if (pos !== "fixed" && pos !== "absolute" && by === 0) { by = flowY; }
         const c = getBg(el);
         if (c && bw > 0 && bh > 0) {
           styled = true;
           boxes.push([bx, by, bw, bh, c[0], c[1], c[2], isFixed ? 1 : 0]);
+        } else if (tg === "TEXT" || tg === "TSPAN") {
+          let fv = String((el._attrs && el._attrs.fill) || (cs && cs.fill) || "");
+          let fc = __parseCssColor(fv);
+          if (!fc && fv.includes("url(#")) {
+            const pm = /url\\(#([^)]+)\\)/.exec(fv);
+            if (pm) {
+              const pat = document.getElementById(pm[1]);
+              if (pat) {
+                for (const pch of (pat.childNodes || [])) {
+                  fc = __parseCssColor((pch._attrs && pch._attrs.fill) || "");
+                  if (fc) break;
+                }
+              }
+            }
+          }
+          if (fc) { styled = true; boxes.push([bx, by, Math.max(bw, 80), Math.max(bh, 40), fc[0], fc[1], fc[2], 0]); }
+        } else if (cs && (cs.color || cs.webkitTextStrokeColor) && (el._text || "").trim().length > 0 && (parseFloat(cs.fontSize) || 16) >= 24) {
+          const tc = __parseCssColor(cs.webkitTextStrokeColor) || __parseCssColor(cs.color);
+          if (tc) { styled = true; boxes.push([bx, by, Math.max(bw, 60), Math.max(bh, 40), tc[0], tc[1], tc[2], 0]); }
+        }
+        if (typeof w.getComputedStyle === "function") {
+          for (const psName of ["::before", "::after"]) {
+            const pcs = w.getComputedStyle(el, psName);
+            const pc = pcs ? __parseCssColor(pcs.backgroundColor || pcs.background) : null;
+            if (pc) { styled = true; boxes.push([bx, by, Math.max(bw, 20), Math.max(bh, 20), pc[0], pc[1], pc[2], isFixed ? 1 : 0]); }
+          }
         }
         if (by + bh > maxY) maxY = by + bh;
         if (pos !== "fixed" && pos !== "absolute" && bh > 0) flowY = Math.max(flowY, by + bh);
       } else if (tg === "BODY") {
         if (bh > maxY) maxY = bh;
       }
-      for (const ch of (el.childNodes || [])) walk(ch);
+      const kids = el.childNodes || [];
+      if ((disp === "grid" || disp === "flex" || disp === "inline-grid" || disp === "inline-flex") && kids.length > 1 && typeof w.getComputedStyle === "function") {
+        const sorted = kids.slice().sort((a, b) => {
+          const oa = a.nodeType === 1 ? (parseInt(w.getComputedStyle(a).order, 10) || 0) : 0;
+          const ob = b.nodeType === 1 ? (parseInt(w.getComputedStyle(b).order, 10) || 0) : 0;
+          return oa - ob;
+        });
+        for (const ch of sorted) walk(ch);
+      } else {
+        for (const ch of kids) walk(ch);
+      }
     };
     walk(document.body || document.documentElement);
     let crop = [0, 0, 0, 0];
@@ -5286,6 +5633,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   };
 
   for (const [k, v] of [["__bx_apply_v061_cfg", __bx_apply_v061_cfg], ["__bx_export_ls", __bx_export_ls], ["__bx_export_idb", __bx_export_idb], ["__bx_collect_paint", __bx_collect_paint]]) { Object.defineProperty(globalThis, k, { value: v, enumerable: false, configurable: true, writable: true }); }
+  for (let __ii = 0; __ii < __allElements.length; __ii++) { if (__allElements[__ii].tagName === "IFRAME") __queueIframeLoad(__allElements[__ii]); }
   __bootDone = true;
   __state.mutated = false;
   __state.patches.length = 0;

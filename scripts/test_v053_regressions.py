@@ -249,7 +249,7 @@ def test_version_0530():
         )
         assert r.returncode == 0, r.stderr
         data = json.loads(r.stdout.strip().splitlines()[-1])
-        assert data["ok"] is True and data["version"] == "0.61.0", data
+        assert data["ok"] is True and data["version"] == "0.62.0", data
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print("PASS test_version_0530")

@@ -276,7 +276,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 let extra_a: Vec<str> = []
                 for a in nd.attrs {
                     let ak = engine.ascii_lower(a.name)
-                    if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak.starts_with("on")) {
+                    if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak == "attributename" || ak == "from" || ak == "to" || ak == "dur" || ak == "values" || ak == "repeatcount" || ak.starts_with("on")) {
                         extra_a.push("\"${json_esc(ak)}\":\"${json_esc(a.value)}\"")
                     }
                 }

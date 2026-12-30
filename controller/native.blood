@@ -461,6 +461,60 @@ fn net_trace_enabled() -> bool needs { std.sys.Env } {
     v.trim() == "1" || engine.ascii_lower(v.trim()) == "true"
 }
 
+fn redact_url_query(url: str) -> str {
+    if url.is_empty() { return "" }
+    let q = try { url.find("?")? } catch { _ => url.len() }
+    let h = try { url.find("#")? } catch { _ => url.len() }
+    let cut = if q < h { q } else { h }
+    if cut < url.len() { url[0..cut].clone() } else { url.clone() }
+}
+
+fn strip_url_fragment(url: str) -> str {
+    let h = try { url.find("#")? } catch { _ => url.len() }
+    if h < url.len() { url[0..h].clone() } else { url.clone() }
+}
+
+fn resolve_referrer_policy_token(raw_policy: str) -> str {
+    let p = engine.ascii_lower(raw_policy.trim())
+    if p.is_empty() { return "strict-origin-when-cross-origin" }
+    // W3C Referrer Policy §8.1: comma-separated list -> last recognized token wins
+    let chosen = "strict-origin-when-cross-origin"
+    let start: u64 = 0
+    loop (i: u64 = 0) {
+        if i > p.len() { break }
+        if i == p.len() || p[i..i + 1] == "," {
+            let tok = p[start..i].trim()
+            if tok == "no-referrer" || tok == "no-referrer-when-downgrade" || tok == "origin" || tok == "origin-when-cross-origin" || tok == "same-origin" || tok == "strict-origin" || tok == "strict-origin-when-cross-origin" || tok == "unsafe-url" {
+                chosen = tok.clone()
+            }
+            start = i + 1
+        }
+        continue(i + 1)
+    }
+    chosen
+}
+
+fn apply_referrer_policy(from_url: str, to_url: str, policy: str) -> str {
+    if from_url.is_empty() { return "" }
+    let fp = engine.parse_url(from_url)
+    if fp.host.is_empty() || (fp.scheme != "http" && fp.scheme != "https") { return "" }
+    let tp = engine.parse_url(to_url)
+    let origin_str = "${fp.scheme}://${fp.host_header}/"
+    let clean_from = strip_url_fragment(from_url)
+    let same_origin = fp.scheme == tp.scheme && fp.host == tp.host && fp.port == tp.port
+    let downgrade = fp.scheme == "https" && tp.scheme == "http"
+    let tok = resolve_referrer_policy_token(policy)
+    if tok == "no-referrer" { return "" }
+    if tok == "origin" { return origin_str }
+    if tok == "same-origin" { return if same_origin { clean_from } else { "" } }
+    if tok == "strict-origin" { return if downgrade { "" } else { origin_str } }
+    if tok == "origin-when-cross-origin" { return if same_origin { clean_from } else { origin_str } }
+    if tok == "no-referrer-when-downgrade" { return if downgrade { "" } else { clean_from } }
+    if tok == "unsafe-url" { return clean_from }
+    // default: strict-origin-when-cross-origin
+    if same_origin { clean_from } else if downgrade { "" } else { origin_str }
+}
+
 fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts, referer: str, sec_fetch_site: str, user_activated: bool) -> FetchOutcome needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let is_https = parts.scheme == "https"
     let ck = engine.jar_cookie_header(s.cookie_jar, parts.host, parts.path, is_https)
@@ -683,8 +737,11 @@ pub fn native_fetch_with_ref_user(mut s: BrowserSession, url: str, init_referer:
                 out.error_detail = ""
                 return out
             }
-            // Fetch §4.4: HTTP 3xx redirects preserve Referer and only downgrade Sec-Fetch-Site across origins.
+            // Fetch §4.4 + W3C Referrer Policy: apply active Referrer-Policy on redirect and downgrade Sec-Fetch-Site across origins.
             let next_parts = engine.parse_url(next)
+            if !referer.is_empty() && !s.referrer_policy.is_empty() {
+                referer = apply_referrer_policy(referer, next, s.referrer_policy)
+            }
             if next_parts.host != parts.host {
                 sec_fetch_site = "cross-site"
             }
@@ -1234,16 +1291,18 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
     let base_t0: u64 = if ssr_rich { hop_t0 } else { js_t0 }
     let last_progress_ms: u64 = (std.perf.now_ns() - base_t0) / 1_000_000
     let script_exec_ms: u64 = 0
+    let drain_probe_ns: u64 = 0
     let script_bytes_total: u64 = 0
     let seen_scripts: Vec<str> = []
     loop (round: u64 = 0) {
         rounds_done = round
-        let max_rounds: u64 = if module_reqs > 0 { 400 } else { 40 }
-        let max_reqs: u64 = if module_reqs > 0 { 2048 } else { 80 }
+        let max_rounds: u64 = if module_reqs > 0 { 1600 } else { 40 }
+        let max_reqs: u64 = if module_reqs > 0 { 2400 } else { 80 }
         if round >= max_rounds || total_reqs >= max_reqs { exit_reason = "req_or_round_cap"; break }
         let now_ns = std.perf.now_ns()
-        let raw_ms = (now_ns - base_t0) / 1_000_000
-        let hop_ms = (now_ns - hop_t0) / 1_000_000
+        let adj_now_ns = if now_ns > drain_probe_ns { now_ns - drain_probe_ns } else { now_ns }
+        let raw_ms = if adj_now_ns > base_t0 { (adj_now_ns - base_t0) / 1_000_000 } else { 0 }
+        let hop_ms = if adj_now_ns > hop_t0 { (adj_now_ns - hop_t0) / 1_000_000 } else { 0 }
         let credit_ms: u64 = if script_exec_ms > 2000 { 2000 } else { script_exec_ms }
         let cur_ms: u64 = if raw_ms > credit_ms { raw_ms - credit_ms } else { 0 }
         let active_chain = !ssr_rich && prev_round_critical && round >= 3 && critical_reqs >= 8 && (module_reqs >= 2 || critical_reqs >= 8) && svg_reqs == 0 && (cur_ms <= last_progress_ms + 1200)
@@ -1293,8 +1352,9 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         loop (pi: u64 = 0) {
             if pi >= ordered.len() || total_reqs >= max_reqs { break }
             let in_now = std.perf.now_ns()
-            let raw_el_ms = (in_now - base_t0) / 1_000_000
-            let hop_el_ms = (in_now - hop_t0) / 1_000_000
+            let adj_in_now = if in_now > drain_probe_ns { in_now - drain_probe_ns } else { in_now }
+            let raw_el_ms = if adj_in_now > base_t0 { (adj_in_now - base_t0) / 1_000_000 } else { 0 }
+            let hop_el_ms = if adj_in_now > hop_t0 { (adj_in_now - hop_t0) / 1_000_000 } else { 0 }
             let in_credit: u64 = if script_exec_ms > 2000 { 2000 } else { script_exec_ms }
             let elapsed_ms: u64 = if raw_el_ms > in_credit { raw_el_ms - in_credit } else { 0 }
             let eff_cap: u64 = if !ssr_rich && (prev_round_critical || round_critical > 0) && round >= 3 && critical_reqs >= 8 && svg_reqs == 0 && (elapsed_ms <= last_progress_ms + 1200) { 5200 } else { drain_cap_ms }
@@ -1309,18 +1369,23 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 req_hdrs.push(engine.NavHeader { name: "Content-Type", value: req.content_type.clone() })
             }
             if (req.method == "__MODULE__" || req.method == "__SCRIPT__" || req.method == "__IFRAME__") && is_active_mixed_content(page_url, target_u) {
-                if req.method == "__IFRAME__" {
-                round_resolved += 1
-                let ip = engine.parse_url(target_u)
-                let i_ck = engine.jar_cookie_header(s.cookie_jar, ip.host, ip.path, ip.scheme == "https")
-                let i_hdrs = engine.subresource_headers(s.profile, i_ck, page_url, "iframe", "navigate", "same-origin", "")
-                let res = native_http_request(mut s, "GET", target_u, i_hdrs, "", page_url)
-                v8bridge.v8_session_resolve_http(sess, req.id, res.ok, res.status, res.html)
-                continue(pi + 1)
-            }
-            if req.method == "__MODULE__" { v8bridge.v8_session_resolve_module(sess, req.id, false, target_u, "") }
+                if req.method == "__MODULE__" { v8bridge.v8_session_resolve_module(sess, req.id, false, target_u, "") }
                 else if req.method == "__SCRIPT__" { v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "") }
                 else { v8bridge.v8_session_resolve_http(sess, req.id, false, 0, "") }
+                continue(pi + 1)
+            }
+            if req.method == "__IFRAME__" {
+                round_critical += 1
+                critical_reqs += 1
+                round_resolved += 1
+                let ip = engine.parse_url(target_u)
+                let i_sfs = if ip.host == engine.parse_url(page_url).host { "same-origin" } else { "cross-site" }
+                let i_ck = engine.jar_cookie_header(s.cookie_jar, ip.host, ip.path, ip.scheme == "https")
+                let i_hdrs = engine.subresource_headers(s.profile, i_ck, page_url, "iframe", "navigate", i_sfs, "")
+                let res = native_http_request(mut s, "GET", target_u, i_hdrs, "", page_url)
+                engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+                record_net_body(mut s, res.final_url, res.html)
+                v8bridge.v8_session_resolve_http(sess, req.id, res.ok, res.status, res.html)
                 continue(pi + 1)
             }
             if req.method == "__MODULE__" {
@@ -1337,6 +1402,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                 if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] import() ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                 engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                 if use_jit && res.ok && !res.html.is_empty() {
+                    let mpr_t0 = std.perf.now_ns()
                     let cpid = v8bridge.v8_fork()
                     if cpid == 0 {
                         v8bridge.v8_session_resolve_module(sess, req.id, res.ok, target_u, res.html)
@@ -1344,6 +1410,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                         v8bridge.v8_child_exit(0)
                     } else if cpid > 0 {
                         let (m_ok, m_rsn) = v8bridge.v8_wait_child(cpid)
+                        drain_probe_ns += std.perf.now_ns() - mpr_t0
                         if !m_ok {
                             s.jit_fallback_count += 1
                             s.last_jit_fallback = "${m_rsn}:fallback_jitless:${engine.parse_url(page_url).host}"
@@ -1377,8 +1444,9 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                         "try{const __st=globalThis.__bx_internal_state;if(__st){__st.addResourceEntry&&__st.addResourceEntry(${json_quote(res.final_url)},'script',${std.text.show(fetch_ms)},${std.text.show(res.html.len())});__st.mergeServerCookies&&__st.mergeServerCookies(${json_quote(sp_ck)});}}catch(_){}",
                         "bloodx:script_sync.js", false)
                     let ok_sz = res.ok && res.html.len() <= 12582912
-                    let t_e0 = std.perf.now_ns()
+                    let scr_probe_ns: u64 = 0
                     if use_jit && ok_sz && !res.html.is_empty() {
+                        let spr_t0 = std.perf.now_ns()
                         let cpid = v8bridge.v8_fork()
                         if cpid == 0 {
                             v8bridge.v8_session_resolve_script(sess, req.id, ok_sz, target_u, res.html)
@@ -1386,6 +1454,8 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                             v8bridge.v8_child_exit(0)
                         } else if cpid > 0 {
                             let (m_ok, m_rsn) = v8bridge.v8_wait_child(cpid)
+                            scr_probe_ns = std.perf.now_ns() - spr_t0
+                            drain_probe_ns += scr_probe_ns
                             if !m_ok {
                                 s.jit_fallback_count += 1
                                 s.last_jit_fallback = "${m_rsn}:fallback_jitless:${engine.parse_url(page_url).host}"
@@ -1394,6 +1464,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                             }
                         }
                     }
+                    let t_e0 = std.perf.now_ns()
                     v8bridge.v8_session_resolve_script(sess, req.id, ok_sz, target_u, if ok_sz { res.html } else { "" })
                     let exec_ms = (std.perf.now_ns() - t_e0) / 1_000_000
                     script_bytes_total += res.html.len()
@@ -1534,12 +1605,40 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
     }
     s.v8_sess = .Some(sess)
     if !js_nav.is_empty() {
-        let is_reload = js_nav.starts_with("__RELOAD__:")
-        let raw_nav = if is_reload { js_nav[11..js_nav.len()].clone() } else { js_nav }
-        let resolved_nav = engine.resolve_url(page_url, raw_nav)
-        let target_nav = if resolved_nav.is_empty() { raw_nav } else { resolved_nav }
-        if !target_nav.is_empty() && (is_reload || target_nav != page_url) {
-            let _ = native_navigate(mut s, target_nav, false, !is_reload, "")
+        if js_nav.starts_with("__FORM_POST__:") {
+            let fp_raw = js_nav[14..js_nav.len()].clone()
+            let fcur = std.json.Cursor.new(std.bytes.of_str(fp_raw))
+            let fp_url = try { fcur.field("url")?.as_str()? } catch { _ => "" }
+            let fp_body = try { fcur.field("body")?.as_str()? } catch { _ => "" }
+            let fp_ct = try { fcur.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
+            if !fp_url.is_empty() {
+                let hdrs: Vec<engine.NavHeader> = [engine.NavHeader { name: "Content-Type", value: fp_ct }]
+                let pr = native_http_request(mut s, "POST", fp_url, hdrs, fp_body, s.current_url)
+                if pr.ok {
+                    if !pr.error_detail.is_empty() {
+                        let redir = engine.resolve_url(fp_url, pr.error_detail)
+                        if !redir.is_empty() { let _ = native_navigate(mut s, redir, false, true, "{}") }
+                    } else {
+                        let _ = engine.context_parse_html(mut s.native_ctx, pr.final_url, pr.html)
+                        let _ = engine.context_finish_load(mut s.native_ctx, pr.final_url, pr.status, "text/html", pr.html)
+                        let np = engine.native_extract(pr.final_url, pr.status, pr.html)
+                        s.current_url = pr.final_url.clone()
+                        s.current_title = np.page.title.clone()
+                        s.current_text = np.page.text.clone()
+                        s.current_html = pr.html.clone()
+                        s.native_page = np.page
+                        history_push(mut s, pr.final_url)
+                    }
+                }
+            }
+        } else {
+            let is_reload = js_nav.starts_with("__RELOAD__:")
+            let raw_nav = if is_reload { js_nav[11..js_nav.len()].clone() } else { js_nav }
+            let resolved_nav = engine.resolve_url(page_url, raw_nav)
+            let target_nav = if resolved_nav.is_empty() { raw_nav } else { resolved_nav }
+            if !target_nav.is_empty() && (is_reload || target_nav != page_url) {
+                let _ = native_navigate(mut s, target_nav, false, !is_reload, "")
+            }
         }
     }
     r
@@ -1630,7 +1729,9 @@ fn native_run_v8blood_page(
     }
 
     let use_jit = enable_jit
+    let probe_ns: u64 = 0
     if use_jit {
+        let p_t0 = std.perf.now_ns()
         let test_trap = match std.sys.Env.var("BLOODX_TEST_MAGLEV_TRAP") { .Some(v) => v == "1" || v == "true", .None => false }
         let pid = v8bridge.v8_fork()
         if pid == 0 {
@@ -1681,6 +1782,7 @@ fn native_run_v8blood_page(
             }
         } else if pid > 0 {
             let (mag_ok, mag_reason) = v8bridge.v8_wait_child(pid)
+            probe_ns += std.perf.now_ns() - p_t0
             if !mag_ok {
                 use_jit = false
                 s.jit_fallback_count += 1
@@ -1756,25 +1858,30 @@ fn native_run_v8blood_page(
     // Fire DOMContentLoaded + load + timers/microtasks and drain fetch/XHR via unified loop.
     // js_t0 isolates script/defer/async loops from cold RTT; total drain wall caps stay anchored to hop t0
     // and SSR-rich pages skip speculative long timers and low-priority beacons to preserve median/p95 speed.
-    let pre_el = (std.perf.now_ns() - js_t0) / 1_000_000
+    let adj_js_t0 = js_t0 + probe_ns
+    let adj_hop_t0 = t0 + probe_ns
+    let pre_now = std.perf.now_ns()
+    let pre_el = if pre_now > adj_js_t0 { (pre_now - adj_js_t0) / 1_000_000 } else { 0 }
     v8bridge.v8_session_drain_event_loop(mut sess, true, 4096, !ssr_rich && pre_el < 1600)
-    let (had_net, mag_trap1) = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, t0, ssr_rich, use_jit)
+    let (had_net, mag_trap1) = native_v8_drain_network(mut s, mut sess, page_url, js_trace, adj_js_t0, adj_hop_t0, ssr_rich, use_jit)
     if mag_trap1 {
         v8bridge.v8_session_dispose(sess)
-        return native_run_v8blood_page(mut s, page_url, page_referer, host, cookie_str, script_tags, fetch_ext, false, js_trace, t0)
+        return native_run_v8blood_page(mut s, page_url, page_referer, host, cookie_str, script_tags, fetch_ext, false, js_trace, std.perf.now_ns())
     }
     if had_net {
         let mid_now = std.perf.now_ns()
-        let mid_el = (mid_now - js_t0) / 1_000_000
+        let mid_el = if mid_now > adj_js_t0 { (mid_now - adj_js_t0) / 1_000_000 } else { 0 }
+        let mid_hop_el = if mid_now > adj_hop_t0 { (mid_now - adj_hop_t0) / 1_000_000 } else { 0 }
         v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && mid_el < 1600)
-        if !ssr_rich && (mid_now - js_t0) / 1_000_000 < 2400 && (mid_now - t0) / 1_000_000 < 6000 {
-            let (had_net2, mag_trap2) = native_v8_drain_network(mut s, mut sess, page_url, js_trace, js_t0, t0, ssr_rich, use_jit)
+        if !ssr_rich && mid_el < 2400 && mid_hop_el < 6000 {
+            let (had_net2, mag_trap2) = native_v8_drain_network(mut s, mut sess, page_url, js_trace, adj_js_t0, adj_hop_t0, ssr_rich, use_jit)
             if mag_trap2 {
                 v8bridge.v8_session_dispose(sess)
-                return native_run_v8blood_page(mut s, page_url, page_referer, host, cookie_str, script_tags, fetch_ext, false, js_trace, t0)
+                return native_run_v8blood_page(mut s, page_url, page_referer, host, cookie_str, script_tags, fetch_ext, false, js_trace, std.perf.now_ns())
             }
             if had_net2 {
-                let end_el = (std.perf.now_ns() - js_t0) / 1_000_000
+                let end_now = std.perf.now_ns()
+                let end_el = if end_now > adj_js_t0 { (end_now - adj_js_t0) / 1_000_000 } else { 0 }
                 v8bridge.v8_session_drain_event_loop(mut sess, false, 4096, !ssr_rich && end_el < 1600)
             }
         }
@@ -1865,9 +1972,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     if !s.current_url.is_empty() && s.current_url != cur_target && s.current_status >= 200 && s.current_status < 400 {
         let pp = engine.parse_url(s.current_url)
         let np0 = engine.parse_url(cur_target)
-        let rp_low = engine.ascii_lower(s.referrer_policy)
         if !pp.host.is_empty() && pp.scheme == np0.scheme && pp.host == np0.host && pp.port == np0.port {
-            if rp_low != "no-referrer" { cur_ref = s.current_url.clone() }
+            cur_ref = apply_referrer_policy(s.current_url, cur_target, s.referrer_policy)
             cur_sfs = "same-origin"
         }
     }
@@ -1964,12 +2070,22 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
                         std.sys.Stdio.eprintln("[diag-sgss] hop=${std.text.show(js_hop + 1)} sg_ss_len=${std.text.show(s.wire_sgss_len)} sg_ss_gen_ms=${std.text.show(s.wire_sgss_gen_ms)} sg_ss_age_ms=${std.text.show(s.wire_sgss_age_ms)} next=${next_u}")
                     }
                 }
-                cur_ref = out.final_url.clone()
+                if net_trace_enabled() {
+                    let hop_ms_d = (std.perf.now_ns() - hop_t0) / 1_000_000
+                    let diag_ck_out = engine.jar_cookie_names_redacted(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+                    std.sys.Stdio.eprintln("[diag-hop] hop=${std.text.show(js_hop)} status=${std.text.show(out.status)} target=${redact_url_query(out.final_url)} referer=${redact_url_query(cur_ref)} sfs=${cur_sfs} sfu=${if cur_user_act { "?1" } else { "0" }} ref_policy=${s.referrer_policy} hop_ms=${std.text.show(hop_ms_d)} sg_ss_len=${std.text.show(s.wire_sgss_len)} sg_ss_gen_ms=${std.text.show(s.wire_sgss_gen_ms)} sg_ss_age_ms=${std.text.show(s.wire_sgss_age_ms)} h2_reused=${std.text.show(s.wire_reused_cnt)} cookies_out=[${diag_ck_out}]")
+                }
+                cur_ref = apply_referrer_policy(out.final_url, next_u, s.referrer_policy)
                 cur_sfs = if np2.host == nav_parts.host { "same-origin" } else { "cross-site" }
                 cur_user_act = false
                 cur_target = next_u
                 continue(js_hop + 1)
             }
+        }
+        if net_trace_enabled() {
+            let hop_ms_d = (std.perf.now_ns() - hop_t0) / 1_000_000
+            let diag_ck_out = engine.jar_cookie_names_redacted(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
+            std.sys.Stdio.eprintln("[diag-hop] hop=${std.text.show(js_hop)} status=${std.text.show(out.status)} target=${redact_url_query(out.final_url)} referer=${redact_url_query(cur_ref)} sfs=${cur_sfs} sfu=${if cur_user_act { "?1" } else { "0" }} ref_policy=${s.referrer_policy} hop_ms=${std.text.show(hop_ms_d)} sg_ss_len=${std.text.show(s.wire_sgss_len)} sg_ss_gen_ms=${std.text.show(s.wire_sgss_gen_ms)} sg_ss_age_ms=${std.text.show(s.wire_sgss_age_ms)} h2_reused=${std.text.show(s.wire_reused_cnt)} cookies_out=[${diag_ck_out}]")
         }
         ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
         break
@@ -2032,7 +2148,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.61.0\",\"path\":\"native\",\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.62.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 
 // Dispatches all 83 MCP tools natively on the pure-Blood BloodX engine.
@@ -2409,7 +2525,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let dpr_s = cur_str(args, "device_scale_factor")
         if dpr_s.is_empty() { dpr_s = cur_str(args, "dpr") }
         if dpr_s.is_empty() {
-            let dpr_u = cur_u64(args, "deviceScaleFactor", 0)
+            let dpr_u = cur_u64(args, "dpr", cur_u64(args, "device_scale_factor", cur_u64(args, "deviceScaleFactor", 0)))
             if dpr_u > 0 { dpr_s = std.text.show(dpr_u) }
         }
         if !dpr_s.is_empty() { s.dpr = dpr_s }
@@ -2453,7 +2569,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let out_h: u64 = 300
         let out_b64 = ""
         let sc_has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
-        if !sc_has_v8 && (full_p || !crop_sel.is_empty() || s.viewport_custom || s.current_html.contains("style") || s.current_html.contains("background")) {
+        if !sc_has_v8 && !s.current_url.is_empty() {
             let _ = native_v8_eval(mut s, "1")
         }
         match s.v8_sess {
@@ -2518,6 +2634,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let dbl = name == "dblclick" || cur_bool(args, "double", false)
         let op_act = if name == "hover" { "hover" } else if dbl { "dblclick" } else { "click" }
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             s.v8_sess = .None
@@ -2616,6 +2733,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let txt = cur_str(args, "text")
         if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             let ty_to_ms = cur_u64(args, "timeout_ms", 0)
@@ -2660,6 +2778,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let append_flag = cur_bool(args, "append", false)
         if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             let fl_to_ms = cur_u64(args, "timeout_ms", 0)
@@ -2702,6 +2821,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         if raw_sel.is_empty() { raw_sel = cur_str(args, "ref") }
         if raw_sel.is_empty() { return err_json("MISSING_ARG", "selector or ref is required") }
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             let op_json = "{\"action\":\"${name}\",\"selector\":${json_quote(raw_sel)}}"
@@ -2735,6 +2855,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let raw_sel = cur_str(args, "selector")
         if k.is_empty() { return err_json("MISSING_ARG", "key is required") }
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             s.v8_sess = .None
@@ -2804,6 +2925,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         s.seed += 1
         let ny = engine.context_scroll_by(mut s.native_ctx, dy)
         let has_v8 = match s.v8_sess { .Some(_) => true, .None => false }
+        if !has_v8 && !s.current_url.is_empty() { let _ = native_v8_eval(mut s, "1"); has_v8 = match s.v8_sess { .Some(_) => true, .None => false } }
         if has_v8 {
             let sess = match s.v8_sess { .Some(v) => v.clone(), .None => return err_json("NO_PAGE", "no page") }
             let w_act = if name == "mouse_wheel" { "wheel" } else { "scroll" }
@@ -2996,7 +3118,8 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let found_body = ""
         let matched_url = ""
         if !rid.is_empty() {
-            let ridx = parse_u64_simple(rid, 999999)
+            let clean_rid = if rid.starts_with("req-") { rid[4..rid.len()].clone() } else if rid.starts_with("r") { rid[1..rid.len()].clone() } else { rid.clone() }
+            let ridx = parse_u64_simple(clean_rid, 999999)
             let logs = engine.context_network_log(s.native_ctx)
             let target_u = if ridx < logs.len() { logs[ridx].url.clone() } else { rid.clone() }
             let bi: u64 = s.net_body_urls.len()

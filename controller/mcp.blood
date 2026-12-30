@@ -314,7 +314,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.61.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.62.0"
     }
     let router = engine.router_new(engine.EngineMode.Native)
     apply_freeze_policy_from_config_and_env(mut router, "")
@@ -449,13 +449,13 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("markdown", "Get rendered page as Markdown", "\"max_chars\":{\"type\":\"integer\"}"),
         tool_def("html", "Get current DOM HTML", ""),
         tool_def("snapshot", "Get compact low-token AX/DOM snapshot with stable @N/[eN] refs", "\"max_chars\":{\"type\":\"integer\"}"),
-        tool_def("screenshot", "Capture native 480x300 PNG viewport screenshot", "\"full_page\":{\"type\":\"boolean\"}"),
+        tool_def("screenshot", "Capture native PNG viewport screenshot (full_page, selector crop, format=png)", "\"full_page\":{\"type\":\"boolean\"},\"selector\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"}"),
         tool_def("links", "List resolved DOM links", "\"limit\":{\"type\":\"integer\"}"),
         tool_def("images", "List DOM images (src/alt)", ""),
         tool_def("headings", "List H1-H6 headings", ""),
         tool_def("forms", "List form controls", ""),
         tool_def("find", "Search rendered page text", "\"query\":{\"type\":\"string\"}"),
-        tool_def("click", "Click element by CSS/@N/[eN] ref", "\"selector\":{\"type\":\"string\"}"),
+        tool_def("click", "Click element by CSS/@N/[eN] ref (optional timeout_ms)", "\"selector\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}"),
         tool_def("type", "Type text into an element", "\"selector\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}"),
         tool_def("fill", "Fill input value and dispatch input/change events", "\"selector\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}"),
         tool_def("press_key", "Dispatch keyboard event to focused element", "\"key\":{\"type\":\"string\"}"),
@@ -468,7 +468,7 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("evaluate", "Evaluate JavaScript in the embedded v8-blood engine", "\"expression\":{\"type\":\"string\"}"),
         tool_def("init_script", "Register a JavaScript snippet to run on every new document", "\"script\":{\"type\":\"string\"}"),
         tool_def("wait", "Wait for DOM selector or duration", "\"selector\":{\"type\":\"string\"},\"ms\":{\"type\":\"integer\"}"),
-        tool_def("viewport", "Set layout viewport dimensions", "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}"),
+        tool_def("viewport", "Set layout viewport dimensions and media/color_scheme/dpr/max_touch_points emulation", "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"media\":{\"type\":\"string\"},\"color_scheme\":{\"type\":\"string\"},\"dpr\":{\"type\":\"number\"},\"device_scale_factor\":{\"type\":\"number\"},\"max_touch_points\":{\"type\":\"integer\"}"),
         tool_def("tabs", "List all logical open tabs (unlimited, with per-tab frozen/pinned/resident/active metadata)", ""),
         tool_def("new_tab", "Open a new logical tab with isolated context", "\"url\":{\"type\":\"string\"}"),
         tool_def("close_tab", "Close tab by tab_id and dispose its context", "\"tab_id\":{\"type\":\"integer\"}"),
@@ -562,7 +562,7 @@ pub fn handle_mcp_frame(
     if method.starts_with("notifications/") { return "" }
 
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.61.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.62.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"

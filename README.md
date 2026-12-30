@@ -5,8 +5,8 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-83%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-9.1%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~3.8%20MB-brightgreen)](#numbers)
+[![Binary](https://img.shields.io/badge/binary-9.8%20MB-orange)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.6%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,8 +26,8 @@ interaction), a
 100% pure-Blood native controller (zero external browser), and an MCP
 server with 83 tools over stdio or multi-session HTTP.
 
-- **Standalone 100% pure-Blood engine:** 9.1 MB Linux x86-64 binary, ~3.8 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
-- **Fast native execution:** 338–346 ms median (jitless) and 314 ms median / 1,267 ms p95 (opt-in Maglev) across the 40-site suite on `moli-1` (35 PASS / 1 PARTIAL / 4 FAIL, zero environment variables); 100 tabs in 0.23 s (`56.5 KB`/tab); local extraction of 12,000 rows in ~4 ms.
+- **Standalone 100% pure-Blood engine:** 9.8 MB Linux x86-64 binary, ~4.6 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
+- **Fast native execution:** 239–251 ms median (jitless) and 237 ms median / 2,051 ms p95 (opt-in Maglev) across the 40-site suite, zero environment variables (33 PASS / 1 PARTIAL / 6 FAIL in the latest run; the two extra FAILs vs v0.61 reproduced identically on the v0.61 binary on the same IP — see Numbers); 100 tabs opened in 0.20 s at 10.10 MB PSS; local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -262,19 +262,22 @@ does not include or use a CAPTCHA solver.
 
 ## Numbers
 
-Measured on Linux x86-64 (100% pure-Blood native engine):
+Measured 2026-12-30 on Linux x86-64, 100% pure-Blood native engine, zero
+environment variables unless a mode is named. Jitless is the default;
+`--js-jit=maglev` is opt-in.
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,750,936 B (9.8 MB, verified live moli-1; CDP/external fallback removed) |
-| Idle RAM (PSS) | 4,496–4,729 KB zero-env `doctor`; 100-tab PSS 10.03 MB (v0.59.0); 40-site suite-end ~21.9–22.1 MB; wiki20 49.42 MB, 20/20 listed, 6 resident/14 frozen |
-| MCP tools | 83 |
-| Native 40-site suite (zero env vars, `moli-1` v0.61.0) | Jitless: 35 PASS / 1 PARTIAL / 4 FAIL both runs, median 326/361 ms, p95 4,595/4,439 ms; Opt-in Maglev: 35/1/4, median 290 ms |
-| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run v0.61.0: direct 1/3 SERP jitless and 1/3 Maglev, form 0/3, repeat 0/4; stable fresh 3/3 not yet met) |
-| CreepJS | 36,601 chars jitless live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
+| Binary | 9,795,992 B (9.8 MB) |
+| Idle RAM (PSS) | 4,601–4,646 KB zero-env `doctor`; 12k-row `bench` 4–5 ms; 100 logical tabs (6 resident / 94 frozen) 10.10 MB PSS; 40-site suite-end 21.3–21.5 MB PSS |
+| MCP tools | 83 (stdio and multi-session HTTP, both 83/83) |
+| Native 40-site suite | Jitless ×2: 33 PASS / 1 PARTIAL / 6 FAIL, median 239/251 ms, p95 5,004/4,585 ms. Maglev: 33/1/6, median 237 ms, p95 2,051 ms. Like-for-like vs v0.61 it is 35/1/4: npm and ProductHunt returned Cloudflare interstitials in this run, and the v0.61 binary got the identical interstitials interleaved on the same IP while a reference browser passed both |
+| Tabs | 100/100 logical tabs retained (6 resident / 94 frozen, opened in 0.20 s); Wikipedia 20/20 tabs, 6 resident / 14 frozen, ~49 MB PSS, reopen-all 20/20 exact titles |
+| Google Search | Direct 0/3 and same-profile repeat 0/4 (`/sorry`) in both modes in the latest run; Maglev homepage form 1/3 SERP + Enter-key SERP. SearchGuard/`SG_SS` completes; results are intermittent and IP-dependent — no stable Google pass is claimed |
+| CreepJS | 36,678 chars jitless / 36,677 Maglev extracted text (0% like-headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| v0.58.0 DOM/React fast paths (sandbox, jitless) | `dom` 4,100→1,400 µs (2.93×), `react` SSR hydrate+mount+reconcile 21,100→6,800 µs (3.10×), page elapsed 511→260 ms (1.97×), PSS 34,324→21,560 KB (-37.2%), binary +4.5 KB (`caps: []`, no W^X/JIT) |
-| Tests | 78 Blood unit + 976 integration + 83/83 MCP stdio+HTTP + 10/10 agentic + regression files v0.15–v0.61 46/46 + 108 static, verified live moli-1 |
+| Closed-issue retests (fixture lanes, vs v0.61) | Lane A 31 PASS / 0 PARTIAL / 2 FAIL of 33 (was 22/4/7); Lane B 28/12/10 of 50 (was 24/13/13; 28/12/4 of 44 excluding 6 CDP/BiDi/PDF rows with no native surface); Lane C 15/13/10 of 38 (was 9/16/13; all 10 remaining FAILs are absent Windows/npm/macOS/ARMv7 surfaces, zero functional FAILs). No row regressed in any lane |
+| Tests | 78/78 Blood unit + 976/976 integration + 108 static + 83/83 MCP stdio + 83/83 MCP HTTP + 10/10 agentic + regression suites v0.15–v0.62 (47 files, all exit 0) |
 
 ## Current limits
 
@@ -302,6 +305,7 @@ Measured on Linux x86-64 (100% pure-Blood native engine):
 | --- | --- | --- |
 | `BLOODX_SUBRESOURCES` | Bounded subresource fetching: CSS/preload + same-origin HTTPS icon/first-2 imgs reusing pooled H2 (`0`/`off` disables) | `1` (on, capped 4 / 250ms; `preload as=script` skipped to avoid double-downloading JS bundles) |
 | `BLOODX_WARMUP` | Generic opt-in origin warmup (`GET /` before deep path on cold session, reusing pooled H2) | `0` (off) |
+| `BLOODX_NET_TRACE` | Per-hop `[diag-hop]` HTTP status, Sec-Fetch-*, redacted Referer, cookie count, and timing trace to stderr (`1`/`on` enables) | `0` (off) |
 | `BLOODX_TLS_BACKEND` | `chrome` (default) or `legacy` | `chrome` |
 | `BLOODX_TIMEZONE` | Identity timezone | system timezone |
 | `BLOODX_CORES` | Profile core-count override | host core count |
@@ -349,7 +353,7 @@ bloodx-browser/
 BloodX defaults to `--jitless` (`js_jit: "off"`) to minimize JIT attack surface while preserving `caps: []` in `engine/package.blood`. You can opt into `v8-blood`'s already-linked strict-`W^X` (`PROT_NONE -> PROT_RW -> PROT_RX`, never `RWX`) Maglev tier:
 
 - **Precedence**: `CLI (--js-jit=maglev|off | --no-js-jit) > env (BLOODX_JS_JIT=maglev|off, alias BLOODX_V8_JIT=1) > config ({"js_jit":"maglev"}) > default (off)`.
-- **Crash Isolation (v0.61.0)**: When `--js-jit=maglev` is enabled, each page/eval probes Maglev in a CoW `fork()`/`waitpid()` child. If `v8-blood` Maglev hits an internal compiler trap (e.g., YouTube dynamic bundles), the parent process never crashes, automatically falls back to `--jitless` for that page/context, leaves other tabs unaffected, and surfaces `js_jit_fallbacks` + `last_jit_fallback` in `doctor`/`health`.
+- **Crash Isolation & Fork-Probe Budget Credit (v0.62.0)**: When `--js-jit=maglev` is enabled, each page/eval probes Maglev in a CoW `fork()`/`waitpid()` child. If `v8-blood` Maglev hits an internal compiler trap (e.g., YouTube dynamic bundles), the parent process never crashes, automatically falls back to `--jitless` for that page/context, leaves other tabs unaffected, and surfaces `js_jit_fallbacks` + `last_jit_fallback` in `doctor`/`health`.
 - **MCP**: `switch_engine` accepts optional `{"js_jit":"maglev"|"off"}` (83 tools unchanged); `doctor` and `health` report `js_jit`, `js_jit_wx: true`, `js_jit_fallbacks`, and `last_jit_fallback`.
 - **Example**: `bloodx fetch https://example.com --js-jit=maglev` or `BLOODX_JS_JIT=maglev bloodx mcp`.
 
@@ -369,7 +373,7 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 
 ## Installer & WSL2 Notes
 
-- **Installer flags**: `sh install.sh --version` prints the installer version (`0.61.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
+- **Installer flags**: `sh install.sh --version` prints the installer version (`0.62.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
 - **WSL2 MCP stdio**: On Windows via WSL2, point your Windows MCP host at `wsl.exe -e /home/<user>/.local/bin/bloodx mcp` (or run `bloodx mcp-http --port 3123` inside WSL2 and connect over `http://127.0.0.1:3123/mcp`).
 
 ## Testing
@@ -377,7 +381,7 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 78 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, v0.15-v0.60 regression suites
+./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, v0.15-v0.62 regression suites
 ```
 
 ## License
@@ -393,3 +397,18 @@ MIT
   - **Network / DNS / Proxy / Navigation / Storage (`#22`, `#205`, `#251`, `#276`, `#290`, `#308`, `#412`, `#503`)**: Bounded DNS retry + honest `NATIVE_DNS_FAILED`, `BLOODX_PROXY` HTTP/HTTPS CONNECT with `direct://` and `=`-in-password auth, reload scroll preservation, origin-persistent `IndexedDB` (including `Blob`) and cross-tab `localStorage` sync.
   - **MCP / Actions / DOM / Emulation (`#133`, `#150`, `#428`, `#432`, `#502`, `#619`, `#664`, `#736`, `#737`, `#739`, `#743`, `#744`, `#958`)**: Non-zero `PerformanceNavigationTiming`, `wait` polling + `WAIT_TIMEOUT`, `run_script` nested/flat args + failure propagation, `click`/`fill`/`type` `timeout_ms` polling, `<optgroup disabled>` `OPTION_DISABLED`, `extract` `text` field, `network_body`/`network_responses`, transform-aware `getBoundingClientRect`, live `viewport` (`innerWidth`/`innerHeight`/`dpr`/`maxTouchPoints`/`media`/`color_scheme` + clearing), isolated `iframe` `contentDocument.title` + `srcdoc` + hash-only `goto`, and multi-code-point/emoji `press_key`.
 - **Servo/Moli Google Parity**: Added `window.navigation` (Navigation API) and `DocumentCookieFacade` generation counter (`__cookieGen`) syncing `document.cookie` ↔ `cookieStore` ↔ native cookie jar.
+
+## v0.62.0 — Zero-Regex Selector Engine, Maglev Budget Credit & Lane A/B/C Retest Fixes
+
+- **DOM Selector Engine Overhaul (`v8bridge/web_bootstrap.blood`)**: Replaced per-node regex parsing and O(N²) sibling scans with a zero-regex compiled selector engine + `_elVer`-invalidated O(1) sibling index cache (`__getElKids`), preserving full Lane A/B/C CSS4 selector semantics (`:is()`, `:where()`, `:has()`, `:not()`, `:nth-child(An+B of S)`, `~`, `+`, `>`, attribute flags).
+  - Verified live: combinator `querySelectorAll` (D2) jitless 2,156 ms → 270 ms on the scaled bench and 22.6 ms on the fixture (D3 fixture 9.9 ms); bench D3 jitless still times out and the `dom` micro-bench regressed 3.2 → 15.2 ms, so the DOM speedup is partial, not uniform.
+  - `#982`: 8,000-sibling `innerHTML` + `.a ~ .b` now counts 4,000 in ~531 ms; `:nth-child(n of S)` at 8,000 siblings still exceeds the wall-clock budget / returns empty.
+- **Google form handling (generic parity work; no stable Google pass — see Numbers)**:
+  - Full W3C `Referrer-Policy` enforcement (`no-referrer`, `origin`, `same-origin`, `strict-origin`, `strict-origin-when-cross-origin`, `origin-when-cross-origin`, `unsafe-url`) on `native_navigate`, JS hops, and 3xx redirects (`controller/native.blood::apply_referrer_policy`).
+  - HTML5 §4.10.21.3 GET form submission replaces existing query string on `action` instead of appending duplicates; `KeyboardEvent` populates `keyCode`/`which`/`charCode`/modifier fields.
+  - Added opt-in `BLOODX_NET_TRACE=1` per-hop `[diag-hop]` diagnostics (`doctor` reports `net_trace_available: true`; zero-env default OFF).
+- **Maglev Fork-Probe Wall-Clock Budget Credit (`controller/native.blood`)**: Excluded `v8_fork()..v8_wait_child()` probe wall time (`probe_ns`/`drain_probe_ns`) from drain/hop budgets and reset `t0` on jitless fallback; live CreepJS Maglev restored from truncated 3,024 chars to full 36,677 chars (`0% like headless / 0% headless / 0% stealth`), YouTube Maglev exits `0`.
+- **Lane A / B / C Retest Fixes (`scripts/test_v062_regressions.py` 6/6 PASS)**:
+  - **Lane A**: Lazy V8 init on `click`/`type`/`fill`/`select`/`press_key`/`scroll`/`screenshot` fixes scriptless pure-HTML form POST (`#174/#413/#415`), `form.submit()` POST, `maxlength` (`#445`), `popovertarget` (`#169`), `mouse_wheel` now scrolls (`#288`, though it still ignores `overflow: hidden`); `:focus-visible` script focus (`#171`), `>1,024` module cap (`#969`), `display:block` code markdown (`#441`), fragment-equivalent link dedup (`#732`).
+  - **Lane B**: Fixed `__IFRAME__` subresource loading (`#737/#736/#678`), numeric `dpr` & `max_touch_points: 0` clear (`#739`), disabled `<optgroup>` (`#619`), emoji `press_key` (`#744`), stylesheet `position: fixed; inset: 0` green background paint (`#746`), `network_body` `req-` prefix (`#743`), `/health` version `0.62.0`, and MCP schema docs for `viewport`/`screenshot`/`click` (83 tools preserved).
+  - **Lane C**: Stylesheet-backed `getBoundingClientRect` grid row `%` height & stacking (`#255`), SVG `<animate>` hydration & `rect.x.animVal` (`#183`), SVG `fill`/`<pattern>` (`#254`), `-webkit-text-stroke` (`#153`), `::before`/`::after` paint (`#168`), WebGL `INVALID_VALUE = 0x0501` & shader draw RGBA (`#206/#278`), `ResizeObserver` 15px `scrollbar-gutter: stable` (`#249`), bold `font-weight` width (`#489`), container query zero-width + `zoom` (`#726`), CSS stacking order + `backface-visibility: hidden` + `order` hit-testing (`#728/#729`), and `Worker` deferred `onerror` + `with(self)` bare `onmessage=` (`#248`).

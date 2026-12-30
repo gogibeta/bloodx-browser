@@ -171,7 +171,7 @@ setTimeout(() => {
 
 def test_4_version_0440():
     r = subprocess.run([BIN, "version"], capture_output=True, text=True, timeout=10)
-    assert r.returncode == 0 and "0.61.0" in r.stdout, (r.returncode, r.stdout)
+    assert r.returncode == 0 and "0.62.0" in r.stdout, (r.returncode, r.stdout)
 
 
 def main():

@@ -381,10 +381,19 @@ pub fn extract_links(raw: str, lower_raw: str, base_url: str, max_links: u64) ->
             resolve_url(base_url, raw_href)
         }
         if !href.is_empty() {
+            let href_nf = try { let fi = href.find("#")?; href[0..fi].clone() } catch { _ => href.clone() }
             let dup = false
             loop (di: u64 = 0) {
                 if di >= links.len() { break }
-                if links[di].href == href { dup = true; break }
+                let ex_nf = try { let fi = links[di].href.find("#")?; links[di].href[0..fi].clone() } catch { _ => links[di].href.clone() }
+                if ex_nf == href_nf {
+                    // Prefer fragment-free canonical URL if existing had a fragment
+                    if links[di].href.contains("#") && !href.contains("#") {
+                        links[di].href = href.clone()
+                    }
+                    dup = true
+                    break
+                }
                 continue(di + 1)
             }
             if !dup {
@@ -569,6 +578,8 @@ fn extract_markdown_preserve_code(raw: str) -> str {
         } else if tl.starts_with("</code") || tl.starts_with("</pre") {
             if in_code { out.push_str("\n") }
             in_code = false
+        } else if tl.starts_with("</span") && in_code {
+            if out.len() > 0 { out.push_str("\n") }
         } else if tl.starts_with("<br") || tl.starts_with("</div") || tl.starts_with("</p") || tl.starts_with("</li") || tl.starts_with("</tr") {
             if out.len() > 0 { out.push_str("\n") }
         }
