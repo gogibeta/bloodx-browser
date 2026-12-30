@@ -147,7 +147,7 @@ def test_4_version_0480():
     r = subprocess.run([BIN, "doctor", "--json"], capture_output=True, text=True, timeout=15, env=clean_env())
     assert r.returncode == 0, r.stderr
     info = json.loads(r.stdout)
-    assert info.get("version") == "0.56.0", f"Expected version 0.56.0, got {info.get('version')!r}"
+    assert info.get("version") == "0.58.0", f"Expected version 0.58.0, got {info.get('version')!r}"
     print("PASS test_4_version_0480")
 
 

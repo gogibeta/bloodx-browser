@@ -720,9 +720,10 @@ fn is_js_script_type(stype: str) -> bool {
     t == "text/javascript" || t == "application/javascript" || t == "module" || t == "application/ecmascript" || t == "text/ecmascript"
 }
 
-fn should_fetch_external_scripts(url: str, initial_text_len: u64, raw_html_low: str) -> bool {
+fn should_fetch_external_scripts(url: str, status: u64, initial_text_len: u64, raw_html_low: str) -> bool {
     let ulow = engine.ascii_lower(url)
     if ulow.contains("127.0.0.1") || ulow.contains("localhost") { return true }
+    if status >= 400 && !raw_html_low.contains("awswaf") && !raw_html_low.contains("enablejs") { return false }
     if ulow.contains("creepjs") || ulow.contains("google.com/search") || ulow.contains("google.com/httpservice") { return true }
     if initial_text_len < 1200 { return true }
     if raw_html_low.contains("enablejs") || raw_html_low.contains("id=\"root\"") || raw_html_low.contains("id=\"app\"") { return true }
@@ -1398,7 +1399,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         pre_js_dom_text = init_text.clone()
         let html_low = engine.ascii_lower(out.html)
         last_html_low = html_low.clone()
-        let fetch_ext = should_fetch_external_scripts(out.final_url, init_text.len(), html_low)
+        let fetch_ext = should_fetch_external_scripts(out.final_url, out.status, init_text.len(), html_low)
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
         let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
         let pre_title = engine.context_document_title(s.native_ctx)

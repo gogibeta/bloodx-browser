@@ -7,7 +7,7 @@ Verifies v0.56.0 generic fixes end-to-end against ./bin/bloodx:
   2. RFC 6265 §5.2.2 document.cookie deletion via negative Max-Age (-1) & past Expires (<2026),
      plus cookie ingestion from fill/type input listeners into native cookie jar.
   3. Honest Akamai /splashui/challenge fast-fail in default Auto mode without CDP fallback.
-  4. Bounded SSR-rich (>=1500 chars) script/drain tail + version 0.56.0 doctor check.
+  4. Bounded SSR-rich (>=1500 chars) script/drain tail + version 0.58.0 doctor check.
 """
 import http.server
 import json
@@ -196,7 +196,7 @@ def main():
         assert sr.get("ok") is True and sr.get("text_len", 0) >= 1500 and sr_ms < 2200, (sr, sr_ms)
         doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": home}, timeout=10)
         d = json.loads(doc.stdout)
-        assert d.get("ok") is True and d.get("version") == "0.56.0", d
+        assert d.get("ok") is True and d.get("version") == "0.58.0", d
         print(f"PASS 4: Bounded SSR-rich tail ({sr_ms:.1f}ms) + doctor version 0.56.0")
 
         print("=== v0.56.0 Regressions: 4/4 PASS, 0 FAIL ===")

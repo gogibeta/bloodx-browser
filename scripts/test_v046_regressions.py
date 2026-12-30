@@ -201,7 +201,7 @@ def test_3_fast_fail_bot_wall_skips_v8_spin():
 
 def test_4_version_0460():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15, env=clean_env())
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.56.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.58.0", r.stdout
     print("PASS test_4_version_0460")
 
 
