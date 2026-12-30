@@ -67,6 +67,7 @@ pub struct BrowserSession {
     pub wire_sgss_gen_ms: u64,
     pub wire_sgss_set_ns: u64,
     pub wire_sgss_age_ms: u64,
+    pub js_jit: bool,
 }
 
 fn parse_host_port(env_val: str, def_host: str, def_port: u16) -> (str, u16) {
@@ -155,6 +156,39 @@ fn json_field_scaled_ms(cur: std.json.Cursor, key: str, unit_ms: u64) -> Option<
     .None
 }
 
+fn parse_js_jit_str(raw: str) -> Option<bool> {
+    let v = engine.ascii_lower(raw.trim())
+    if v == "maglev" || v == "1" || v == "true" || v == "on" || v == "yes" { return .Some(true) }
+    if v == "off" || v == "jitless" || v == "0" || v == "false" || v == "no" { return .Some(false) }
+    .None
+}
+
+fn resolve_js_jit_from_config_and_env(cli_cfg: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    // Precedence: default (false / --jitless) < config file < env (BLOODX_JS_JIT / BLOODX_V8_JIT) < CLI
+    let enabled = false
+    let cfg_path = resolve_config_path(cli_cfg)
+    if !cfg_path.is_empty() {
+        let raw_cfg = try { std.sys.Fs.read_text(cfg_path)? } catch { _ => "" }
+        if !raw_cfg.is_empty() {
+            let cur = std.json.Cursor.new(std.bytes.of_str(raw_cfg))
+            let b_v = try { Option<bool>.Some(cur.field("js_jit")?.as_bool()?) } catch { _ => .None }
+            match b_v {
+                .Some(b) => { enabled = b }
+                .None => {
+                    let s_v = try { cur.field("js_jit")?.as_str()? } catch { _ => "" }
+                    if parse_js_jit_str(s_v) is .Some(b) { enabled = b }
+                }
+            }
+        }
+    }
+    let env_v = match std.sys.Env.var("BLOODX_JS_JIT") { .Some(v) => v, .None => "" }
+    if env_v.trim().is_empty() {
+        env_v = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v, .None => "" }
+    }
+    if parse_js_jit_str(env_v) is .Some(b) { enabled = b }
+    enabled
+}
+
 fn apply_freeze_policy_from_config_and_env(mut router: engine.RouterState, cli_cfg: str) needs { std.sys.Env, std.sys.Fs } {
     // Precedence: defaults (auto_freeze=true, auto_freeze_after_tabs=6, auto_freeze_after_minutes=20)
     //   < config file < env vars < CLI flags < runtime MCP set_tab_freeze_policy
@@ -223,6 +257,7 @@ pub fn apply_cli_freeze_flags(mut s: BrowserSession, args: Vec<str>) needs { std
     }
     if !cli_cfg.is_empty() {
         apply_freeze_policy_from_config_and_env(mut s.router, cli_cfg)
+        s.js_jit = resolve_js_jit_from_config_and_env(cli_cfg)
     }
     let af = s.router.auto_freeze
     let after_tabs = s.router.auto_freeze_after_tabs
@@ -266,6 +301,16 @@ pub fn apply_cli_freeze_flags(mut s: BrowserSession, args: Vec<str>) needs { std
                 after_ms = ms_s
                 after_mins = ms_s / 60000
             }
+        } else if a == "--js-jit" {
+            if i + 1 < args.len() && parse_js_jit_str(args[i + 1]) is .Some(b) {
+                s.js_jit = b
+            } else {
+                s.js_jit = true
+            }
+        } else if a == "--no-js-jit" || a == "--jitless" {
+            s.js_jit = false
+        } else if a.starts_with("--js-jit=") {
+            if parse_js_jit_str(a[9..a.len()].clone()) is .Some(b) { s.js_jit = b }
         }
         continue(i + 1)
     }
@@ -281,7 +326,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.58.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.59.0"
     }
     // Optional external CDP fallback endpoint. BLOODX_CDP_FALLBACK is the
     // canonical name; BLOODX_STEALTH_CDP / BLOODX_TIER3_CDP are aliases and
@@ -383,6 +428,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         wire_sgss_gen_ms: 0,
         wire_sgss_set_ns: 0,
         wire_sgss_age_ms: 0,
+        js_jit: resolve_js_jit_from_config_and_env(""),
     }
 }
 
@@ -436,7 +482,7 @@ pub fn pending_failure_json(s: BrowserSession, detail: str) -> str {
 }
 
 pub fn switch_result_json(s: BrowserSession) -> str {
-    "{\"ok\":true,\"mode\":${std.json.encode(s.router.mode)},\"path\":${cdp.json_quote(path_label(s.client_tier))},\"tier\":${std.json.encode(s.client_tier)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)}}"
+    "{\"ok\":true,\"mode\":${std.json.encode(s.router.mode)},\"path\":${cdp.json_quote(path_label(s.client_tier))},\"tier\":${std.json.encode(s.client_tier)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"last_escalation\":${cdp.json_quote(s.last_escalation)}}"
 }
 
 pub fn goto_result_json(s: BrowserSession, report: engine.ChallengeReport, elapsed_ms: u64, needs_fallback: bool, fallback_reason: str, ctx_id: str) -> str {
@@ -635,7 +681,7 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("unfreeze_tab", "Unfreeze and reload a frozen tab, restoring retained metadata/session", "\"tab_id\":{\"type\":\"integer\"}"),
         tool_def("pin_tab", "Pin a tab to exempt it from auto-freeze", "\"tab_id\":{\"type\":\"integer\"}"),
         tool_def("unpin_tab", "Unpin a tab to re-enable auto-freeze eligibility", "\"tab_id\":{\"type\":\"integer\"}"),
-        tool_def("switch_engine", "Switch mode (auto | native | fallback): native = BloodX engine only, fallback = external CDP only", "\"mode\":{\"type\":\"string\"}"),
+        tool_def("switch_engine", "Switch mode (auto | native | fallback) and optional opt-in Maglev JS JIT (js_jit: off | maglev, default off)", "\"mode\":{\"type\":\"string\"},\"js_jit\":{\"type\":\"string\"}"),
         tool_def("cookies", "Get cookies via CDP Network.getCookies", ""),
         tool_def("import_cookies", "Set cookie via CDP Network.setCookie", "\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\"}"),
         tool_def("export_storage_state", "Export live cookies + localStorage via CDP", ""),
@@ -1190,7 +1236,7 @@ pub fn dispatch_live_tool(
         let tz_applied = live_tz == s.profile.timezone
         let cores_match = live_cores != 0 && live_cores == s.profile.hardware_concurrency
         let gaps = engine.coherence_gaps(s.profile, live_cores, live_voices, live_fonts, live_platform, live_webdriver)
-        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.58.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+        return "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.59.0\",\"path\":\"cdp_fallback\",\"engine\":\"bloodx-native+cdp-fallback\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":${std.json.encode(s.router.mode)},\"fallback_configured\":${if s.fallback_configured { "true" } else { "false" }},\"cdp_connected\":true,\"cdp_session_id\":${cdp.json_quote(client.session_id)},\"isolated_context\":${cdp.json_quote(client.browser_context_id)},\"cdp_calls_ok\":${std.text.show(client.calls_ok)},\"cdp_calls_err\":${std.text.show(client.calls_err)},\"cdp_events_buffered\":${std.text.show(client.events.len())},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"identity_ua_applied\":${if ua_applied { "true" } else { "false" }},\"live_user_agent\":${cdp.json_quote(live_ua)},\"live_platform\":${cdp.json_quote(live_platform)},\"live_webdriver\":${if live_webdriver { "true" } else { "false" }},\"live_screen\":${cdp.json_quote(live_screen)},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"live_cores\":${std.text.show(live_cores)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"live_voices\":${std.text.show(live_voices)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"live_fonts_detected\":${std.text.show(live_fonts)},\"identity_gaps\":${cdp.json_quote(gaps)},\"timezone\":${cdp.json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"tz_applied\":${if tz_applied { "true" } else { "false" }},\"last_escalation\":${cdp.json_quote(s.last_escalation)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
     }
     if name == "console_logs" {
         let logs: Vec<str> = []
@@ -1374,7 +1420,7 @@ pub fn handle_mcp_frame(
     if method.starts_with("notifications/") { return "" }
 
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.58.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.59.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"

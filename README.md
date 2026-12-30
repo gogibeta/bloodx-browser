@@ -6,7 +6,7 @@
 [![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
 [![MCP tools](https://img.shields.io/badge/MCP-83%20tools-green)](#mcp)
 [![Binary](https://img.shields.io/badge/binary-9.8%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.7%20MB-brightgreen)](#numbers)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~4.5%20MB-brightgreen)](#numbers)
 
 [Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
 
@@ -26,10 +26,10 @@ interaction), a
 native-first controller with an optional external CDP fallback, and an MCP
 server with 83 tools over stdio or multi-session HTTP.
 
-- **Standalone native engine:** 9.8 MB Linux x86-64 binary, ~4.6 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
+- **Standalone native engine:** 9.8 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero Chromium required for HTTPS/gzip
   fetching, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast on light and static pages:** native HTTPS fetch + extraction with a
-  364 ms median across the 40-site suite (35 PASS / 1 PARTIAL / 4 FAIL, zero environment variables; rerun 35/1/4, median 325 ms); local extraction of 12,000 rows in ~4 ms.
+  346 ms median across the 40-site suite (35 PASS / 1 PARTIAL / 4 FAIL, zero environment variables; rerun 35/1/4, median 338 ms); local extraction of 12,000 rows in ~4 ms.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -291,21 +291,22 @@ Measured on Linux x86-64, native engine only, zero Chromium:
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,841,048 B (9.8 MB) |
-| Idle RAM (PSS) | 4,576–4,595 KB (~4.6 MB) zero-env `doctor`; 12k-row `bench` 4/4 ms; 40-site suite-end ~22,225–22,256 KB (conditional `malloc_trim`) |
+| Binary | 9,849,240 B (9.8 MB) |
+| Idle RAM (PSS) | 4,392–4,588 KB (~4.5 MB) zero-env `doctor`; 12k-row `bench` 4/4 ms; 40-site suite PSS 21,925–22,294 KB (conditional `malloc_trim`) |
 | MCP tools | 83 |
-| Native 40-site suite (zero env vars) | 35 PASS / 1 PARTIAL / 4 FAIL, median 364 ms, p95 4,643 ms, 40/40 native, 0 CDP fallback (rerun: 35/1/4, median 325 ms, p95 4,533 ms) |
-| DOM/React-style JS fixture | DOM 2.41×, React-style 1.96×, selector 2.91×, layout 1.92× vs v0.56 (local fixture medians; js_core flat, jitless) |
-| 20 Wikipedia tabs | 20/20 listed and switchable (first tab reloads from freeze, last resident), 6 resident / 14 frozen, 49.65 MB PSS after opening all 20, 42.55 MB final, 3.91 s total; 100 local tabs listed 100/100, 6 resident / 94 frozen, 10.23 MB PSS |
-| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run: fresh-profile direct 1/3 SERP, homepage form via MCP 0/3, Enter-key `/sorry`, warm homepage→direct `/sorry`, same-profile repeat 0/4 `/sorry`, legacy-TLS diagnostic `/sorry`; TLS 1.3 PSK session resumption verified live) |
-| CreepJS | 36,171 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
+| Native 40-site suite (zero env vars, jitless default) | 35 PASS / 1 PARTIAL / 4 FAIL, median 346 ms, p95 4,570 ms, 40/40 native, 0 CDP fallback (rerun: 35/1/4, median 338 ms, p95 4,562 ms) |
+| Optional Maglev JS JIT (opt-in, experimental) | Suite 35/1/4, median 314 ms, p95 1,267 ms; 9-category fixture vs jitless: loops 214×, objects 34×, arrays 11×, React-style 5.7×, pipelines 3×, strings 2.6×, regex 2.3×, DOM 1.2×, JSON 1.0×. **Warning: standalone YouTube fetch crashes (rc=101 trap, 3/3) under Maglev — keep it opt-in/experimental, never default, until crash isolation exists** |
+| DOM/React-style JS fixture (jitless) | DOM 2.41×, React-style 1.96×, selector 2.91×, layout 1.92× vs v0.56 (local fixture medians, flat in v0.59) |
+| 20 Wikipedia tabs | 20/20 listed and switchable (first tab reloads from freeze, last resident), 6 resident / 14 frozen, 48.55 MB PSS after opening all 20, 42.40 MB final, 3.93 s total; 100 local tabs listed 100/100, 6 resident / 94 frozen, 10.03 MB PSS |
+| Google Search | SearchGuard completes with 5 cookies incl. `SG_SS` over the pooled Chrome-cohort H2 connection, then intermittent SERP vs `/sorry` 429 (latest live run: fresh-profile direct 0/3, homepage form via MCP 0/3, Enter-key `/sorry`, same-profile repeat 0/4 `/sorry` in both jitless and Maglev modes; TLS 1.3 PSK session resumption verified live) |
+| CreepJS | 36,219 chars live zero-env extracted text (0% like headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Tests | 87 Blood unit + 976 integration + 83/83 MCP + 10/10 agentic + 8/8 v0.15 + 5/5 v0.16 + 5/5 v0.17 + 3/3 v0.18 + 3/3 v0.19 + 4/4 v0.20 + 4/4 v0.21 + 4/4 v0.22 + 4/4 v0.23 + 4/4 v0.24 + 4/4 v0.25 + 4/4 v0.26 + 4/4 v0.27 + 4/4 v0.28 + 4/4 v0.29 + 4/4 v0.30 + 4/4 v0.31 + 4/4 v0.32 + 4/4 v0.33 + 4/4 v0.34 + 4/4 v0.35 + 4/4 v0.36 + 4/4 v0.37 + 4/4 v0.38 + 4/4 v0.39 + 4/4 v0.40 + 4/4 v0.41 + 4/4 v0.42 + 4/4 v0.43 + 4/4 v0.44 + 4/4 v0.45 + 4/4 v0.46 + 4/4 v0.47 + 4/4 v0.48 + 4/4 v0.49 + 4/4 v0.50 + 4/4 v0.51 + 4/4 v0.52 + 4/4 v0.53 + 5/5 v0.54 + 4/4 v0.55 + 4/4 v0.56 + 2/2 v0.57 + 2/2 v0.58 regressions (1,323 counted + 10 agentic + headless/headed + 115 static, 0 failed) |
+| Tests | 87 Blood unit + 976 integration + 83/83 MCP stdio + 83/83 MCP HTTP + 10/10 agentic + 45 regression files v0.15–v0.59 + 115 static, 0 failed |
 
 ## Current limits
 
 - **JavaScript scope:** page JS runs on the in-process
-  [`v8-blood`](https://github.com/yvescomputer/v8-blood) backend (`--jitless`;
+  [`v8-blood`](https://github.com/yvescomputer/v8-blood) backend (`--jitless` by default; opt-in Maglev is experimental — see the crash warning above;
   see `V8BRIDGE.md`) behind the BloodX DOM/Web API layer. Heavy bundled
   apps may still need the optional CDP fallback.
 - **TLS & HTTP/2:** live native HTTPS uses a pure-Blood Chrome-cohort TLS 1.3
@@ -378,12 +379,35 @@ bloodx-browser/
     └── run_simulations.py      # 1,250-run native simulation & integration suite
 ```
 
+## Optional Maglev JS JIT (`--js-jit`) & v0.59.0 Benchmarks
+
+BloodX defaults to `--jitless` (`js_jit: "off"`) to minimize JIT attack surface while preserving `caps: []` in `engine/package.blood`. You can opt into `v8-blood`'s already-linked Maglev tier (designed strict-`W^X`: `PROT_NONE -> PROT_RW -> PROT_RX`, never `RWX`; `doctor` reports `js_jit_wx: true`):
+
+- **Precedence**: `CLI (--js-jit=maglev|off | --no-js-jit) > env (BLOODX_JS_JIT=maglev|off, alias BLOODX_V8_JIT=1) > config ({"js_jit":"maglev"}) > default (off)`.
+- **MCP**: `switch_engine` accepts optional `{"js_jit":"maglev"|"off"}` (83 tools unchanged); `doctor` reports `js_jit` and `js_jit_wx: true`.
+- **Example**: `bloodx fetch https://example.com --js-jit=maglev` or `BLOODX_JS_JIT=maglev bloodx mcp`.
+- **⚠️ Experimental warning:** Maglev is opt-in only and must stay that way for now — standalone YouTube fetch crashes reproducibly under Maglev (rc=101 trap, 3/3, fresh profiles), even though the full 40-site suite, CreepJS, and benchmarks complete. Crash isolation / fallback-to-jitless on trap does not exist yet. The jitless default is unaffected.
+
+Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_regressions.py`, µs):
+
+| Category | Jitless med / p95 budget | Maglev med / p95 budget |
+|---|---:|---:|
+| `loops` | 120,000 / 180,000 | 3,000 / 15,000 |
+| `arrays` | 40,000 / 60,000 | 8,000 / 20,000 |
+| `objects` | 35,000 / 55,000 | 4,000 / 15,000 |
+| `strings` | 30,000 / 45,000 | 15,000 / 25,000 |
+| `regex` | 20,000 / 35,000 | 12,000 / 20,000 |
+| `json` | 10,000 / 20,000 | 8,000 / 18,000 |
+| `pipelines` | 10,000 / 20,000 | 5,000 / 12,000 |
+| `dom` | 35,000 / 75,000 | 20,000 / 45,000 |
+| `react` | 40,000 / 70,000 | 18,000 / 65,000 |
+
 ## Testing
 
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 87 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, 177 regression checks
+./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, regression files v0.15–v0.59
 ```
 
 ## License

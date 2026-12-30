@@ -222,7 +222,7 @@ def test_4_timers_perf_beacons_and_version():
     finally:
         srv.shutdown()
     rc, vout, _ = run_bloodx("doctor")
-    assert rc == 0 and json.loads(vout).get("version") == "0.58.0", vout
+    assert rc == 0 and json.loads(vout).get("version") == "0.59.0", vout
 
 
 def main():

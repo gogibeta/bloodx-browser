@@ -65,3 +65,4 @@ python3 scripts/test_v055_regressions.py
 python3 scripts/test_v056_regressions.py
 python3 scripts/test_v057_regressions.py
 python3 scripts/test_v058_regressions.py
+python3 scripts/test_v059_regressions.py

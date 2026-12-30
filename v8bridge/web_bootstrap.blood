@@ -207,10 +207,10 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   }
 
   class EventTarget {
-    constructor() { this.__listeners = Object.create(null); }
+    constructor() {}
     addEventListener(type, fn, opts) {
       if (typeof fn !== "function" && !(fn && typeof fn.handleEvent === "function")) return;
-      if (!this.__listeners) this.__listeners = Object.create(null);
+      if (!this.__listeners) Object.defineProperty(this, "__listeners", { value: Object.create(null), writable: true, configurable: true, enumerable: false });
       if (!this.__listeners[type]) this.__listeners[type] = [];
       if (this.__listeners[type].some(e => e.fn === fn)) return;
       this.__listeners[type].push({ fn, once: !!(opts && typeof opts === "object" && opts.once) });
@@ -1001,28 +1001,28 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       return out;
     }
     getBoundingClientRect() {
-      const st = this._attrs && this._attrs.style ? String(this._attrs.style) : "";
-      const so = this._style;
-      const parseStyle = (prop) => {
-        if (so && so[prop] !== undefined && so[prop] !== "") return String(so[prop]);
-        if (!st) return "";
-        const re = __rectStyleRe[prop];
-        const m = re ? re.exec(st) : null;
-        return m ? m[1].trim() : "";
-      };
       const tg = this.tagName || "";
-      if (parseStyle("display").toLowerCase() === "none" || this.hidden || tg === "HEAD" || tg === "SCRIPT" || tg === "STYLE" || tg === "META" || tg === "LINK" || tg === "TITLE" || tg === "NOSCRIPT" || tg === "TEMPLATE") {
+      if (this.hidden || tg === "HEAD" || tg === "SCRIPT" || tg === "STYLE" || tg === "META" || tg === "LINK" || tg === "TITLE" || tg === "NOSCRIPT" || tg === "TEMPLATE") {
         return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
       }
-      const px = (v, fb) => { const n = parseFloat(v); return isFinite(n) ? n : fb; };
+      const st = this._attrs && this._attrs.style ? String(this._attrs.style) : "";
+      const so = this._style;
       const txtLen = (this._text || "").length;
       const isInline = tg === "SPAN" || tg === "A" || tg === "EM" || tg === "STRONG" || tg === "B" || tg === "I" || tg === "SMALL" || tg === "LABEL" || tg === "CODE";
       const estW = (tg === "HTML" || tg === "BODY") ? (__cfg.innerW || 1920) : (isInline ? Math.max(8, Math.min(960, Math.round(txtLen * 7.5))) : (this.offsetWidth || 120));
       const estH = (tg === "HTML" || tg === "BODY") ? (__cfg.innerH || 963) : (isInline ? 19 : (this.offsetHeight || Math.max(24, Math.ceil((txtLen || 1) / 80) * 20)));
-      const w = px(parseStyle("width"), estW);
-      const h = px(parseStyle("height"), estH);
-      const l = px(parseStyle("left"), 0);
-      const t = px(parseStyle("top"), 0);
+      if (!st && !so) {
+        return { x: 0, y: 0, left: 0, top: 0, right: estW, bottom: estH, width: estW, height: estH };
+      }
+      let disp = (so && so.display) ? String(so.display) : "";
+      if (!disp && st) { const m = __rectStyleRe.display.exec(st); if (m) disp = m[1].trim(); }
+      if (disp && disp.toLowerCase() === "none") return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      let sw = (so && so.width) ? String(so.width) : ""; if (!sw && st) { const m = __rectStyleRe.width.exec(st); if (m) sw = m[1].trim(); }
+      let sh = (so && so.height) ? String(so.height) : ""; if (!sh && st) { const m = __rectStyleRe.height.exec(st); if (m) sh = m[1].trim(); }
+      let sl = (so && so.left) ? String(so.left) : ""; if (!sl && st) { const m = __rectStyleRe.left.exec(st); if (m) sl = m[1].trim(); }
+      let stp = (so && so.top) ? String(so.top) : ""; if (!stp && st) { const m = __rectStyleRe.top.exec(st); if (m) stp = m[1].trim(); }
+      const nw = parseFloat(sw), nh = parseFloat(sh), nl = parseFloat(sl), nt = parseFloat(stp);
+      const w = isFinite(nw) ? nw : estW, h = isFinite(nh) ? nh : estH, l = isFinite(nl) ? nl : 0, t = isFinite(nt) ? nt : 0;
       return { x: l, y: t, left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
     }
     getClientRects() { return [this.getBoundingClientRect()]; }
@@ -1369,6 +1369,13 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         idoc.documentElement = ihtml;
         idoc.head = ihead;
         idoc.body = ibody;
+        if (this.hasAttribute("sandbox")) {
+          const sb = String(this.getAttribute("sandbox") || "").toLowerCase().split(/\\s+/);
+          if (sb.indexOf("allow-same-origin") < 0) {
+            const deny = () => { throw new DOMException("Failed to access 'cookie' on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.", "SecurityError"); };
+            Object.defineProperty(idoc, "cookie", { get: deny, set: deny, configurable: true });
+          }
+        }
         this._contentDoc = idoc;
       }
       return this._contentDoc;
@@ -1830,6 +1837,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     visibilityState: "visible",
     hidden: false,
     compatMode: "CSS1Compat",
+    contentType: "text/html",
+    timeline: { get currentTime() { return performance.now(); } },
     implementation: {
       createHTMLDocument(title) {
         const d = Object.create(document);
@@ -2171,6 +2180,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   };
   const __navStorage = { estimate() { return Promise.resolve({ quota: 1073741824, usage: 0 }); } };
   const __navMedia = { enumerateDevices() { return Promise.resolve([]); } };
+  const __navUserAct = Object.freeze({ hasBeenActive: false, isActive: false });
+  const __navClip = { readText() { return Promise.resolve(""); }, writeText() { return Promise.resolve(); }, read() { return Promise.resolve([]); }, write() { return Promise.resolve(); } };
   const __navSw = {
     controller: null,
     ready: new Promise(() => {}),
@@ -2207,7 +2218,9 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     permissions: () => __navPerms,
     storage: () => __navStorage,
     mediaDevices: () => __navMedia,
-    serviceWorker: () => __navSw
+    serviceWorker: () => __navSw,
+    userActivation: () => __navUserAct,
+    clipboard: () => __navClip
   }, {
     getBattery() { return Promise.resolve({ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 }); },
     sendBeacon(url, data) {
@@ -2338,15 +2351,18 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const __navStartEpoch = __epochT0 - __navPreMs;
   let __lastPerfNow = __navPreMs;
   const __perfEntries = [];
+  const __isHttps = location.protocol === "https:";
+  const __estDec = Math.max(512, (__cfg.elements ? __cfg.elements.length * 140 : 0) + (__cfg.title ? __cfg.title.length : 0));
+  const __estEnc = Math.max(256, Math.round(__estDec * 0.32));
   const __navEntry = {
     name: location.href, entryType: "navigation", startTime: 0, duration: 0,
-    initiatorType: "navigation", nextHopProtocol: "h2",
+    initiatorType: "navigation", nextHopProtocol: __isHttps ? "h2" : "http/1.1",
     redirectStart: 0, redirectEnd: 0, fetchStart: 0.8, domainLookupStart: 1.2, domainLookupEnd: 6.4,
-    connectStart: 6.4, secureConnectionStart: 12.1, connectEnd: 21.5,
+    connectStart: 6.4, secureConnectionStart: __isHttps ? 12.1 : 0, connectEnd: 21.5,
     requestStart: 21.8, responseStart: 36.4, responseEnd: 42.6,
     domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0,
     domComplete: 0, loadEventStart: 0, loadEventEnd: 0,
-    type: "navigate", redirectCount: 0, transferSize: 18420, encodedBodySize: 18120, decodedBodySize: 64200
+    type: "navigate", redirectCount: 0, transferSize: __estEnc + 300, encodedBodySize: __estEnc, decodedBodySize: __estDec
   };
   const __paintEntries = [
     { name: "first-paint", entryType: "paint", startTime: 43.2, duration: 0 },
@@ -2355,7 +2371,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
   const __perfTiming = {
     navigationStart: __navStartEpoch, fetchStart: __navStartEpoch + 1,
     domainLookupStart: __navStartEpoch + 1, domainLookupEnd: __navStartEpoch + 6,
-    connectStart: __navStartEpoch + 6, secureConnectionStart: __navStartEpoch + 12, connectEnd: __navStartEpoch + 22,
+    connectStart: __navStartEpoch + 6, secureConnectionStart: __isHttps ? (__navStartEpoch + 12) : 0, connectEnd: __navStartEpoch + 22,
     requestStart: __navStartEpoch + 22, responseStart: __navStartEpoch + 36, responseEnd: __navStartEpoch + 43,
     domLoading: __navStartEpoch + 44, domInteractive: 0,
     domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0,
@@ -3722,7 +3738,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     HTMLModElement: HTMLElement, HTMLTimeElement: HTMLElement, HTMLDataElement: HTMLElement, HTMLMenuElement: HTMLElement,
     ContentIndex: (function(){ function ContentIndex(){} ContentIndex.prototype.getAll = function(){ return Promise.resolve([]); }; ContentIndex.prototype.add = function(){ return Promise.resolve(); }; ContentIndex.prototype.delete = function(){ return Promise.resolve(); }; return ContentIndex; })(),
     ServiceWorkerRegistration: (function(){ function ServiceWorkerRegistration(){ this.index = new (globalThis.ContentIndex || Object)(); } Object.defineProperty(ServiceWorkerRegistration.prototype, "index", { get(){ if (!this._ci) this._ci = new (globalThis.ContentIndex || Object)(); return this._ci; }, enumerable: true, configurable: true }); return ServiceWorkerRegistration; })(),
-    SVGElement: Element, PluginArray, MimeTypeArray, Crypto, SubtleCrypto, Performance, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; return HTMLDocument; })(), Navigator, Screen, History, Location,
+    SVGElement: Element, PluginArray, MimeTypeArray, Crypto, SubtleCrypto, Performance, Window: (function(){ function Window(){} Window.prototype = Object.create(EventTarget.prototype); Window.prototype.constructor = Window; return Window; })(), Document: (function(){ function Document(){} Document.prototype = Object.create(Node.prototype); Document.prototype.constructor = Document; Document.prototype[Symbol.toStringTag] = "Document"; return Document; })(), HTMLDocument: (function(){ function HTMLDocument(){} HTMLDocument.prototype = Object.create(Node.prototype); HTMLDocument.prototype.constructor = HTMLDocument; HTMLDocument.prototype[Symbol.toStringTag] = "HTMLDocument"; return HTMLDocument; })(), Navigator, Screen, History, Location,
     URL, URLSearchParams, atob, btoa,
     AudioBuffer, BaseAudioContext, AnalyserNode, DynamicsCompressorNode, OscillatorNode, GainNode, BiquadFilterNode, OfflineAudioContext, webkitOfflineAudioContext: OfflineAudioContext, AudioContext, webkitAudioContext: AudioContext, Path2D,
     MutationObserver, IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
@@ -3980,7 +3996,28 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
     return "1";
   };
 
-  try { Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
+  try { Object.setPrototypeOf(globalThis.HTMLDocument.prototype, globalThis.Document.prototype); Object.setPrototypeOf(document, globalThis.HTMLDocument.prototype); } catch (_) {}
+  if (typeof globalThis.structuredClone !== "function") {
+    globalThis.structuredClone = function structuredClone(val) {
+      const seen = new WeakMap();
+      const cl = (v) => {
+        if (v === null || typeof v !== "object") return v;
+        if (seen.has(v)) return seen.get(v);
+        if (v instanceof Date) return new Date(v.getTime());
+        if (v instanceof RegExp) return new RegExp(v.source, v.flags);
+        if (v instanceof ArrayBuffer) return v.slice(0);
+        if (ArrayBuffer.isView(v)) return new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+        if (v instanceof Map) { const m = new Map(); seen.set(v, m); v.forEach((mv, mk) => m.set(cl(mk), cl(mv))); return m; }
+        if (v instanceof Set) { const s = new Set(); seen.set(v, s); v.forEach((sv) => s.add(cl(sv))); return s; }
+        if (Array.isArray(v)) { const a = []; seen.set(v, a); for (let i = 0; i < v.length; i++) a[i] = cl(v[i]); return a; }
+        const o = {}; seen.set(v, o); for (const k of Object.keys(v)) o[k] = cl(v[k]); return o;
+      };
+      return cl(val);
+    };
+  }
+  if (typeof globalThis.reportError !== "function") {
+    globalThis.reportError = function reportError(err) { try { window.dispatchEvent(new ErrorEvent("error", { error: err, message: err && err.message ? String(err.message) : String(err) })); } catch (_) {} };
+  }
   for (const [fn, nm] of [
     [performance.now, "now"], [performance.mark, "mark"], [performance.measure, "measure"],
     [performance.clearMarks, "clearMarks"], [performance.clearMeasures, "clearMeasures"],

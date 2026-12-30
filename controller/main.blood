@@ -104,6 +104,7 @@ pub fn main() fails { std.sys.IoError } {
             run_mcp_http_server_with_args(port, args)?
         } else if cmd == "fetch" && args.len() >= 2 {
             let s = session_new()
+            apply_cli_freeze_flags(mut s, args)
             let url = args[1]
             let dump_fmt = engine.ascii_lower(parse_str_flag(args, "--dump", "markdown"))
             let nav_out = run_one_shot_nav(mut s, url)
@@ -122,6 +123,7 @@ pub fn main() fails { std.sys.IoError } {
             std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
         } else if cmd == "agent" && args.len() >= 2 {
             let s = session_new()
+            apply_cli_freeze_flags(mut s, args)
             let task = args[1]
             let url = parse_str_flag(args, "--url", "")
             let max_s_str = parse_str_flag(args, "--max-steps", "4")
@@ -143,6 +145,7 @@ pub fn main() fails { std.sys.IoError } {
             run_site_suite(lim)?
         } else if cmd == "goto" && args.len() >= 2 {
             let s = session_new()
+            apply_cli_freeze_flags(mut s, args)
             let out = run_one_shot_nav(mut s, args[1])
             let line = "$out\n"
             std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
@@ -157,10 +160,10 @@ pub fn main() fails { std.sys.IoError } {
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.58.0 (83 MCP tools, native Blood engine + optional CDP fallback)\n"
+            let v = "bloodx 0.59.0 (83 MCP tools, native Blood engine + optional CDP fallback)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.58.0 — usage: mcp [--port N] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.59.0 — usage: mcp [--port N] [--js-jit=off|maglev] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
       }

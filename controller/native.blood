@@ -1105,7 +1105,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
         }
         let nav_parts = engine.parse_url(doc.url)
         let ck = engine.jar_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
-        match v8bridge.v8_session_new(doc, s.profile, ck, false, 5000) {
+        match v8bridge.v8_session_new(doc, s.profile, ck, s.js_jit, 5000) {
             .Ok(ns) => { s.v8_sess = .Some(ns) }
             .Err(e) => return v8bridge.V8EvalResult { ok: false, value: "", error: e, terminated: false }
         }
@@ -1241,6 +1241,12 @@ fn native_run_v8blood_page(
             }
         }
         continue(ti + 1)
+    }
+    // HTML5 §13.2.7 / Servo / Moli: transition readyState to 'interactive' before executing <script defer>
+    if deferred_codes.len() > 0 {
+        let _ = v8bridge.v8_session_run_script(mut sess,
+            "try{if(document.readyState==='loading'){document.readyState='interactive';const __st=globalThis.__bx_internal_state;__st&&__st.markLifecycle&&__st.markLifecycle('interactive');document.dispatchEvent(new Event('readystatechange'));}}catch(_){}",
+            "bloodx:interactive.js", false)
     }
     loop (di: u64 = 0) {
         if di >= deferred_codes.len() { break }
@@ -1401,7 +1407,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         last_html_low = html_low.clone()
         let fetch_ext = should_fetch_external_scripts(out.final_url, out.status, init_text.len(), html_low)
         let js_trace = match std.sys.Env.var("BLOODX_JS_TRACE") { .Some(v) => v == "1" || v == "true", .None => false }
-        let v8_jit = match std.sys.Env.var("BLOODX_V8_JIT") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
+        let v8_jit = s.js_jit
         let pre_title = engine.context_document_title(s.native_ctx)
         let pre_ch = engine.classify_page_with_low(out.final_url, out.status, pre_title, init_text, html_low)
         let skip_v8_wall = (pre_ch.fast_fail && pre_ch.kind != engine.ChallengeKind.AwsWaf) || ((s.router.mode == engine.EngineMode.NativeOnly || !s.fallback_configured) && pre_ch.kind == engine.ChallengeKind.Akamai)
@@ -1811,7 +1817,9 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
         let m = engine.ascii_lower(cur_str(args, "mode"))
         if m == "native" || m == "native_only" { s.router.mode = engine.EngineMode.NativeOnly }
         else if m == "fallback" || m == "fallback_only" || m == "stealth" { s.router.mode = engine.EngineMode.FallbackOnly }
-        else { s.router.mode = engine.EngineMode.Auto }
+        else if !m.is_empty() { s.router.mode = engine.EngineMode.Auto }
+        let jj = cur_str(args, "js_jit")
+        if parse_js_jit_str(jj) is .Some(jb) { s.js_jit = jb }
         if s.router.mode == engine.EngineMode.FallbackOnly && s.client_tier != engine.ActiveTier.CdpFallback {
             request_switch(mut s, engine.ActiveTier.CdpFallback, s.current_url.clone(), "switch_engine fallback: connect optional cdp fallback", "", "__switch__", "")
         }
