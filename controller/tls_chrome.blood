@@ -8,7 +8,7 @@ namespace controller
 
 pub struct ChromeTlsHttpResult {
     pub ok: bool
-    pub fallback_to_legacy: bool
+    pub use_legacy_http: bool
     pub status: u64
     pub headers_raw: str
     pub body: std.bytes.Bytes
@@ -116,7 +116,7 @@ fn h2_pool_put(mut pool: Vec<H2PooledConn>, conn: H2PooledConn) needs { std.sys.
 fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
     ChromeTlsHttpResult {
         ok: false,
-        fallback_to_legacy: fb,
+        use_legacy_http: fb,
         status: 0,
         headers_raw: "",
         body: std.bytes.Bytes.with_capacity(0),
@@ -1118,7 +1118,7 @@ ${hl}"; h2_hdr_parsed = true }
         std.sys.Net.close_quiet(move fd)
         if !h2_hdr_parsed || h2_status == 0 { return tls_fail("CHROME_TLS12_H2_EMPTY", "no HTTP/2 response over TLS 1.2", true) }
         return ChromeTlsHttpResult {
-            ok: true, fallback_to_legacy: false, status: h2_status, headers_raw: h2_hs, body: h2_body,
+            ok: true, use_legacy_http: false, status: h2_status, headers_raw: h2_hs, body: h2_body,
             content_type: h2_ct, content_encoding: h2_ce, location: h2_loc, set_cookies: h2_cookies,
             cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: false, stream_id: 1, psk_status: "none", tickets_saved: 0,
         }
@@ -1210,7 +1210,7 @@ ${body}"
     loop (i: u64 = hdr_end) { if i >= pv.len() { break }; raw_body.push_byte(pv[i]); continue(i + 1) }
     let final_body = if is_chunked { dechunk_bytes(raw_body.view_of()) } else { raw_body }
     ChromeTlsHttpResult {
-        ok: true, fallback_to_legacy: false, status: status_code, headers_raw: hs, body: final_body,
+        ok: true, use_legacy_http: false, status: status_code, headers_raw: hs, body: final_body,
         content_type: ct_val, content_encoding: ce_val, location: loc_val, set_cookies: set_cookies,
         cipher_hex: cipher_hex.clone(), ja3_hash: ja3_hash.clone(), ja4: t12_ja4.clone(), alpn: negotiated_alpn.clone(), err_code: "", err_detail: "", reused: false, stream_id: 0, psk_status: "none", tickets_saved: 0,
     }
@@ -1442,7 +1442,7 @@ ${hdr_lines}"
     }
     ChromeTlsHttpResult {
         ok: true,
-        fallback_to_legacy: false,
+        use_legacy_http: false,
         status: h2_status,
         headers_raw: h2_hs,
         body: h2_body,
@@ -1544,6 +1544,10 @@ fn chrome_https_request_impl(
         ips.push(lit_ip)
     } else {
         let addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
+        if addrs.is_empty() {
+            // Bounded single DNS retry (#22/#308) before reporting honest dns_failed
+            addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
+        }
         loop (ai: u64 = 0) {
             if ai >= addrs.len() || ips.len() >= 4 { break }
             let parsed = engine.ipv4_to_u32(addrs[ai])
@@ -1551,7 +1555,7 @@ fn chrome_https_request_impl(
             continue(ai + 1)
         }
         if ips.is_empty() {
-            return tls_fail("CHROME_TLS_DNS", "no IPv4 address resolved for ${host}", true)
+            return tls_fail("NATIVE_DNS_FAILED", "dns_failed: no IPv4 address resolved for ${host}", false)
         }
     }
     let ip_u32 = ips[0]
@@ -1576,7 +1580,7 @@ fn chrome_https_request_impl(
     let pub_vec: Vec<u8> = []
     loop (i: u64 = 0) { if i >= 32 { break }; pub_vec.push(pub_arr[i]); continue(i + 1) }
 
-    // 3. Build Chrome-cohort ClientHello with HONEST h2,http/1.1 ALPN (native HTTP/2 + HTTP/1.1 fallback)
+    // 3. Build Chrome-cohort ClientHello with HONEST h2,http/1.1 ALPN (native HTTP/2 + HTTP/1.1)
     let sni = if engine.ipv4_to_u32(host) == 0 { host.clone() } else { "" }
     let ch_rec = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_vec.view_of(), grease_seed, true)
     let now_ms_ch = (std.sys.Clock.wall().ns.to_u64() / 1_000_000)
@@ -2153,7 +2157,7 @@ fn chrome_https_request_impl(
 
     ChromeTlsHttpResult {
         ok: true,
-        fallback_to_legacy: false,
+        use_legacy_http: false,
         status: status_code,
         headers_raw: hs,
         body: final_body,
@@ -2288,5 +2292,5 @@ pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std
         connect_err = "pass IPv4 address for direct raw TCP wire probe (e.g. 127.0.0.1)"
     }
 
-    "{\"ok\":true,\"wired_live_https\":true,\"host\":${cdp.json_quote(host)},\"port\":${std.text.show(port)},\"sni\":${cdp.json_quote(sni)},\"connected\":${if connected { "true" } else { "false" }},\"connect_err\":${cdp.json_quote(connect_err)},\"server_hello_bytes\":${std.text.show(server_hello_bytes)},\"server_tls_ver\":${cdp.json_quote(server_tls_ver)},\"server_cipher\":${cdp.json_quote(server_cipher_hex)},\"h2_preface_bytes\":${std.text.show(h2_pref.len())},\"h2_akamai_fp\":\"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p\",\"http_client_h2_supported\":true,\"client_hello\":${std.json.encode(fp)}}"
+    "{\"ok\":true,\"wired_live_https\":true,\"host\":${json_quote(host)},\"port\":${std.text.show(port)},\"sni\":${json_quote(sni)},\"connected\":${if connected { "true" } else { "false" }},\"connect_err\":${json_quote(connect_err)},\"server_hello_bytes\":${std.text.show(server_hello_bytes)},\"server_tls_ver\":${json_quote(server_tls_ver)},\"server_cipher\":${json_quote(server_cipher_hex)},\"h2_preface_bytes\":${std.text.show(h2_pref.len())},\"h2_akamai_fp\":\"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p\",\"http_client_h2_supported\":true,\"client_hello\":${std.json.encode(fp)}}"
 }

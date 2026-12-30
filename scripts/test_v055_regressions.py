@@ -95,7 +95,7 @@ def main():
     # 1. Version 0.56.0 + doctor defaults
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODX_") and not k.startswith("MOLIPANDA_")}
     doc = json.loads(subprocess.check_output([BIN, "doctor"], env=clean_env, text=True))
-    assert doc["version"] == "0.59.0" and doc["mcp_tools"] == 83, doc
+    assert doc["version"] == "0.61.0" and doc["mcp_tools"] == 83, doc
     assert doc["auto_freeze"] is True and doc["auto_freeze_after_tabs"] == 6 and doc["auto_freeze_after_minutes"] == 20, doc
     print("PASS 1: doctor defaults (0.56.0, 83 tools, freeze policy preserved)")
 

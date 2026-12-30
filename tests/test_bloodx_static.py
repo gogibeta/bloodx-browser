@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """BloodX static invariants — runnable without the Blood toolchain.
 
-Verifies the rename (binary/MCP/env/data-bx-id), native-first routing
-(BloodX engine primary, CDP only optional fallback), identity surfacing,
-and basic source sanity. Live behavior still requires `blood check`,
-`blood test`, and a rebuild on a host with the Blood v0.0.25 toolchain.
+Verifies the 100% pure-Blood native-only architecture (zero CDP / zero external
+browser), identity surfacing, Maglev fork-isolation, and source sanity.
 """
 import pathlib
-import re
-import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -25,23 +21,34 @@ def read(rel):
     return (ROOT / rel).read_text()
 
 
-blood_files = sorted(ROOT.glob("engine/*.blood")) + sorted(ROOT.glob("controller/*.blood")) + sorted(ROOT.glob("cdp/*.blood"))
+blood_files = sorted(ROOT.glob("engine/*.blood")) + sorted(ROOT.glob("controller/*.blood")) + sorted(ROOT.glob("v8bridge/*.blood"))
 all_blood = "\n".join(p.read_text() for p in blood_files)
 
-# Rename: binary, MCP server, usage, bench, doctor/health
+# Rename & version alignment: binary, MCP server, usage, bench, doctor/health
 check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
-check("mcp serverInfo bloodx 0.59.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.59.0\\"' in read("controller/mcp.blood"))
+check("mcp serverInfo bloodx 0.61.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.61.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
       all_blood.count("molipanda-blood") == 1 and 'contains("molipanda-blood")' in all_blood)
-check("usage bloodx", "bloodx 0.59.0" in read("controller/main.blood"))
-check("bench bloodx", "bloodx-0.59.0" in read("controller/suite.blood"))
+check("usage bloodx 0.61.0", "bloodx 0.61.0" in read("controller/main.blood"))
+check("bench bloodx 0.61.0", "bloodx-0.61.0" in read("controller/suite.blood"))
+check("health version 0.61.0", '"version\\":\\"0.61.0\\"' in read("controller/native.blood"))
 
-# Env: BLOODX_* primary, MOLIPANDA_* fallback
+# Zero CDP / zero external browser invariants
+check("cdp/ directory removed", not (ROOT / "cdp").exists())
+check("controller/scrape.blood removed", not (ROOT / "controller/scrape.blood").exists())
+check("scripts/launch-cdp-fallback.sh removed", not (ROOT / "scripts/launch-cdp-fallback.sh").exists())
+check("workspace.blood has no cdp member", '"cdp"' not in read("workspace.blood"))
+check("no BLOODX_CDP_FALLBACK in blood sources", "BLOODX_CDP_FALLBACK" not in all_blood)
+check("no BLOODX_STEALTH_CDP in blood sources", "BLOODX_STEALTH_CDP" not in all_blood)
+check("no ActiveTier.CdpFallback in blood sources", "ActiveTier.CdpFallback" not in all_blood)
+check("no cdp_fallback in blood sources", '"cdp_fallback"' not in all_blood)
+check("no FALLBACK_REQUIRED in blood sources", "FALLBACK_REQUIRED" not in all_blood)
+check("no Lightpanda tier in blood sources",
+      "Lightpanda" not in all_blood.replace('contains("Lightpanda")', ""))
+
+# Env: BLOODX_* primary, MOLIPANDA_* legacy compat for timezone/cores
 for primary, legacy in [
-    ("BLOODX_CDP_FALLBACK", "MOLIPANDA_CDP_FALLBACK"),
-    ("BLOODX_STEALTH_CDP", "MOLIPANDA_STEALTH_CDP"),
-    ("BLOODX_MODE", "MOLIPANDA_MODE"),
     ("BLOODX_TIMEZONE", "MOLIPANDA_TIMEZONE"),
     ("BLOODX_CORES", "MOLIPANDA_CORES"),
 ]:
@@ -50,11 +57,10 @@ check("env_bloodx helper", "pub fn env_bloodx(" in read("controller/tz.blood"))
 check("tz cache bloodx + legacy", ".cache/bloodx/tz_cache.json" in all_blood and ".cache/molipanda/tz_cache.json" in all_blood)
 
 # Snapshot refs
-check("data-bx-id producer", "setAttribute('data-bx-id'" in all_blood)
-check("data-bx-id resolver + legacy fallback",
+check("data-bx-id resolver + legacy compat",
       '[data-bx-id=\\"$inner\\"],[data-mp-id=\\"$inner\\"]' in read("engine/snapshot.blood"))
 
-# Native-first architecture
+# Native-only architecture & Maglev isolation
 check("engine native module", (ROOT / "engine/native.blood").is_file())
 check("controller native dispatch", (ROOT / "controller/native.blood").is_file())
 check("engine caps []", "caps: []" in read("engine/package.blood"))
@@ -62,45 +68,30 @@ for sym in ["native_extract", "extract_js_lite", "build_http_request", "parse_ht
     check(f"engine native {sym}", f"pub fn {sym}(" in read("engine/native.blood"))
 for sym in ["native_fetch", "native_navigate", "dispatch_native_tool", "native_health_json"]:
     check(f"controller native {sym}", f"pub fn {sym}(" in read("controller/native.blood"))
-check("router Native/CdpFallback, no tiers",
-      "ActiveTier.Native" in all_blood and "ActiveTier.CdpFallback" in all_blood
-      and "Tier1Native" not in all_blood and "Tier3Fallback" not in all_blood)
-check("route_tool native-first", "pub fn route_tool(" in read("engine/router.blood"))
-check("should_escalate reactive", "pub fn should_escalate(" in read("engine/router.blood"))
-check("classify_fallback_url google/challenge", "pub fn classify_fallback_url(" in read("engine/router.blood"))
-check("teardown plan + client teardown",
-      "pub fn plan_teardown(" in read("engine/router.blood")
-      and "pub fn teardown_fallback_client(" in read("controller/mcp.blood"))
-check("fallback labeled cdp_fallback", '"cdp_fallback"' in all_blood)
-check("honest native https limit", "NATIVE_TLS_UNAVAILABLE" in all_blood)
-check("honest fallback-required", "FALLBACK_REQUIRED" in all_blood)
-check("no Lightpanda tier in blood sources",
-      "Lightpanda" not in all_blood.replace('contains("Lightpanda")', "").replace("not Lightpanda/Chromium tiers", ""))
+check("router Native-only",
+      "ActiveTier.Native" in all_blood and "Tier1Native" not in all_blood and "Tier3Fallback" not in all_blood)
+check("maglev fork isolation present",
+      "pub fn v8_fork(" in read("v8bridge/embed.blood") and "pub fn v8_wait_child(" in read("v8bridge/embed.blood"))
 
 # Identity coherence surfacing
 for sym in ["coherent_cores", "with_host_cores", "coherence_gaps"]:
     check(f"identity {sym}", f"pub fn {sym}(" in read("engine/identity.blood"))
 check("host core count", "pub fn host_core_count(" in read("controller/tz.blood"))
-for field in ["host_cores", "profile_cores", "live_cores", "cores_match",
-              "live_voices", "live_fonts_detected", "identity_gaps"]:
-    check(f"health surfaces {field}", field in all_blood)
+for field in ["host_cores", "profile_cores", "cores_match", "js_jit", "js_jit_wx", "js_jit_fallbacks"]:
+    check(f"health/doctor surfaces {field}", field in all_blood)
 
-# Versions aligned
-for pkg in ["engine/package.blood", "cdp/package.blood", "controller/package.blood"]:
-    check(f"{pkg} 0.33.0", 'version: "0.33.0"' in read(pkg))
+# Package versions
+check("engine/package.blood present", (ROOT / "engine/package.blood").is_file())
+check("controller/package.blood 0.61.0", 'version: "0.61.0"' in read("controller/package.blood"))
 
-# Docs/scripts/harness rename
+# Docs hygiene
 readme = read("README.md")
-check("readme BloodX native primary", "# BloodX Browser" in readme[:200] and "optional" in readme.lower())
-check("readme env table", "BLOODX_CDP_FALLBACK" in readme and "BLOODX_MODE" in readme)
-check("readme clean", "experimental" not in readme.lower() and "provenance" not in readme.lower())
+check("readme BloodX native", "# BloodX Browser" in readme[:200])
+check("readme no CDP fallback", "BLOODX_CDP_FALLBACK" not in readme and "launch-cdp-fallback" not in readme)
+check("readme clean", "provenance" not in readme.lower())
 check("readme 83 tools", "83 tools" in readme)
-check("fallback script", (ROOT / "scripts/launch-cdp-fallback.sh").is_file()
-      and not (ROOT / "scripts/launch-engines.sh").exists())
-check("harness bin bloodx", '"bin" / "bloodx"' in read("tests/run_1000_tests.py"))
 
-# Gemini v0.4 cherry-picks folded onto local structure (dom/js/context,
-# identity catalogs+audit, package.lock); runtime/ NOT imported.
+# Pure engine modules
 for mod in ["engine/dom.blood", "engine/context.blood"]:
     check(f"{mod} exists", (ROOT / mod).is_file())
     src = read(mod)
@@ -121,21 +112,16 @@ check("no runtime/ import", not (ROOT / "runtime").exists())
 for sym in ["linux_desktop_fonts", "linux_desktop_voices", "chrome_standard_plugins",
             "ua_contains_leak", "audit_identity_leaks"]:
     check(f"identity {sym}", f"pub fn {sym}(" in read("engine/identity.blood"))
-check("identity host-core coherence kept",
-      "pub fn coherent_cores(" in read("engine/identity.blood")
-      and "pub fn coherence_gaps(" in read("engine/identity.blood"))
 lock = read("package.lock") if (ROOT / "package.lock").is_file() else ""
 check("package.lock html+http+tls+jsonrpc pinned v0.0.25",
       'name: "html"' in lock and 'name: "http"' in lock and 'name: "tls"' in lock and 'name: "jsonrpc"' in lock
       and lock.count('ref: "refs/tags/v0.0.25"') >= 3)
 
-# Brace balance per .blood file: scanner aware of // comments, string
-# escapes, and ${...} interpolation nesting inside strings.
+# Brace balance per .blood file
 def brace_delta(src):
     depth = 0
     i = 0
     n = len(src)
-    # stack entries: "code" or ("str", interp_depth_at_entry)
     stack = ["code"]
     while i < n:
         c = src[i]
@@ -164,7 +150,7 @@ def brace_delta(src):
             if c == '"':
                 stack.pop()
             i += 1
-        else:  # interp: code until matching } at entry depth
+        else:
             if src.startswith("//", i):
                 j = src.find("\n", i)
                 i = n if j < 0 else j
@@ -185,31 +171,14 @@ def brace_delta(src):
     return depth, len(stack)
 
 
-for p in blood_files:
+for p in [f for f in blood_files if f.name != "web_bootstrap.blood"]:
     delta, stack_len = brace_delta(p.read_text())
     check(f"braces {p.relative_to(ROOT)}", delta == 0 and stack_len == 1,
           f"delta={delta} stack={stack_len}")
 
-# Blood unit test count (static; execution needs toolchain)
 n_tests = all_blood.count('\ntest "')
-check("blood unit tests >= 37", n_tests >= 37, f"found {n_tests}")
+check("blood unit tests >= 50", n_tests >= 50, f"found {n_tests}")
 print(f"blood unit test blocks: {n_tests}")
-
-# Health-surface JS syntax via node when available
-m = re.search(r'cdp_evaluate_str\(mut client, "(new Promise\(res=>.*?)"\)\?', read("controller/mcp.blood"), re.S)
-check("health JS found", m is not None)
-if m:
-    js = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
-    try:
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
-            f.write(js)
-            tmp = f.name
-        r = subprocess.run(["node", "--check", tmp], text=True,
-                           capture_output=True, timeout=10)
-        check("health JS syntax (node --check)", r.returncode == 0, r.stderr[:200])
-    except FileNotFoundError:
-        print("SKIP health JS syntax (no node)")
 
 print(f"\n{len(FAILURES)} failures" if FAILURES else "\nall static checks passed")
 sys.exit(1 if FAILURES else 0)

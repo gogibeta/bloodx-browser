@@ -1,10 +1,10 @@
 namespace controller
 
 // Linux /proc/<pid>/smaps_rollup PSS/RSS reader, Auto-GeoIP timezone
-// resolver, BLOODX_* env lookup with MOLIPANDA_* backward-compat fallback,
+// resolver, BLOODX_* env lookup with legacy env aliases,
 // and host core-count detection for identity coherence.
 
-// BloodX env lookup: BLOODX_* wins, legacy MOLIPANDA_* is the fallback.
+// BloodX env lookup: BLOODX_* wins, legacy MOLIPANDA_* is the alias.
 // Empty/whitespace values count as unset so a blank export cannot shadow
 // a real legacy value.
 pub fn env_bloodx(primary: str, legacy: str) -> str needs { std.sys.Env } {
@@ -17,8 +17,7 @@ pub fn env_bloodx(primary: str, legacy: str) -> str needs { std.sys.Env } {
     ""
 }
 
-// Four-name chain, e.g. BLOODX_STEALTH_CDP > BLOODX_TIER3_CDP >
-// MOLIPANDA_STEALTH_CDP > MOLIPANDA_TIER3_CDP.
+// Four-name chain, four-name env lookup chain.
 pub fn env_bloodx4(a: str, b: str, c: str, d: str) -> str needs { std.sys.Env } {
     let first = env_bloodx(a, b)
     if !first.is_empty() { return first }
@@ -130,7 +129,7 @@ pub fn resolve_effective_timezone() -> (str, i64) needs { std.sys.Env, std.sys.F
         }
     }
     if std.sys.Env.var("HOME") is .Some(home) {
-        // BloodX cache first, pre-rename molipanda cache as fallback.
+        // BloodX cache first, pre-rename cache as secondary path.
         let cache_path = "$home/.cache/bloodx/tz_cache.json"
         let cached = try { std.sys.Fs.read_text(cache_path)? } catch { _ => "" }
         let cached = if cached.is_empty() {

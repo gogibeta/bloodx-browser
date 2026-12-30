@@ -5,7 +5,7 @@ Runs genuine, diverse, non-trivial tests against the compiled ./bin/bloodx binar
   Track A (400 runs): Native HTTP/HTML/UTF-8/SPA/Redirect/Chunked/Base64/Challenge simulations
   Track B (200 runs): All 14 MoliPanda-parity MCP tools via stdio + HTTP multi-session MCP + live-view
   Track C (50 runs):  CLI commands (fetch --dump, agent, integrate, doctor, bench, identity, version)
-  Track D (50 runs):  Live local Chromium CDP integration (Shadow DOM, iframe, single-click/type,
+  Track D (50 runs):  Native BloodX integration (Shadow DOM, iframe, single-click/type,
                       JS dialog auto-dismiss, GeoSplash auto-dismiss, error detection, cookies,
                       console_logs, performance_metrics, diff, wait_for_challenge_clear)
   Track E (500 runs): Native micro-VM, snapshot diff, structured extraction & router stress runs
@@ -161,14 +161,14 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        if path == "/cdp/interactive":
-            html = """<!doctype html><html><head><title>CDP Interactive Fixture</title></head><body>
+        if path == "/native_sim/interactive":
+            html = """<!doctype html><html><head><title>Native Interactive Fixture</title></head><body>
             <h1>Interactive Test</h1>
             <button id="btn1" onclick="window.__clicks=(window.__clicks||0)+1;document.getElementById('out').textContent='clicks='+window.__clicks;">Click Me</button>
             <input id="inp1" type="text" value="" />
             <div id="out">clicks=0</div>
             <div id="shadow-host"></div>
-            <iframe id="frame1" src="/cdp/iframe_inner"></iframe>
+            <iframe id="frame1" src="/native_sim/iframe_inner"></iframe>
             <script>
               console.log("bloodx-console-marker-1");
               const host = document.getElementById('shadow-host');
@@ -183,7 +183,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        if path == "/cdp/iframe_inner":
+        if path == "/native_sim/iframe_inner":
             html = "<!doctype html><html><body><button id='iframe-btn' onclick=\"window.__iclicks=(window.__iclicks||0)+1;this.textContent='iframe-ok';\">Iframe Button</button></body></html>"
             data = html.encode("utf-8")
             self.send_response(200)
@@ -193,7 +193,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        if path == "/cdp/dialog":
+        if path == "/native_sim/dialog":
             html = "<!doctype html><html><head><title>Dialog Test</title></head><body><h1>Dialog Page</h1><script>setTimeout(()=>alert('auto-dismiss-me'), 50);</script></body></html>"
             data = html.encode("utf-8")
             self.send_response(200)
@@ -203,7 +203,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        if path == "/cdp/geosplash":
+        if path == "/native_sim/geosplash":
             html = """<!doctype html><html><head><title>Select your region</title></head><body>
             <div id="splash"><p>Choose your country or region to continue.</p>
             <button id="acc" onclick="document.title='Storefront Ready';document.getElementById('splash').innerHTML='<h1>Welcome Storefront</h1><p>Full product catalog content loaded cleanly after region dismissal.</p>';">Accept All</button>
@@ -216,7 +216,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        if path == "/cdp/status404":
+        if path == "/native_sim/status404":
             data = b"<html><head><title>Not Found</title></head><body><h1>404 Missing</h1></body></html>"
             self.send_response(404)
             self.send_header("Content-Type", "text/html")
@@ -513,18 +513,18 @@ def main():
         record("C_cli", cat, 30000 + i, ok, ms, f"rc={res.returncode} len={len(res.stdout)}")
 
     # =========================================================================
-    # TRACK D: 100 Native Full-Engine Verification Runs (ZERO Chromium!)
+    # TRACK D: 100 Native Full-Engine Verification Runs (100% pure-Blood native!)
     #   - Real Native HTTPS/TLS fetch (pure Blood http.Client + tls)
     #   - Real Native PNG screenshot rendering & zlib/IHDR validation
     #   - Real Native Cookie Jar (set, get, save, clear, load, export_storage_state)
     #   - Real Native JS Micro-VM (vars, dialogs auto-dismiss, scroll, document.cookie, hydration)
     #   - Real Native Live Interaction (click+follow, type, fill, check, scroll, drag, tabs, network_log)
     # =========================================================================
-    print("Running Track D (100 native full-engine verification runs — ZERO Chromium)...")
+    print("Running Track D (100 native full-engine verification runs — 100% pure-Blood native)...")
     import struct, zlib
     nat_mcp = McpStdioClient(env={"BLOODX_MODE": "native"})
     try:
-        # D1: Real Native HTTPS/TLS fetches (5 runs, zero Chromium)
+        # D1: Real Native HTTPS/TLS fetches (5 runs, 100% pure-Blood native)
         for idx, https_url in enumerate([
             "https://example.com",
             "https://example.com/",

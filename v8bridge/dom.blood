@@ -156,7 +156,7 @@ fn utf8_prefix(s: str, max_bytes: u64) -> str {
 
 fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
     let elems: Vec<str> = []
-    let limit = if doc.nodes.len() > 8000 { 8000 } else { doc.nodes.len() }
+    let limit = if doc.nodes.len() > 16000 { 16000 } else { doc.nodes.len() }
     let script_seq: i64 = 0
     let comment_cnt: u64 = 0
     let text_cnt: u64 = 0
@@ -233,8 +233,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
             script_seq += 1
         }
         let is_interactive = nd.tag == "a" || nd.tag == "button" || nd.tag == "input" || nd.tag == "select" || nd.tag == "textarea" || nd.tag == "option" || nd.tag == "form" || nd.tag == "label" || nd.tag == "iframe" || !role_val.is_empty() || !tabindex_val.is_empty()
-        let keep = nd.tag != "style" && nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
-        if keep && (is_interactive || nd.tag == "script" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elem_cnt < 1000) {
+        let keep = nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
+        if keep && (is_interactive || nd.tag == "script" || nd.tag == "style" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elem_cnt < 16000) {
             elem_cnt += 1
             let txt_raw = nd.text.clone()
             if txt_raw.is_empty() && !nd.children.is_empty() {
@@ -246,7 +246,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 }
                 if !parts.is_empty() { txt_raw = std.text.join(parts, " ") }
             }
-            let txt = utf8_prefix(txt_raw, 160)
+            let txt = if nd.tag == "style" { utf8_prefix(txt_raw, 16384) } else { utf8_prefix(txt_raw, 160) }
             let obj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\""
             if !id_val.is_empty() { obj = "${obj},\"id\":\"${json_esc(id_val)}\"" }
             if !cls_val.is_empty() { obj = "${obj},\"cls\":\"${json_esc(cls_val)}\"" }
@@ -276,7 +276,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 let extra_a: Vec<str> = []
                 for a in nd.attrs {
                     let ak = engine.ascii_lower(a.name)
-                    if !ak.is_empty() && a.value.len() <= 200 && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert") {
+                    if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak.starts_with("on")) {
                         extra_a.push("\"${json_esc(ak)}\":\"${json_esc(a.value)}\"")
                     }
                 }

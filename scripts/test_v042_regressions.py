@@ -162,7 +162,7 @@ def test_3_script_subresource_headers_include_sec_fetch_and_accept_language():
 
 def test_4_version_0420():
     r = subprocess.run([BIN, "version"], capture_output=True, text=True, timeout=10)
-    assert r.returncode == 0 and "0.59.0" in r.stdout, (r.returncode, r.stdout)
+    assert r.returncode == 0 and "0.61.0" in r.stdout, (r.returncode, r.stdout)
 
 
 def main():

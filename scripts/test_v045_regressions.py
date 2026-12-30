@@ -179,7 +179,7 @@ def test_3_slow_ttfb_does_not_starve_async_script_budget():
 
 def test_4_version_0450():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15, env=clean_env())
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.59.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.61.0", r.stdout
     print("PASS test_4_version_0450")
 
 

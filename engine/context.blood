@@ -63,7 +63,7 @@ pub struct BrowserEngine {
 
 pub fn engine_new(profile: IdentityProfile) -> BrowserEngine {
     let eng = BrowserEngine {
-        mode: EngineMode.Auto,
+        mode: EngineMode.Native,
         active_tier: ActiveTier.Native,
         profile: profile.clone(),
         contexts: [],

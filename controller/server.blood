@@ -72,7 +72,7 @@ fn sessions_list_json(sessions: Vec<BrowserSession>) -> str {
         if i >= sessions.len() { break }
         if !sessions[i].session_id.is_empty() {
             let s = sessions[i]
-            let row = "{\"session_id\":${cdp.json_quote(s.session_id)},\"url\":${cdp.json_quote(s.current_url)},\"title\":${cdp.json_quote(s.current_title)},\"cookies\":${std.text.show(s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(s.native_ctx))},\"path\":${cdp.json_quote(path_label(s.client_tier))}}"
+            let row = "{\"session_id\":${json_quote(s.session_id)},\"url\":${json_quote(s.current_url)},\"title\":${json_quote(s.current_title)},\"cookies\":${std.text.show(s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(s.native_ctx))},\"path\":${json_quote(path_label(s.client_tier))}}"
             parts.push(row)
         }
         continue(i + 1)
@@ -84,7 +84,7 @@ fn sessions_list_json(sessions: Vec<BrowserSession>) -> str {
 fn live_view_html(s: BrowserSession, port: u16, session_count: u64) -> str {
     let p_str = std.text.show(port)
     let sc_str = std.text.show(session_count)
-    "<!doctype html><html><head><meta charset=\"utf-8\"><title>BloodX v0.33.0 Headed Live View</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#0d1117;color:#e6edf3}header{background:#161b22;border-bottom:1px solid #30363d;padding:12px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}header h1{margin:0;font-size:16px;color:#58a6ff;margin-right:10px}input,button{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px}button{background:#21262d;cursor:pointer}button:hover{background:#30363d}button.primary{background:#238636;border-color:#2ea043}main{display:grid;grid-template-columns:500px 1fr;gap:16px;padding:16px 20px}@media(max-width:960px){main{grid-template-columns:1fr}}.panel{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}.viewport{width:100%;border-radius:6px;border:1px solid #30363d;background:#000}pre{background:#0d1117;padding:10px;border-radius:6px;overflow:auto;max-height:320px;font-size:12px;border:1px solid #30363d;margin:8px 0 0}.tabs{display:flex;gap:6px;margin-bottom:8px}.meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:#8b949e;margin:8px 0}</style></head><body><header><h1>BloodX Live View</h1><button onclick=\"act('back')\">Back</button><button onclick=\"act('forward')\">Fwd</button><button onclick=\"act('reload')\">Reload</button><input id=\"urlbar\" style=\"flex:1;min-width:220px\" value=\"${s.current_url}\" placeholder=\"https://example.com\"><button class=\"primary\" onclick=\"goUrl()\">Go</button><button onclick=\"act('webgl_demo')\">WebGL Demo</button></header><main><div class=\"panel\"><div><b>Native Viewport (480x300 PNG + WebGL)</b></div><div class=\"meta\"><span>Port: $p_str</span><span>Sessions: <b id=\"sc\">$sc_str</b></span><span>Path: <b id=\"path\">${path_label(s.client_tier)}</b></span><span>WebGL Draws: <b id=\"gl\">0</b></span></div><img id=\"vp\" class=\"viewport\" src=\"/api/screenshot.png\" alt=\"BloodX Native Viewport\"><div style=\"margin-top:10px;display:flex;gap:6px\"><input id=\"jsin\" style=\"flex:1\" placeholder=\"JS / WebGL eval (e.g. gl.getParameter('RENDERER'))\"><button onclick=\"runJs()\">Eval</button></div><pre id=\"jsout\" style=\"max-height:72px\">Ready (Native Pure-Blood Engine)</pre></div><div class=\"panel\"><div class=\"tabs\"><button onclick=\"showTab('snap')\">Snapshot</button><button onclick=\"showTab('console')\">Console</button><button onclick=\"showTab('net')\">Network</button><button onclick=\"showTab('sess')\">Sessions</button></div><div class=\"meta\"><span>Title: <b id=\"t\">${s.current_title}</b></span><span>Cookies: <b id=\"ck\">0</b></span></div><pre id=\"out\">${engine.cap_str(s.last_snapshot, 4000)}</pre></div></main><script>let curTab='snap',lastState={};function renderTab(){const o=document.getElementById('out');if(curTab==='snap')o.textContent=lastState.snapshot||'(empty)';else if(curTab==='console')o.textContent=lastState.console||'(no console logs)';else if(curTab==='net')o.textContent=lastState.network||'(no network entries)';else o.textContent=JSON.stringify(lastState.sessions||[],null,2);}function showTab(t){curTab=t;renderTab();}async function refresh(){try{const r=await fetch('/api/state');lastState=await r.json();const rs=await fetch('/api/sessions');const js=await rs.json();lastState.sessions=js.sessions||[];document.getElementById('t').textContent=lastState.title||'';document.getElementById('path').textContent=lastState.path||'native';document.getElementById('sc').textContent=lastState.active_sessions||1;document.getElementById('gl').textContent=lastState.webgl_draws||0;document.getElementById('ck').textContent=lastState.cookies||0;document.getElementById('vp').src='/api/screenshot.png?t='+Date.now();renderTab();}catch(e){}}async function act(a,extra){const body=Object.assign({action:a},extra||{});const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();document.getElementById('jsout').textContent=JSON.stringify(j).slice(0,260);refresh();}function goUrl(){act('goto',{url:document.getElementById('urlbar').value});}function runJs(){act('eval',{expression:document.getElementById('jsin').value});}setInterval(refresh,2500);refresh();</script></body></html>"
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>BloodX v0.61.0 Headed Live View</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#0d1117;color:#e6edf3}header{background:#161b22;border-bottom:1px solid #30363d;padding:12px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}header h1{margin:0;font-size:16px;color:#58a6ff;margin-right:10px}input,button{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px}button{background:#21262d;cursor:pointer}button:hover{background:#30363d}button.primary{background:#238636;border-color:#2ea043}main{display:grid;grid-template-columns:500px 1fr;gap:16px;padding:16px 20px}@media(max-width:960px){main{grid-template-columns:1fr}}.panel{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}.viewport{width:100%;border-radius:6px;border:1px solid #30363d;background:#000}pre{background:#0d1117;padding:10px;border-radius:6px;overflow:auto;max-height:320px;font-size:12px;border:1px solid #30363d;margin:8px 0 0}.tabs{display:flex;gap:6px;margin-bottom:8px}.meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:#8b949e;margin:8px 0}</style></head><body><header><h1>BloodX Live View</h1><button onclick=\"act('back')\">Back</button><button onclick=\"act('forward')\">Fwd</button><button onclick=\"act('reload')\">Reload</button><input id=\"urlbar\" style=\"flex:1;min-width:220px\" value=\"${s.current_url}\" placeholder=\"https://example.com\"><button class=\"primary\" onclick=\"goUrl()\">Go</button><button onclick=\"act('webgl_demo')\">WebGL Demo</button></header><main><div class=\"panel\"><div><b>Native Viewport (480x300 PNG + WebGL)</b></div><div class=\"meta\"><span>Port: $p_str</span><span>Sessions: <b id=\"sc\">$sc_str</b></span><span>Path: <b id=\"path\">${path_label(s.client_tier)}</b></span><span>WebGL Draws: <b id=\"gl\">0</b></span></div><img id=\"vp\" class=\"viewport\" src=\"/api/screenshot.png\" alt=\"BloodX Native Viewport\"><div style=\"margin-top:10px;display:flex;gap:6px\"><input id=\"jsin\" style=\"flex:1\" placeholder=\"JS / WebGL eval (e.g. gl.getParameter('RENDERER'))\"><button onclick=\"runJs()\">Eval</button></div><pre id=\"jsout\" style=\"max-height:72px\">Ready (Native Pure-Blood Engine)</pre></div><div class=\"panel\"><div class=\"tabs\"><button onclick=\"showTab('snap')\">Snapshot</button><button onclick=\"showTab('console')\">Console</button><button onclick=\"showTab('net')\">Network</button><button onclick=\"showTab('sess')\">Sessions</button></div><div class=\"meta\"><span>Title: <b id=\"t\">${s.current_title}</b></span><span>Cookies: <b id=\"ck\">0</b></span></div><pre id=\"out\">${engine.cap_str(s.last_snapshot, 4000)}</pre></div></main><script>let curTab='snap',lastState={};function renderTab(){const o=document.getElementById('out');if(curTab==='snap')o.textContent=lastState.snapshot||'(empty)';else if(curTab==='console')o.textContent=lastState.console||'(no console logs)';else if(curTab==='net')o.textContent=lastState.network||'(no network entries)';else o.textContent=JSON.stringify(lastState.sessions||[],null,2);}function showTab(t){curTab=t;renderTab();}async function refresh(){try{const r=await fetch('/api/state');lastState=await r.json();const rs=await fetch('/api/sessions');const js=await rs.json();lastState.sessions=js.sessions||[];document.getElementById('t').textContent=lastState.title||'';document.getElementById('path').textContent=lastState.path||'native';document.getElementById('sc').textContent=lastState.active_sessions||1;document.getElementById('gl').textContent=lastState.webgl_draws||0;document.getElementById('ck').textContent=lastState.cookies||0;document.getElementById('vp').src='/api/screenshot.png?t='+Date.now();renderTab();}catch(e){}}async function act(a,extra){const body=Object.assign({action:a},extra||{});const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();document.getElementById('jsout').textContent=JSON.stringify(j).slice(0,260);refresh();}function goUrl(){act('goto',{url:document.getElementById('urlbar').value});}function runJs(){act('eval',{expression:document.getElementById('jsin').value});}setInterval(refresh,2500);refresh();</script></body></html>"
 }
 
 pub fn run_mcp_http_server(port: u16) needs { http.Client, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
@@ -103,7 +103,7 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
         v6_only: .None,
     }
     let listener = std.sys.Net.listen(addr, opts)?
-    let banner = "bloodx v0.33.0 http mcp + headed live-view listening on http://127.0.0.1:${std.text.show(port)} (POST /mcp, DELETE /mcp, GET /health, GET /live, GET /api/screenshot.png)\n"
+    let banner = "bloodx v0.61.0 http mcp + headed live-view listening on http://127.0.0.1:${std.text.show(port)} (POST /mcp, DELETE /mcp, GET /health, GET /live, GET /api/screenshot.png)\n"
     std.sys.Stdio.eprintln(banner)
 
     let sessions: Vec<BrowserSession> = []
@@ -113,7 +113,6 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
     default_s.headed_port = port
     sessions.push(default_s)
     let next_sess_num: u64 = 1
-    let live_res = Option<cdp.CdpClient>.None
     let running = true
 
     loop () {
@@ -201,7 +200,7 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
             let cur_s = sessions[uidx]
             let clog = std.text.join(engine.context_console_logs(cur_s.native_ctx), "\n")
             let nlog = std.json.encode(engine.context_network_log(cur_s.native_ctx))
-            let sjson = "{\"ok\":true,\"session_id\":${cdp.json_quote(cur_s.session_id)},\"active_sessions\":${std.text.show(sessions.len())},\"url\":${cdp.json_quote(cur_s.current_url)},\"title\":${cdp.json_quote(cur_s.current_title)},\"path\":${cdp.json_quote(path_label(cur_s.client_tier))},\"cookies\":${std.text.show(cur_s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(cur_s.native_ctx))},\"webgl_renderer\":${cdp.json_quote(engine.webgl_get_parameter(engine.context_webgl(cur_s.native_ctx), "RENDERER"))},\"console\":${cdp.json_quote(engine.cap_str(clog, 2000))},\"network\":${cdp.json_quote(engine.cap_str(nlog, 2000))},\"snapshot\":${cdp.json_quote(engine.cap_str(cur_s.last_snapshot, 4000))}}"
+            let sjson = "{\"ok\":true,\"session_id\":${json_quote(cur_s.session_id)},\"active_sessions\":${std.text.show(sessions.len())},\"url\":${json_quote(cur_s.current_url)},\"title\":${json_quote(cur_s.current_title)},\"path\":${json_quote(path_label(cur_s.client_tier))},\"cookies\":${std.text.show(cur_s.cookie_jar.cookies.len())},\"webgl_draws\":${std.text.show(engine.context_webgl_draws(cur_s.native_ctx))},\"webgl_renderer\":${json_quote(engine.webgl_get_parameter(engine.context_webgl(cur_s.native_ctx), "RENDERER"))},\"console\":${json_quote(engine.cap_str(clog, 2000))},\"network\":${json_quote(engine.cap_str(nlog, 2000))},\"snapshot\":${json_quote(engine.cap_str(cur_s.last_snapshot, 4000))}}"
             http_response("200 OK", "application/json", "", sjson)
         } else if verb == "POST" && req_path == "/api/action" {
             let sidx = find_session_idx(sessions, req_sid)
@@ -213,7 +212,7 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
                 native_navigate(mut sessions[uidx], u, false, true, body_part)
             } else if act == "webgl_demo" {
                 let demo = "canvas.getContext('webgl2'); gl.clearColor(0.05, 0.08, 0.14, 1.0); gl.clear(16384); gl.bufferData([0,0.85,0,1,0.2,0.2, -0.85,-0.8,0,0.2,1,0.4, 0.85,-0.8,0,0.2,0.5,1]); gl.drawArrays('TRIANGLES', 0, 3); gl.getParameter('RENDERER')"
-                dispatch_native_tool(mut sessions[uidx], "eval", "{\"expression\":${cdp.json_quote(demo)}}")
+                dispatch_native_tool(mut sessions[uidx], "eval", "{\"expression\":${json_quote(demo)}}")
             } else if act == "eval" || act == "back" || act == "forward" || act == "reload" || act == "click" || act == "fill" {
                 dispatch_native_tool(mut sessions[uidx], act, body_part)
             } else {
@@ -239,7 +238,7 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
                 if !sessions[k].session_id.is_empty() { alive += 1 }
                 continue(k + 1)
             }
-            http_response("200 OK", "application/json", "", "{\"ok\":true,\"closed\":${cdp.json_quote(req_sid)},\"active_sessions\":${std.text.show(alive)}}")
+            http_response("200 OK", "application/json", "", "{\"ok\":true,\"closed\":${json_quote(req_sid)},\"active_sessions\":${std.text.show(alive)}}")
         } else if verb == "POST" && req_path == "/mcp" {
             let cur_req = std.json.Cursor.new(std.bytes.of_str(body_part))
             let rpc_method = cur_str(cur_req, "method")
@@ -284,7 +283,7 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
             let uidx = target_idx.to_u64()
             sessions[uidx].active_sessions = sessions.len()
             sessions[uidx].headed_port = port
-            let rpc_reply = handle_mcp_frame(mut sessions[uidx], mut live_res, body_part)
+            let rpc_reply = handle_mcp_frame(mut sessions[uidx], body_part)
             let hdr_sid = "Mcp-Session-Id: $assigned_sid\r\n"
             if rpc_reply.is_empty() {
                 http_response("202 Accepted", "application/json", hdr_sid, "{}")
@@ -297,10 +296,6 @@ pub fn run_mcp_http_server_with_args(port: u16, cli_args: Vec<str>) needs { http
 
         let _ = try { std.sys.Net.send(conn, std.bytes.of_str(resp).view_of())? } catch { _ => () }
         let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
-    }
-    match move live_res {
-        .Some(c) => { teardown_fallback_client(move c) }
-        .None => {}
     }
     let _ = try { std.sys.Net.close(move listener)? } catch { _ => () }
 }

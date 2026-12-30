@@ -4,7 +4,7 @@ namespace engine
 // Renders parsed page content (header bar, title, headings, body text, interactive
 // elements) onto an RGB pixel buffer and encodes a spec-compliant PNG binary
 // (IHDR + uncompressed zlib IDAT with Adler32 + IEEE CRC32 + IEND) -> base64.
-// Zero Chromium, zero external libraries, zero FFI.
+// Pure Blood software renderer, zero external libraries, zero FFI.
 
 fn crc32_ieee(data: [u8]) -> u32 {
     let crc: u32 = 0xFFFFFFFF
@@ -322,6 +322,72 @@ pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPag
     }
 
     encode_rgb_png(px, w, h)
+}
+
+
+pub struct PaintBox {
+    pub x: i64,
+    pub y: i64,
+    pub w: u64,
+    pub h: u64,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub fixed: bool,
+}
+
+// Pure-Blood CSS-colored rasterizer honoring viewport, full_page height, scroll_y,
+// position:fixed, transform-adjusted rects, and optional selector crop.
+pub fn render_paint_boxes_png_base64(
+    w_in: u64,
+    h_in: u64,
+    bg_r: u8,
+    bg_g: u8,
+    bg_b: u8,
+    scroll_y: i64,
+    crop_x: i64,
+    crop_y: i64,
+    crop_w: u64,
+    crop_h: u64,
+    boxes: Vec<PaintBox>,
+) -> (u64, u64, str) {
+    let w = if crop_w > 0 { crop_w } else if w_in > 0 { w_in } else { 480 }
+    let h = if crop_h > 0 { crop_h } else if h_in > 0 { h_in } else { 300 }
+    let max_w: u64 = 1920
+    let max_h: u64 = 16384
+    if w > max_w { w = max_w }
+    if h > max_h { h = max_h }
+    if w == 0 { w = 1 }
+    if h == 0 { h = 1 }
+    let total = w * h * 3
+    let px = Vec.filled<u8>(total, bg_r)
+    loop (i: u64 = 0) {
+        if i + 2 >= total { break }
+        px[i] = bg_r
+        px[i + 1] = bg_g
+        px[i + 2] = bg_b
+        continue(i + 3)
+    }
+    let ox: i64 = if crop_w > 0 { crop_x } else { 0 }
+    let oy: i64 = if crop_h > 0 { crop_y } else { 0 }
+    loop (bi: u64 = 0) {
+        if bi >= boxes.len() { break }
+        let bx = boxes[bi]
+        let rx = bx.x - ox
+        let ry = (if bx.fixed { bx.y } else { bx.y - scroll_y }) - oy
+        let x0: i64 = if rx < 0 { 0 } else { rx }
+        let y0: i64 = if ry < 0 { 0 } else { ry }
+        let x1: i64 = rx + bx.w.to_i64()
+        let y1: i64 = ry + bx.h.to_i64()
+        if x1 > w.to_i64() { x1 = w.to_i64() }
+        if y1 > h.to_i64() { y1 = h.to_i64() }
+        if x1 > x0 && y1 > y0 {
+            fill_rect(mut px, w, h, x0.to_u64(), y0.to_u64(), (x1 - x0).to_u64(), (y1 - y0).to_u64(), bx.r, bx.g, bx.b)
+        }
+        continue(bi + 1)
+    }
+    let png = encode_rgb_png(px, w, h)
+    (w, h, base64_encode(png.view_of()))
 }
 
 pub fn render_page_png_base64_gl(url: str, title: str, text: str, page: ExtractedPage, gl: WebGlContext) -> str {

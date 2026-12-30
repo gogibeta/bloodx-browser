@@ -305,8 +305,7 @@ pub fn coherent_cores(host_cores: u64) -> u64 {
     host_cores
 }
 
-// Applies host core count to a profile BEFORE sealing. For a remote CDP
-// fallback host, pass that host's count (controller: BLOODX_CORES override).
+// Applies host core count to a profile BEFORE sealing (controller: BLOODX_CORES override).
 pub fn with_host_cores(move p: IdentityProfile, host_cores: u64) -> IdentityProfile {
     let out = p
     out.hardware_concurrency = coherent_cores(host_cores)
@@ -320,7 +319,7 @@ fn push_gap(mut buf: std.bytes.Bytes, gap: str) {
     buf.push_str(gap)
 }
 
-// Surfaces live-vs-profile identity gaps measured in the fallback engine
+// Surfaces live-vs-profile identity gaps
 // (health tool): cores/platform/webdriver must match the sealed profile;
 // voices/fonts are surfaced honestly (zero live voices/fonts while the
 // profile claims some is a gap) and are NEVER faked with JS stubs.

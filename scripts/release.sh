@@ -2,7 +2,7 @@
 # BloodX Release Builder & Packager (Linux x86_64)
 set -eu
 
-VERSION="${1:-0.4.1}"
+VERSION="${1:-0.61.0}"
 ARCH="$(uname -m)"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 OUT_DIR="${OUT_DIR:-./dist}"
@@ -20,7 +20,7 @@ BLOOD_CC="$CC_BIN" blood build controller -o ./bin/bloodx
 python3 tests/test_bloodx_static.py
 
 ARCHIVE="$OUT_DIR/bloodx-v${VERSION}-${OS}-${ARCH}.tar.gz"
-tar -czf "$ARCHIVE" bin/bloodx install.sh scripts/launch-cdp-fallback.sh README.md
+tar -czf "$ARCHIVE" bin/bloodx install.sh README.md
 sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
 echo "==> Packaged: $ARCHIVE"
 cat "${ARCHIVE}.sha256"

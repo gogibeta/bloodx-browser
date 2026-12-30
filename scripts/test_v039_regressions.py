@@ -160,7 +160,7 @@ def test_4_version_0390():
     )
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["version"] == "0.59.0", data
+    assert data["version"] == "0.61.0", data
 
 
 if __name__ == "__main__":

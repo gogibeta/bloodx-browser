@@ -1,22 +1,9 @@
 namespace engine
 
-// BloodX router: native-first routing for the BloodX engine (this crate,
-// pure Blood) with an OPTIONAL external CDP fallback, single-path-resident
-// supervisor state machine, bounded tab pool (MAX_TABS=5), isolated
-// BrowserContext teardown discipline for the fallback, and wildcard URL
-// matcher for network_responses.
-//
-// Paths (not Lightpanda/Chromium tiers):
-// - Native: BloodX engine in Blood (fetch/DOM/JS-lite/identity) — PRIMARY.
-// - NativeMedia: native direct-media handling placeholder in the enum.
-// - CdpFallback: optional external CDP engine (any CDP endpoint, e.g. a
-//   stealth Chromium/Camoucat-class browser) for https transport until
-//   native TLS lands, JS execution, media, and challenge pages.
-//
-// Adapted from:
-// - gogibeta/molipanda: src/engine.rs (3-tier router, auto-escalate, auto-demote, single-browser-resident)
-// - gogibeta/molipanda: src/cdp.rs (first-tab isolated BrowserContext recycle, wildcard_match)
-// - G-man3207/Hemoglobin: resting.blood (bounded resting/active tab eviction preventing 1.4 GiB pool leak)
+// BloodX native tab manager & auto-freeze supervisor (100% pure Blood,
+// zero external browser / zero CDP). Supports unlimited logical tabs
+// with LRU count-based and idle-time auto-freeze, pinned-tab exemption,
+// and wildcard URL matching.
 
 pub const DEFAULT_AUTO_FREEZE_AFTER_TABS: u64 = 6
 pub const DEFAULT_AUTO_FREEZE_AFTER_MINUTES: u64 = 20
@@ -25,16 +12,12 @@ pub const DEFAULT_RESIDENT_CAP: u64 = 6
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum EngineMode {
-    Auto,
-    NativeOnly,
-    FallbackOnly,
+    Native,
 }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum ActiveTier {
     Native,
-    NativeMedia,
-    CdpFallback,
 }
 
 @derive(Eq, Show, std.Json)
@@ -54,17 +37,6 @@ pub struct TabRecord {
     pub history: Vec<str>,
     pub form_state_json: str,
     pub tier: ActiveTier,
-    pub isolated_context_id: str,
-}
-
-@derive(Eq, Show, std.Json)
-pub struct TransitionPlan {
-    pub target_tier: ActiveTier,
-    pub shutdown_native: bool,
-    pub shutdown_fallback: bool,
-    pub recycle_isolated_context: bool,
-    pub migrate_cookies: bool,
-    pub reason: str,
 }
 
 @derive(Eq, Show, std.Json)
@@ -72,7 +44,6 @@ pub struct RouterState {
     pub mode: EngineMode,
     pub active_tier: ActiveTier,
     pub native_resident: bool,
-    pub fallback_resident: bool,
     pub next_tab_id: u64,
     pub active_tab_id: u64,
     pub lru_clock: u64,
@@ -81,9 +52,6 @@ pub struct RouterState {
     pub auto_freeze_after_minutes: u64,
     pub auto_freeze_after_ms: u64,
     pub tabs: Vec<TabRecord>,
-    pub total_escalations: u64,
-    pub total_demotions: u64,
-    pub total_context_recycles: u64,
 }
 
 pub fn router_new(mode: EngineMode) -> RouterState {
@@ -91,7 +59,6 @@ pub fn router_new(mode: EngineMode) -> RouterState {
         mode: mode,
         active_tier: ActiveTier.Native,
         native_resident: true,
-        fallback_resident: false,
         next_tab_id: 1,
         active_tab_id: 0,
         lru_clock: 0,
@@ -100,189 +67,12 @@ pub fn router_new(mode: EngineMode) -> RouterState {
         auto_freeze_after_minutes: DEFAULT_AUTO_FREEZE_AFTER_MINUTES,
         auto_freeze_after_ms: DEFAULT_AUTO_FREEZE_AFTER_MS,
         tabs: Vec.new<TabRecord>(),
-        total_escalations: 0,
-        total_demotions: 0,
-        total_context_recycles: 0,
     }
 }
 
-pub fn classify_media_url(url: str) -> bool {
-    let u = ascii_lower(url)
-    u.contains("youtube.com/watch")
-        || u.contains("youtu.be/")
-        || u.contains("twitch.tv/")
-        || u.contains("open.spotify.com/")
-        || u.contains("netflix.com/")
-        || u.contains("vimeo.com/")
-        || u.contains("meet.google.com/")
-}
-
-// Pre-route classification for URLs the native BloodX engine is known to
-// lose on today: Google Search/Sorry/accounts/maps and challenge-vendor
-// hosts. Returns the fallback reason, or "" to stay on the primary native
-// path. Deliberately narrow: ordinary sites, Google Fonts and other
-// google.* embeds do NOT pre-escalate; they only escalate reactively via
-// should_escalate if the native page proves thin/blocked/JS-shell.
-pub fn classify_fallback_url(url: str) -> str {
-    let u = ascii_lower(url)
-    if u.contains("google.") && (u.contains("/search") || u.contains("/sorry") || u.contains("accounts.google.") || u.contains("/maps")) {
-        return "google search/sorry/accounts/maps -> cdp fallback"
-    }
-    if u.contains("challenges.cloudflare.com") || u.contains("turnstile") || u.contains("hcaptcha.com") || u.contains("recaptcha") || u.contains("datadome") || u.contains("perimeterx") || u.contains("arkoselabs") {
-        return "challenge-vendor host -> cdp fallback"
-    }
-    ""
-}
-
-// Pure desired-tier decision (no state mutation): which tier SHOULD serve
-// this URL under the current mode. The controller compares this against the
-// tier its live CDP client is actually connected to and only then commits
-// a switch (probe fallback, teardown old context, reconnect, re-navigate).
-pub fn desired_tier(state: RouterState, url: str, force_fallback: bool) -> (ActiveTier, str) {
-    match state.mode {
-        EngineMode.FallbackOnly => (ActiveTier.CdpFallback, "cdp-fallback-only mode"),
-        EngineMode.NativeOnly => (ActiveTier.Native, "native-only mode (no external cdp)"),
-        EngineMode.Auto => {
-            if force_fallback {
-                (ActiveTier.CdpFallback, "reactive escalation (challenge/thin/JS-shell)")
-            } else if classify_media_url(url) {
-                (ActiveTier.CdpFallback, "heavy media route -> isolated cdp fallback context")
-            } else {
-                let fallback_reason = classify_fallback_url(url)
-                if fallback_reason.is_empty() {
-                    (ActiveTier.Native, "native bloodx engine (primary)")
-                } else {
-                    (ActiveTier.CdpFallback, fallback_reason)
-                }
-            }
-        }
-    }
-}
-
-@derive(Eq, Show, std.Json)
-pub struct EscalationDecision {
-    pub escalate: bool,
-    pub reason: str,
-}
-
-// Reactive escalation decision after a native BloodX render: escalate to
-// the optional CDP fallback exactly once on any classified challenge (Google
-// /sorry, Cloudflare interstitial/Turnstile, hCaptcha/reCAPTCHA, DataDome,
-// PerimeterX, Akamai, AWS WAF, unsupported-browser wall, empty SPA shell),
-// on thin pages, and on thin JS shells. Geo-splash/consent is dismissed,
-// not escalated. No captcha solver defeat: the fallback is a real external
-// engine that may auto-pass in-browser; its result is reported honestly.
-pub fn should_escalate(report: ChallengeReport, text_len: u64, script_count: u64) -> EscalationDecision {
-    if report.kind == ChallengeKind.GeoSplash {
-        return EscalationDecision { escalate: false, reason: "geo-splash/consent: dismiss, do not escalate" }
-    }
-    if report.kind != ChallengeKind.None {
-        return EscalationDecision { escalate: true, reason: "challenge on native path: ${report.reason}" }
-    }
-    if text_len < 300 {
-        return EscalationDecision { escalate: true, reason: "thin native page (<300 chars) -> cdp fallback" }
-    }
-    if text_len < 600 && script_count >= 3 {
-        return EscalationDecision { escalate: true, reason: "thin JS shell on native path (<600 chars, >=3 scripts) -> cdp fallback" }
-    }
-    EscalationDecision { escalate: false, reason: "rich native page: stay on bloodx engine" }
-}
-
-// Commits a tier switch to router state (single-browser-resident):
-// 1. Native and CDP-fallback paths are NEVER resident simultaneously.
-// 2. Entering fallback ALWAYS triggers isolated BrowserContext recycle.
-// 3. Leaving fallback for native is an auto-demote that disposes the
-//    fallback context (prevents the 3,830 MB stuck-fallback regression).
-pub fn commit_tier_switch(mut state: RouterState, tier: ActiveTier, reason: str) -> TransitionPlan {
-    if tier == ActiveTier.CdpFallback {
-        let already_t3 = state.active_tier == ActiveTier.CdpFallback && state.fallback_resident
-        let shut_t1 = state.native_resident
-        state.active_tier = ActiveTier.CdpFallback
-        state.native_resident = false
-        state.fallback_resident = true
-        if !already_t3 {
-            state.total_escalations += 1
-        }
-        state.total_context_recycles += 1
-        return TransitionPlan {
-            target_tier: ActiveTier.CdpFallback,
-            shutdown_native: shut_t1,
-            shutdown_fallback: false,
-            recycle_isolated_context: true,
-            migrate_cookies: shut_t1,
-            reason: reason.clone(),
-        }
-    }
-    let shut_t3 = state.fallback_resident
-    let tier_changed = state.active_tier != ActiveTier.Native
-    if shut_t3 {
-        state.total_demotions += 1
-    }
-    state.active_tier = ActiveTier.Native
-    state.native_resident = true
-    state.fallback_resident = false
-    TransitionPlan {
-        target_tier: ActiveTier.Native,
-        shutdown_native: false,
-        shutdown_fallback: shut_t3,
-        recycle_isolated_context: tier_changed,
-        migrate_cookies: shut_t3,
-        reason: if shut_t3 && reason == "native bloodx engine (primary)" { "auto-demote to native bloodx engine + dispose cdp fallback" } else { reason.clone() },
-    }
-}
-
-// Computes + commits the single-browser-resident transition for a target.
-pub fn plan_navigation(mut state: RouterState, url: str, force_fallback: bool) -> TransitionPlan {
-    let (tier, reason) = desired_tier(state, url, force_fallback)
-    commit_tier_switch(mut state, tier, reason)
-}
-
-// Full session teardown: no tier resident, tab pool emptied, isolated
-// context recycle required. Caller must still closeTarget +
-// disposeBrowserContext + close the WebSocket on the live client.
-pub fn plan_teardown(mut state: RouterState) -> TransitionPlan {
-    let shut_t1 = state.native_resident
-    let shut_t3 = state.fallback_resident
-    state.active_tier = ActiveTier.Native
-    state.native_resident = false
-    state.fallback_resident = false
+pub fn clear_tabs(mut state: RouterState) {
     state.tabs = Vec.new<TabRecord>()
     state.active_tab_id = 0
-    state.total_context_recycles += 1
-    TransitionPlan {
-        target_tier: ActiveTier.Native,
-        shutdown_native: shut_t1,
-        shutdown_fallback: shut_t3,
-        recycle_isolated_context: true,
-        migrate_cookies: false,
-        reason: "session teardown: dispose isolated context, close client",
-    }
-}
-
-// Tools the native BloodX engine serves itself (no external CDP needed).
-pub fn is_native_tool(name: str) -> bool {
-    // BloodX v0.5.0: the native Blood engine handles all core browsing, HTTPS/TLS,
-    // DOM/JS micro-VM, PNG screenshots, cookie jar, and live interaction natively.
-    // External CDP fallback is strictly optional (FallbackOnly mode or explicit switch).
-    !name.is_empty()
-}
-
-// Which path should serve a tool call. smart_goto is native-first in Auto
-// (demoting out of fallback for ordinary URLs); plain goto and read tools
-// stay on the current path; interactive/JS/screenshot/network tools need
-// the optional CDP fallback. NativeOnly never leaves the BloodX engine.
-pub fn route_tool(state: RouterState, current: ActiveTier, name: str, url: str) -> ActiveTier {
-    if state.mode == EngineMode.NativeOnly {
-        return ActiveTier.Native
-    }
-    if name == "smart_goto" {
-        let (tier, _) = desired_tier(state, url, false)
-        return tier
-    }
-    if is_native_tool(name) {
-        return current
-    }
-    ActiveTier.CdpFallback
 }
 
 pub fn set_freeze_policy(mut state: RouterState, auto_freeze: bool, after_tabs: u64, after_minutes: u64, after_ms: u64) {
@@ -331,7 +121,6 @@ pub fn open_tab(mut state: RouterState, url: str, title: str, ctx_id: str) -> u6
         history: [url.clone()],
         form_state_json: "",
         tier: state.active_tier,
-        isolated_context_id: ctx_id.clone(),
     })
     tid
 }
@@ -352,7 +141,6 @@ pub fn update_active_tab(mut state: RouterState, url: str, title: str, ctx_id: s
                 state.tabs[i].discarded = false
                 if !ctx_id.is_empty() {
                     state.tabs[i].context_id = ctx_id.clone()
-                    state.tabs[i].isolated_context_id = ctx_id.clone()
                     state.tabs[i].resident = true
                 }
                 return state.active_tab_id
@@ -379,7 +167,6 @@ pub fn bind_tab_context(mut state: RouterState, tab_id: u64, ctx_id: str) {
         if i >= state.tabs.len() { break }
         if state.tabs[i].id == tab_id {
             state.tabs[i].context_id = ctx_id.clone()
-            state.tabs[i].isolated_context_id = ctx_id.clone()
             let is_res = !ctx_id.is_empty()
             state.tabs[i].resident = is_res
             state.tabs[i].frozen = !is_res
@@ -408,7 +195,6 @@ pub fn mark_tab_frozen(mut state: RouterState, tab_id: u64, scroll_y: i64, histo
         if state.tabs[i].id == tab_id {
             let old_cid = state.tabs[i].context_id.clone()
             state.tabs[i].context_id = ""
-            state.tabs[i].isolated_context_id = ""
             state.tabs[i].resident = false
             state.tabs[i].frozen = true
             state.tabs[i].discarded = true
@@ -432,7 +218,6 @@ pub fn mark_context_discarded(mut state: RouterState, ctx_id: str) {
         if i >= state.tabs.len() { break }
         if state.tabs[i].context_id == ctx_id {
             state.tabs[i].context_id = ""
-            state.tabs[i].isolated_context_id = ""
             state.tabs[i].resident = false
             state.tabs[i].frozen = true
             state.tabs[i].discarded = true
@@ -592,24 +377,8 @@ pub fn wildcard_match(pattern: str, text: str) -> bool {
     pi == p_len
 }
 
-test "single-browser-resident escalation and auto-demotion invariant" {
-    let r = router_new(EngineMode.Auto)
-    let p1 = plan_navigation(mut r, "https://www.youtube.com/watch?v=abc", false)
-    assert p1.target_tier == ActiveTier.CdpFallback
-    assert p1.shutdown_native == true
-    assert p1.recycle_isolated_context == true
-    assert r.native_resident == false && r.fallback_resident == true
-
-    let p2 = plan_navigation(mut r, "https://example.com", false)
-    assert p2.target_tier == ActiveTier.Native
-    assert p2.shutdown_fallback == true
-    assert p2.migrate_cookies == true
-    assert r.native_resident == true && r.fallback_resident == false
-    assert r.total_escalations == 1 && r.total_demotions == 1
-}
-
 test "unlimited logical tabs never evict oldest, pin exempts from lru, close by exact id" {
-    let r = router_new(EngineMode.Auto)
+    let r = router_new(EngineMode.Native)
     let t1 = open_tab(mut r, "https://t0.com", "T0", "ctx0")
     let t2 = open_tab(mut r, "https://t1.com", "T1", "ctx1")
     loop (i: u64 = 2) {
@@ -625,61 +394,11 @@ test "unlimited logical tabs never evict oldest, pin exempts from lru, close by 
     assert r.tabs.len() == 99
 }
 
-test "smart routing pre-escalates google and challenge hosts only" {
-    let r = router_new(EngineMode.Auto)
-    let (t_google, _) = desired_tier(r, "https://www.google.com/search?q=bloodx", false)
-    assert t_google == ActiveTier.CdpFallback
-    let (t_sorry, _) = desired_tier(r, "https://www.google.com/sorry/index?continue=x", false)
-    assert t_sorry == ActiveTier.CdpFallback
-    let (t_cf, _) = desired_tier(r, "https://challenges.cloudflare.com/turnstile/v0/api.js", false)
-    assert t_cf == ActiveTier.CdpFallback
-    let (t_fast, _) = desired_tier(r, "https://example.com/", false)
-    assert t_fast == ActiveTier.Native
-    let (t_fonts, _) = desired_tier(r, "https://fonts.googleapis.com/css2?family=Inter", false)
-    assert t_fonts == ActiveTier.Native
-    let rn = router_new(EngineMode.NativeOnly)
-    let (t_native, _) = desired_tier(rn, "https://www.google.com/search?q=x", false)
-    assert t_native == ActiveTier.Native
-    let rf = router_new(EngineMode.FallbackOnly)
-    let (t_fb, _) = desired_tier(rf, "https://example.com/", false)
-    assert t_fb == ActiveTier.CdpFallback
-}
-
-test "reactive escalation on challenge thin and js-shell, not geo or rich" {
-    let cf = classify_page("https://example.com", 403, "Just a moment...", "Checking your browser", "<div class=\"cf-browser-verification\"></div>")
-    assert should_escalate(cf, 50, 1).escalate == true
-    let sorry = classify_page("https://www.google.com/sorry/index", 200, "Sorry", "unusual traffic from your computer network", "")
-    assert should_escalate(sorry, 5000, 1).escalate == true
-    let geo = classify_page("https://example.com", 200, "Hi", "choose a country", "")
-    assert should_escalate(geo, 20, 0).escalate == false
-    let ok = ChallengeReport { kind: ChallengeKind.None, action: ChallengeAction.Allow, fast_fail: false, reason: "ok" }
-    assert should_escalate(ok, 50, 0).escalate == true
-    assert should_escalate(ok, 200, 5).escalate == true
-    assert should_escalate(ok, 200, 1).escalate == true
-    assert should_escalate(ok, 5000, 20).escalate == false
-}
-
-test "teardown clears residency and tabs" {
-    let r = router_new(EngineMode.Auto)
-    let _p = plan_navigation(mut r, "https://www.youtube.com/watch?v=abc", false)
-    let _t = open_tab(mut r, "https://www.youtube.com/watch?v=abc", "Y", "ctx1")
-    let td = plan_teardown(mut r)
-    assert td.recycle_isolated_context == true
-    assert td.shutdown_fallback == true
-    assert r.native_resident == false && r.fallback_resident == false
+test "clear_tabs empties tab list cleanly" {
+    let r = router_new(EngineMode.Native)
+    let _t = open_tab(mut r, "https://example.com", "E", "ctx1")
+    clear_tabs(mut r)
     assert r.tabs.is_empty() && r.active_tab_id == 0
-}
-
-test "route_tool is native-first and fallback only for interactive tools" {
-    let r = router_new(EngineMode.Auto)
-    assert route_tool(r, ActiveTier.CdpFallback, "smart_goto", "https://example.com/") == ActiveTier.Native
-    assert route_tool(r, ActiveTier.Native, "smart_goto", "https://www.google.com/search?q=x") == ActiveTier.CdpFallback
-    assert route_tool(r, ActiveTier.Native, "text", "") == ActiveTier.Native
-    assert route_tool(r, ActiveTier.CdpFallback, "text", "") == ActiveTier.CdpFallback
-    assert route_tool(r, ActiveTier.Native, "click", "") == ActiveTier.Native
-    assert route_tool(r, ActiveTier.Native, "evaluate", "") == ActiveTier.Native
-    let rn = router_new(EngineMode.NativeOnly)
-    assert route_tool(rn, ActiveTier.Native, "click", "") == ActiveTier.Native
 }
 
 test "wildcard_match filters graphql and api urls" {
@@ -689,7 +408,7 @@ test "wildcard_match filters graphql and api urls" {
 }
 
 test "idle-time auto-freeze respects pin and active" {
-    let r = router_new(EngineMode.Auto)
+    let r = router_new(EngineMode.Native)
     let t1 = open_tab(mut r, "https://a.test", "A", "c1")
     let t2 = open_tab(mut r, "https://b.test", "B", "c2")
     let t3 = open_tab(mut r, "https://c.test", "C", "c3")

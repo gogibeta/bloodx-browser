@@ -7,19 +7,18 @@ namespace engine
 // URL parsing, coherent HTTP request building from the sealed identity,
 // HTTP response/chunked decoding, DOM extraction (snapshot.blood),
 // JS-lite static script-state extraction (below), challenge
-// classification, and the native-vs-fallback decision.
+// classification, and native page extraction.
 //
 // JS-lite honesty: BloodX does NOT execute JavaScript yet. It extracts
 // what script-heavy pages already embed in HTML — __NEXT_DATA__ /
 // JSON-LD / noscript / meta refresh / canonical — which covers many
 // SSR/SSG pages with zero JS engine RAM. Pages that still render thin,
 // challenge-walled, or JS-shell-only escalate to the OPTIONAL external
-// CDP fallback (controller), never silently.
+// native controller, never silently.
 //
 // Transport honesty: this crate is pure (no Net/Fs). The controller owns
 // sockets. Native https needs a verified Blood TLS client (pkg/http
-// spike); until then https routes to the CDP fallback when configured
-// and is reported honestly when it is not. See README "Native vs fallback".
+// pure-Blood TLS 1.3 + HTTP/2 in controller/tls_chrome.blood.
 
 @derive(Eq, Show, std.Json)
 pub struct UrlParts {
@@ -69,7 +68,7 @@ pub fn parse_url(url: str) -> UrlParts {
 
 // IPv4 literal / localhost to u32 for std.sys.Net. 0 = not an IP literal
 // (hostname: native DNS is not in the verified std surface yet, so the
-// controller routes hostname http to the CDP fallback honestly).
+// controller handles hostname HTTP/HTTPS natively).
 pub fn ipv4_to_u32(host: str) -> u64 {
     if host == "localhost" || host == "127.0.0.1" {
         return 2130706433
@@ -401,12 +400,12 @@ pub struct NativePage {
     pub page: ExtractedPage,
     pub js: JsLite,
     pub challenge: ChallengeReport,
-    pub needs_fallback: bool,
-    pub fallback_reason: str,
+    pub thin_or_challenged: bool,
+    pub status_note: str,
 }
 
 // Full native render: DOM extract + JS-lite enrichment + challenge +
-// fallback decision. Embedded SSR state / noscript text enriches thin
+// page assessment. Embedded SSR state / noscript text enriches thin
 // body text before the thin/JS-shell decision, so SSR pages stay native.
 pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     let lower = ascii_lower(html)
@@ -422,29 +421,31 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     // Classify after SSR/noscript enrichment so stateful pages are not
     // misread as empty SPA shells.
     let challenge = classify_page(url, status, page.title, page.text, html)
-    let decision = should_escalate(challenge, page.text.len(), js.script_count)
-    // SSR embedded state is usable content: a thin-but-stateful page with
-    // no challenge stays native (JS-lite already extracted the state).
     let ssr_stateful = challenge.kind == ChallengeKind.None && !js.embedded_state.is_empty() && page.text.len() >= 600
-    let needs = (decision.escalate && !ssr_stateful) || status == 403 || status == 429 || status == 503
+    let ch_hit = challenge.kind != ChallengeKind.None && challenge.kind != ChallengeKind.GeoSplash
+    let thin_hit = !ssr_stateful && (page.text.len() < 300 || (page.text.len() < 600 && js.script_count >= 3))
+    let needs = ch_hit || thin_hit || status == 403 || status == 429 || status == 503
+    let note = if ch_hit {
+        challenge.reason.clone()
+    } else if status == 403 || status == 429 || status == 503 {
+        "http $status on native path"
+    } else if thin_hit && page.text.len() < 300 {
+        "thin native page (<300 chars)"
+    } else if thin_hit {
+        "thin JS shell (<600 chars, >=3 scripts)"
+    } else {
+        ""
+    }
     NativePage {
         page: move page,
         js: js,
         challenge: challenge,
-        needs_fallback: needs,
-        fallback_reason: if needs && decision.escalate {
-            decision.reason
-        } else if needs {
-            "http $status on native path -> cdp fallback"
-        } else {
-            ""
-        },
+        thin_or_challenged: needs,
+        status_note: note,
     }
 }
 
-// Native snapshot with the same [@N]/[eN] ref shape as the fallback
-// snapshot. Refs are data-bx-id positions in document order; interactive
-// tools re-snapshot on the fallback before acting.
+// Native snapshot with stable [@N]/[eN] refs in document order.
 pub fn native_snapshot(page: ExtractedPage) -> str {
     let out = std.bytes.Bytes.with_capacity(4096)
     out.push_str("- document ")
@@ -530,9 +531,9 @@ test "js-lite extracts next data and native page thin page escalates" {
     assert np.js.has_next_data == true
     assert np.js.meta_description == "Widgets"
     assert np.page.text.contains("BloodX Widget")
-    assert np.needs_fallback == true
+    assert np.thin_or_challenged == true
     let shell = native_extract("http://127.0.0.1/app", 200, "<html><head><title>App</title></head><body><script src=a.js></script><script src=b.js></script><script src=c.js></script></body></html>")
-    assert shell.needs_fallback == true
+    assert shell.thin_or_challenged == true
 }
 
 test "base64_decode and utf8-safe cap_str" {

@@ -1,7 +1,7 @@
 namespace engine
 
 // BloodX Native Pure-Blood WebGL 1/2 Software Rasterizer (caps: []).
-// Implements a genuine software WebGL pipeline in pure Blood (zero Chromium,
+// Implements a genuine software WebGL pipeline in pure Blood (zero external browser,
 // zero OpenGL/Vulkan FFI): RGBA framebuffer, Z-buffer, clearColor/clear,
 // viewport, vertex buffers, shaders/programs tracking, drawArrays
 // (TRIANGLES with barycentric RGB interpolation, LINES, POINTS),
@@ -249,7 +249,7 @@ pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64
             continue(i + 3)
         }
     } else {
-        // POINTS / LINES fallback raster
+        // POINTS / LINES point/line raster
         loop (i: u64 = 0) {
             if i >= count { break }
             let v = first + i

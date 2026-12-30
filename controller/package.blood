@@ -1,12 +1,11 @@
 Package {
     name: "controller"
-    version: "0.33.0"
+    version: "0.61.0"
     entry: "controller.main"
     ffi: Ffi {}
     deps: [
         Dep { name: "engine" }
         Dep { name: "v8bridge", allow_ffi: true }
-        Dep { name: "cdp" }
         Dep { name: "html", source: .Blood }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "brotli", source: .Blood }

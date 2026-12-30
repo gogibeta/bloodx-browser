@@ -3,7 +3,7 @@
 
 Verifies all v0.56.0 live-vs-fixture parity fixes against ./bin/bloodx
 under a clean environment (`env -i PATH=... HOME=<tmp>`):
-  1. Zero-env default EngineMode is NativeOnly (no FALLBACK_UNAVAILABLE).
+  1. Zero-env default EngineMode is Native (pure-Blood native-only).
   2. Zero-env default profile_dir persists cookies.json across processes.
   3. Zero-env critical subresources are ON by default (opt-out via =0).
   4. Svelte 5 ChildNode anchor.before/after/remove/replaceWith + focus().
@@ -47,13 +47,13 @@ def test_1_zero_env_native_default():
         r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(tmp), timeout=10)
         assert r.returncode == 0, f"doctor failed: {r.stderr}"
         doc = json.loads(r.stdout.strip().splitlines()[-1])
-        assert doc.get("version") == "0.59.0", f"expected 0.59.0 got {doc.get('version')}"
-        assert doc.get("mode") == "NativeOnly", f"expected NativeOnly in clean env, got {doc.get('mode')}"
-        assert doc.get("fallback_configured") is False
+        assert doc.get("version") == "0.61.0", f"expected 0.61.0 got {doc.get('version')}"
+        assert doc.get("mode") == "Native", f"expected NativeOnly in clean env, got {doc.get('mode')}"
+        assert "fallback_configured" not in doc
         # Explicit BLOODX_MODE=auto still works
         r2 = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(tmp, {"BLOODX_MODE": "auto"}), timeout=10)
         doc2 = json.loads(r2.stdout.strip().splitlines()[-1])
-        assert doc2.get("mode") == "Auto", f"expected Auto when explicit, got {doc2.get('mode')}"
+        assert doc2.get("mode") == "Native", f"expected Native in pure-Blood v0.60, got {doc2.get('mode')}"
 
 
 def test_2_zero_env_cookie_persistence():

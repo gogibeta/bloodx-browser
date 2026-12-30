@@ -52,7 +52,7 @@ Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven
    - Isolated `iframe.contentDocument`/`contentWindow` (preventing CreepJS `cssMedia` iframe `body.innerHTML` writes from wiping main `document.body.childNodes`), preserved attributes in `cloneNode`, ensured `v8_session_drain_event_loop` re-checks queued timers after microtasks, and updated `serializeDom()` to walk patched child cards without IDs.
    - Verified on live CreepJS (`--dump text`): grew from `501` bytes (emoji div only) to `25,480` bytes containing full 64-char `FP ID`, 64-char `Fuzzy` hash, `Headless`/`Stealth` scores, `Timezone`, `Intl`, `WebGL`, `Canvas`, `Navigator`, and `Audio` cards in ~502ms.
 5. **Caps & Maglev Stripping Audit**:
-   - Zero cap widening: `engine/package.blood` remains strictly `caps: []` (zero FFI/Unsafe); `cdp` has no FFI; `v8bridge` has `ffi: Ffi {}` (`v8` `allow_ffi: true`); `controller` unchanged.
+   - Zero cap widening: `engine/package.blood` remains strictly `caps: []` (zero FFI/Unsafe); `v8bridge` has `ffi: Ffi {}` (`v8` `allow_ffi: true`); `controller` unchanged.
    - Binary size: `9,734,112` bytes (`9.3 MiB` / `9.7 MB`), idle `pss_kb=2816` / `rss_kb=2820` (`2.8 MB`), post-suite-40 `ctrl_pss_kb=43817` (`42.8 MiB`) vs `157968` (`154.3 MiB`) for `bytecode`.
    - **Maglev**: `deps/v8-blood/src/maglev/` is 29 files / 13,593 lines with 72 direct references from non-maglev files (`codegen/`, `flags/`, `base/memory.blood`, `execution/`). Stripping Maglev would require forking ~15+ upstream `v8-blood` files for ~0.7–1.0 MB binary savings and zero runtime RAM savings under `--jitless`; decision is to keep upstream vendoring clean.
 
@@ -70,7 +70,7 @@ Base commit: `b1a6594` (`v0.12.0`). All changes in `v0.13.0` address only proven
 - Base-URL-aware ESM graph loader with RFC 3986 `../` normalization, `import.meta.url`, compact no-space `import`/`export` syntax, and module namespace caching.
 
 ## v0.17.0 Updates
-- Unified zero-env default path across CLI `fetch`/`goto`, `suite 40`, MCP stdio/HTTP, and headed `serve`: `EngineMode.NativeOnly` when `BLOODX_CDP_FALLBACK` is unset, critical subresources ON by default (bounded 3 / 350ms, opt-out `BLOODX_SUBRESOURCES=0`), and persistent cookie jar at `$HOME/.cache/bloodx/profile/cookies.json` (opt-out `BLOODX_PROFILE_DIR=none`).
+- Unified zero-env default path across CLI `fetch`/`goto`, `suite 40`, MCP stdio/HTTP, and headed `serve`: `EngineMode.Native` (100% pure-Blood native), critical subresources ON by default (bounded 3 / 350ms, opt-out `BLOODX_SUBRESOURCES=0`), and persistent cookie jar at `$HOME/.cache/bloodx/profile/cookies.json` (opt-out `BLOODX_PROFILE_DIR=none`).
 - Deleted duplicate V8 network drain loop in `controller/native.blood` (`native_run_v8blood_page`), routing all page fetches through `native_v8_drain_network` so `document.cookie` writes sync into `s.cookie_jar` before every `fetch()`/`XHR`/module round.
 - Added standard `ChildNode` methods (`before`, `after`, `remove`, `replaceWith`) on `Node.prototype` plus `Element.prototype.focus()`/`blur()` in `v8bridge/web_bootstrap.blood`, unblocking Svelte 5 `#text` mount anchors (`crates.io` hydrated from `73` chars -> `6,736` chars in clean env).
 - Enabled safe `http.Client` fallback on non-certificate TLS 1.2 framing/empty-response errors in `controller/tls_chrome.blood` while keeping TLS 1.3 JA4 `t13d1516h2_8daaf6152771_a66db7f775f8` byte-for-byte unchanged.

@@ -6,8 +6,8 @@ Verifies v0.56.0 generic fixes end-to-end against ./bin/bloodx:
      and non-dirty inputs while preserving user-dirty fill/type values.
   2. RFC 6265 §5.2.2 document.cookie deletion via negative Max-Age (-1) & past Expires (<2026),
      plus cookie ingestion from fill/type input listeners into native cookie jar.
-  3. Honest Akamai /splashui/challenge fast-fail in default Auto mode without CDP fallback.
-  4. Bounded SSR-rich (>=1500 chars) script/drain tail + version 0.59.0 doctor check.
+  3. Honest Akamai /splashui/challenge fast-fail in pure-Blood Native mode.
+  4. Bounded SSR-rich (>=1500 chars) script/drain tail + version 0.61.0 doctor check.
 """
 import http.server
 import json
@@ -181,13 +181,13 @@ def main():
         assert "c=3" in t2 and "a=1" not in t2 and "b=2" not in t2, f"cookie deletion failed: {t2}"
         print("PASS 2: RFC 6265 document.cookie negative max-age & past expires deletion")
 
-        # 3. Honest Akamai fast-fail in default Auto mode when no CDP fallback configured
+        # 3. Honest Akamai fast-fail in pure-Blood Native mode
         t0 = time.monotonic()
         eb = cli.call("goto", {"url": f"{base}/splashui/challenge?ru=1"})
         dt_ms = (time.monotonic() - t0) * 1000
         assert eb.get("ok") is True and eb.get("challenge", {}).get("kind") == "Akamai", eb
-        assert dt_ms < 1500, f"Akamai wall did not fast-fail in Auto mode without fallback: {dt_ms:.1f}ms"
-        print(f"PASS 3: Akamai /splashui/challenge honest fast-fail in Auto mode without fallback ({dt_ms:.1f}ms)")
+        assert dt_ms < 1500, f"Akamai wall did not fast-fail in Native mode: {dt_ms:.1f}ms"
+        print(f"PASS 3: Akamai /splashui/challenge honest fast-fail in Native mode ({dt_ms:.1f}ms)")
 
         # 4. Bounded SSR-rich tail + version 0.56.0 doctor
         t0 = time.monotonic()
@@ -196,7 +196,7 @@ def main():
         assert sr.get("ok") is True and sr.get("text_len", 0) >= 1500 and sr_ms < 2200, (sr, sr_ms)
         doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": home}, timeout=10)
         d = json.loads(doc.stdout)
-        assert d.get("ok") is True and d.get("version") == "0.59.0", d
+        assert d.get("ok") is True and d.get("version") == "0.61.0", d
         print(f"PASS 4: Bounded SSR-rich tail ({sr_ms:.1f}ms) + doctor version 0.56.0")
 
         print("=== v0.56.0 Regressions: 4/4 PASS, 0 FAIL ===")

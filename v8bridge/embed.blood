@@ -124,11 +124,40 @@ pub fn v8_create_isolate(enable_jit: bool) -> Result<v8.Iso, str> needs { v8.Rt 
 
 pub shareable extern service LibcMem {
     fn malloc_trim(pad: u64) -> i32 = "malloc_trim";
+    fn fork() -> i32 = "fork";
+    fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 = "waitpid";
+    fn _exit(code: i32) = "_exit";
 }
 
 /// Return freed glibc heap arena pages back to the OS.
 pub fn v8_trim_heap() needs { v8bridge.LibcMem } {
     let _ = LibcMem.malloc_trim(0)
+}
+
+/// Fork an isolated child process for crash-safe Maglev execution.
+pub fn v8_fork() -> i32 needs { v8bridge.LibcMem } {
+    LibcMem.fork()
+}
+
+/// Wait for a forked Maglev child and return (ok, trap_reason).
+pub fn v8_wait_child(pid: i32) -> (bool, str) needs { v8bridge.LibcMem } {
+    let st: Vec<i32> = [0]
+    let _ = LibcMem.waitpid(pid, mut st, 0)
+    let raw = st[0]
+    let sig = raw & 127
+    let code = (raw >> 8) & 255
+    if sig != 0 {
+        (false, "maglev_trap_sig=${std.text.show(sig)}")
+    } else if code != 0 {
+        (false, "maglev_trap_rc=${std.text.show(code)}")
+    } else {
+        (true, "")
+    }
+}
+
+/// Terminate a forked child without flushing parent buffers or destructors.
+pub fn v8_child_exit(code: i32) needs { v8bridge.LibcMem } {
+    LibcMem._exit(code)
 }
 
 /// Dispose a v8-blood isolate and release all mmap'd heap + register stack pages.

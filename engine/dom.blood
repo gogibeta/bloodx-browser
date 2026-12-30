@@ -171,6 +171,8 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let cur_script_type = ""
     let script_buf = std.bytes.Bytes.new()
     let title_buf = std.bytes.Bytes.new()
+    let style_buf = std.bytes.Bytes.new()
+    let cur_style_nid: u64 = 0
 
     loop () {
         if i >= n { break }
@@ -237,7 +239,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             // Check comment <!-- ... --> (preserve as #comment node for SSR hydration anchors)
             if i + 3 < n && raw_html.byte(i + 1) == 33 && raw_html.byte(i + 2) == 45 && raw_html.byte(i + 3) == 45 {
                 let end_c = try { raw_html.find_from("-->", i + 4)? } catch { _ => n }
-                if !in_script && !in_style && doc.nodes.len() < 12000 {
+                if !in_script && !in_style && doc.nodes.len() < 24000 {
                     let c_text = raw_html[i + 4..end_c].clone()
                     let parent_id = if stack.is_empty() { 0 } else { stack[stack.len() - 1] }
                     let nid = doc.nodes.len()
@@ -285,6 +287,9 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                     script_buf.clear()
                 } else if ctag == "style" && in_style {
                     in_style = false
+                    let cs_s = try { style_buf.to_str()? } catch { _ => "" }
+                    if cur_style_nid < doc.nodes.len() { doc.nodes[cur_style_nid].text = cs_s.trim().clone() }
+                    style_buf.clear()
                 } else if ctag == "title" && in_title {
                     in_title = false
                     let ts = try { title_buf.to_str()? } catch { _ => "" }
@@ -370,7 +375,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                     script_buf.clear()
                 }
             }
-            else if tag_clean == "style" && !self_close { in_style = true }
+            else if tag_clean == "style" && !self_close { in_style = true; cur_style_nid = nid; style_buf.clear() }
             else if tag_clean == "title" && !self_close { in_title = true; title_buf.clear() }
             else if !self_close && !is_void_tag(tag_clean) {
                 stack.push(nid)
@@ -383,7 +388,9 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 script_buf.push_str(seg)
             } else if in_title {
                 title_buf.push_str(seg)
-            } else if !in_style {
+            } else if in_style {
+                style_buf.push_str(seg)
+            } else {
                 let decoded = html.decode_entities(seg).trim().clone()
                 if !decoded.is_empty() {
                     let parent_id = stack[stack.len() - 1]
@@ -419,6 +426,17 @@ pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
         if node.tag == "script" || node.tag == "style" || node.tag == "head" || node.tag == "noscript" || node.tag == "#comment" {
             continue
         }
+        let is_hidden = false
+        for a in node.attrs {
+            let ak = ascii_lower(a.name)
+            if ak == "hidden" { is_hidden = true; break }
+            if ak == "aria-hidden" && ascii_lower(a.value.trim()) == "true" { is_hidden = true; break }
+            if ak == "style" {
+                let st_l = ascii_lower(a.value)
+                if st_l.contains("display:none") || st_l.contains("display: none") || st_l.contains("visibility:hidden") || st_l.contains("visibility: hidden") { is_hidden = true; break }
+            }
+        }
+        if is_hidden { continue }
         if node.tag == "#text" {
             if !node.text.is_empty() {
                 if out.len() > 0 { out.push_byte(32) }

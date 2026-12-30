@@ -196,7 +196,7 @@ pub fn font_width_factor(font_str: str, profile: IdentityProfile) -> f64 {
     }
     if low.contains("monospace") { return 0.60 }
     if low.contains("serif") && !low.contains("sans-serif") { return 0.52 }
-    0.55 // sans-serif fallback
+    0.55 // sans-serif default
 }
 
 pub fn canvas2d_measure_text(c: Canvas2DState, text: str, profile: IdentityProfile) -> f64 {
