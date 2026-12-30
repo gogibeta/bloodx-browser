@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""BloodX v0.55.0 proven-cause regression suite (zero BLOODX_* env vars).
+"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars).
 
-Verifies v0.55.0 logical tabs + LRU resident context eviction + real switch_tab:
+Verifies v0.56.0 logical tabs + LRU resident context eviction + real switch_tab:
   1. Open 25 tabs: list_tabs=25/25 (no blank+titled duplicates), LRU resident cap <=6 enforced,
      switch_tab(1) reloads discarded tab preserving session cookies & returns real title/text,
      switch_tab(25) restores resident tab without reload & returns real title/text.
   2. One record per tab across new_tab + goto, and close_tab disposes context & restores active tab.
   3. 25 heavy multi-hundred-node tabs keep resident contexts <=6 and PSS strictly bounded.
-  4. Version 0.55.0 doctor check.
+  4. Version 0.56.0 doctor check.
 """
 import http.server
 import json
@@ -249,7 +249,7 @@ def test_version_0530():
         )
         assert r.returncode == 0, r.stderr
         data = json.loads(r.stdout.strip().splitlines()[-1])
-        assert data["ok"] is True and data["version"] == "0.55.0", data
+        assert data["ok"] is True and data["version"] == "0.56.0", data
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print("PASS test_version_0530")
@@ -264,4 +264,4 @@ if __name__ == "__main__":
     ]
     for fn in tests:
         fn()
-    print(f"v0.55.0 regressions: {len(tests)}/{len(tests)} PASS")
+    print(f"v0.56.0 regressions: {len(tests)}/{len(tests)} PASS")

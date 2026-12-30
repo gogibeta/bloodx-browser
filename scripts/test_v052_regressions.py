@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""BloodX v0.55.0 proven-cause regression suite (zero BLOODX_* env vars).
+"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars).
 
-Verifies v0.55.0 generic HTML5/Fetch-Metadata/watchdog fixes end-to-end against ./bin/bloodx:
+Verifies v0.56.0 generic HTML5/Fetch-Metadata/watchdog fixes end-to-end against ./bin/bloodx:
   1. W3C Fetch Metadata §2.4 Sec-Fetch-User: ?1 on same-origin user navigations (form submit +
      repeat goto), omitted on JS-initiated hop-2; document.referrer matches wire Referer;
      HTML5 §4.10.21.3 submitter button (name=value) included in form query string.
   2. Zero-watchdog document.readyState initialization + adaptive watchdog keeps 15 inline scripts
      + loading -> interactive -> complete lifecycle fast and spec-correct.
   3. Adaptive watchdog (0.5ms -> 5ms) still terminates an infinite-loop script cleanly within budget.
-  4. Version 0.55.0 doctor check.
+  4. Version 0.56.0 doctor check.
 """
 import http.server
 import json
@@ -241,7 +241,7 @@ def test_version_0520():
         )
         assert r.returncode == 0, r.stderr
         data = json.loads(r.stdout.strip().splitlines()[-1])
-        assert data["ok"] is True and data["version"] == "0.55.0", data
+        assert data["ok"] is True and data["version"] == "0.56.0", data
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print("PASS test_version_0520")
@@ -256,4 +256,4 @@ if __name__ == "__main__":
     ]
     for fn in tests:
         fn()
-    print(f"v0.55.0 regressions: {len(tests)}/{len(tests)} PASS")
+    print(f"v0.56.0 regressions: {len(tests)}/{len(tests)} PASS")

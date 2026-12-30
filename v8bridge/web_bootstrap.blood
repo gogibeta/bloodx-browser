@@ -723,7 +723,7 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
       const newV = String(v);
       this._attrs[key] = newV;
       if (key === "id") { this.id = newV; __elementsById[newV] = this; }
-      if (key === "value" && this.value === undefined) this.value = newV;
+      if (key === "value" && (!this._dirtyValue || String((this._attrs && this._attrs.type) || this.type || "").toLowerCase() === "hidden")) this.value = newV;
       if (key === "name") this.name = newV;
       if (key === "type") this.type = newV;
       if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = newV;
@@ -1897,7 +1897,8 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
         if (eq <= 0) return;
         const cname = pair.slice(0, eq).trim();
         const low = s.toLowerCase();
-        const expired = /max-age\\s*=\\s*-?0\\b/.test(low) || /expires\\s*=[^;]*(1970|1990|1999|2000)/.test(low);
+        const expM = /expires\\s*=[^;]*\\b(19\\d\\d|20[01]\\d|202[0-5])\\b/.test(low);
+        const expired = /max-age\\s*=\\s*(?:-\\d+|0)\\b/.test(low) || expM;
         const cur = __cookieJarStr ? __cookieJarStr.split(";").map(x => x.trim()).filter(Boolean) : [];
         const kept = cur.filter(x => { const e = x.indexOf("="); return e <= 0 || x.slice(0, e).trim() !== cname; });
         if (!expired) kept.push(pair);
@@ -3359,12 +3360,14 @@ pub fn build_web_bootstrap_js(cfg_json: str) -> str {
           __fire(el, "keypress", KeyboardEvent, { key: ch });
           cur += ch;
           el.value = cur;
+          el._dirtyValue = true;
           __fire(el, "input", InputEvent, { data: ch });
           __fire(el, "keyup", KeyboardEvent, { key: ch });
         }
         __fire(el, "change", Event);
       } else {
         el.value = op.append ? (String(el.value || "") + textVal) : textVal;
+        el._dirtyValue = true;
         __fire(el, "input", InputEvent, { data: textVal });
         __fire(el, "change", Event);
       }

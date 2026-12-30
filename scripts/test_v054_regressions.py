@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.55.0 regression suite: unlimited logical tabs + configurable auto-freeze (count & idle-time)."""
+"""BloodX v0.56.0 regression suite: unlimited logical tabs + configurable auto-freeze (count & idle-time)."""
 import http.server, json, os, socketserver, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,10 +67,10 @@ def main():
     # 1. Version + default policy via doctor (zero env)
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODX_") and not k.startswith("MOLIPANDA_")}
     doc = json.loads(subprocess.check_output([BIN, "doctor"], env=clean_env, text=True))
-    assert doc["version"] == "0.55.0", doc
+    assert doc["version"] == "0.56.0", doc
     assert doc["mcp_tools"] == 83, doc
     assert doc["auto_freeze"] is True and doc["auto_freeze_after_tabs"] == 6 and doc["auto_freeze_after_minutes"] == 20, doc
-    print("PASS 1: doctor defaults (0.55.0, 83 tools, auto_freeze=true, after_tabs=6, after_minutes=20)")
+    print("PASS 1: doctor defaults (0.56.0, 83 tools, auto_freeze=true, after_tabs=6, after_minutes=20)")
 
     # 2. Precedence: config < env < CLI flags
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
@@ -172,7 +172,7 @@ def main():
     print("PASS 5: idle-time auto-freeze (1s override), pinned/active exempt, switch unfreezes exact text")
 
     srv.shutdown()
-    print("=== v0.55.0 Regressions: 5/5 PASS, 0 FAIL ===")
+    print("=== v0.56.0 Regressions: 5/5 PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":

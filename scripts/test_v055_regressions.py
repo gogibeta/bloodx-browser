@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.55.0 regression suite: HTML5 form/Enter parity, eBay Akamai honest fast-fail, O(1) hot-path."""
+"""BloodX v0.56.0 regression suite: HTML5 form/Enter parity, eBay Akamai honest fast-fail, O(1) hot-path."""
 import http.server, json, os, socketserver, subprocess, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -92,12 +92,12 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
 
-    # 1. Version 0.55.0 + doctor defaults
+    # 1. Version 0.56.0 + doctor defaults
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODX_") and not k.startswith("MOLIPANDA_")}
     doc = json.loads(subprocess.check_output([BIN, "doctor"], env=clean_env, text=True))
-    assert doc["version"] == "0.55.0" and doc["mcp_tools"] == 83, doc
+    assert doc["version"] == "0.56.0" and doc["mcp_tools"] == 83, doc
     assert doc["auto_freeze"] is True and doc["auto_freeze_after_tabs"] == 6 and doc["auto_freeze_after_minutes"] == 20, doc
-    print("PASS 1: doctor defaults (0.55.0, 83 tools, freeze policy preserved)")
+    print("PASS 1: doctor defaults (0.56.0, 83 tools, freeze policy preserved)")
 
     # 2. Form click submit: setAttribute('value') hidden input + '+' space encoding + SubmitEvent.submitter + Sec-Fetch-User
     cli = McpClient()
@@ -134,7 +134,7 @@ def main():
         cli.close()
 
     srv.shutdown()
-    print("=== v0.55.0 Regressions: 4/4 PASS, 0 FAIL ===")
+    print("=== v0.56.0 Regressions: 4/4 PASS, 0 FAIL ===")
 
 
 if __name__ == "__main__":
