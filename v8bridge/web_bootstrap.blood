@@ -95,14 +95,18 @@ if (!pm) {
 return { href: u, protocol: "https:", hostname: "", host: "", port: "", pathname: "/", search: "", hash: "", origin: "null" };
 }
 const protocol = pm[1], hostname = pm[2], port = pm[3] || "", rawPath = pm[4] || "/", search = pm[5] || "", hash = pm[6] || "";
+let pathname = rawPath;
+if (rawPath.indexOf("/.") >= 0 || rawPath.indexOf("//") >= 0) {
 const segs = [];
 for (const seg of rawPath.split("/")) {
 if (seg === "..") { if (segs.length > 0) segs.pop(); }
 else if (seg !== "" && seg !== ".") segs.push(seg);
 }
-const pathname = ("/" + segs.join("/") + (rawPath.endsWith("/") && segs.length > 0 ? "/" : "")).replace(/ /g, "%20");
-const encSearch = search.replace(/ /g, "%20");
-const rawHash = hash.replace(/ /g, "%20");
+pathname = "/" + segs.join("/") + (rawPath.endsWith("/") && segs.length > 0 ? "/" : "");
+}
+if (pathname.indexOf(" ") >= 0) pathname = pathname.replace(/ /g, "%20");
+const encSearch = search.indexOf(" ") >= 0 ? search.replace(/ /g, "%20") : search;
+const rawHash = hash.indexOf(" ") >= 0 ? hash.replace(/ /g, "%20") : hash;
 const encHash = rawHash === "#" ? "" : rawHash;
 const host = port ? (hostname + ":" + port) : hostname;
 const origin = protocol + "//" + host;

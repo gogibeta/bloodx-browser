@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regression suite:
+"""BloodX v0.73.0 regression suite:
 1. #746 fixed-bg screenshot paint (>=50 green samples) + #153 stroke + #168 ::before/::after + #254 SVG pattern + #729 grid order.
 2. #249 geometry: offsetWidth==200, clientWidth==185 (scrollbar-gutter:stable; overflow-y:scroll), ResizeObserver contentRect.width==185.
 3. #288 mouse_wheel under <style>body { overflow: hidden; }</style> stays at scrollY==0 (blocked==true).
 4. Tabs + goto lifecycle: goto/new_tab/switch_tab/close_tab resident/frozen accounting.
-5. Standalone repo/packaging invariants: vendor_v8_blood.sh executable, README.md '## Installer & WSL2 Notes' heading, doctor v0.71.0.
+5. Standalone repo/packaging invariants: vendor_v8_blood.sh executable, README.md '## Installer & WSL2 Notes' heading, doctor v0.73.0.
 """
 import base64
 import http.server
@@ -84,7 +84,7 @@ def main():
     vendor_sh = ROOT / "scripts" / "vendor_v8_blood.sh"
     assert vendor_sh.is_file() and os.access(vendor_sh, os.X_OK), "vendor_v8_blood.sh missing or not executable"
     doc = json.loads(subprocess.check_output([BIN, "doctor"], text=True))
-    assert doc.get("version") == "0.71.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
+    assert doc.get("version") == "0.73.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
 
     # 2. Local fixture server for #746 paint, #249 geometry, #288 wheel overflow:hidden, and tabs/goto
     class H(http.server.BaseHTTPRequestHandler):
@@ -148,7 +148,7 @@ def main():
         assert cl.get("ok") is True, cl
         tl2 = mcp_call(proc, 11, "tabs", {})
         assert isinstance(tl2, list) and len(tl2) == 1 and tl2[0]["id"] == tl[0]["id"] and tl2[0]["active"] is True, tl2
-        print(f"ALL v0.71.0 REGRESSION TESTS PASSED (#746 green={green_cnt}, #249={geo}, #288 sy={sy})")
+        print(f"ALL v0.73.0 REGRESSION TESTS PASSED (#746 green={green_cnt}, #249={geo}, #288 sy={sy})")
     finally:
         proc.terminate()
         srv.shutdown()

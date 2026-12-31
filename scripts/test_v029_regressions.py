@@ -121,7 +121,7 @@ def test_4_version_0290():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.71.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.73.0", r.stdout
 
 
 def main():

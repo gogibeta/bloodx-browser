@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regression suite:
+"""BloodX v0.73.0 regression suite:
 1. RFC 9110 / Fetch URL fragment stripping on wire across goto, link click, form GET/POST,
    fetch(), XMLHttpRequest, sendBeacon(), subresource <script>, and 302 redirects (inherit & replace),
    while preserving location.href, location.hash, document.URL, and same-doc hashchange with zero refetch.
 2. MCP tabs / list_tabs JSON-array response shape (id, resident, frozen, active, switch_tab, close_tab).
-3. Doctor v0.71.0 invariants (version 0.71.0, 83 MCP tools, js_jit=='off', zero CDP).
+3. Doctor v0.73.0 invariants (version 0.73.0, 83 MCP tools, js_jit=='off', zero CDP).
 """
 import http.server
 import json
@@ -53,7 +53,7 @@ def start_mcp():
 
 def main():
     doc = json.loads(subprocess.check_output([BIN, "doctor"], text=True))
-    assert doc.get("version") == "0.71.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
+    assert doc.get("version") == "0.73.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
 
     reqs = []
 
@@ -200,7 +200,7 @@ def main():
         tl2 = mcp_call(proc, 21, "tabs", {})
         assert isinstance(tl2, list) and len(tl2) == 1 and tl2[0]["id"] == tl[0]["id"] and tl2[0]["active"] is True, tl2
 
-        print(f"ALL v0.71.0 REGRESSION TESTS PASSED (wire_reqs={len(reqs)}, leaked=0)")
+        print(f"ALL v0.73.0 REGRESSION TESTS PASSED (wire_reqs={len(reqs)}, leaked=0)")
     finally:
         proc.terminate()
         srv.shutdown()

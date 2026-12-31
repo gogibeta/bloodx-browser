@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regression suite:
+"""BloodX v0.73.0 regression suite:
 1. HTML5 §4.10.21.2/3 Form Submission, Token-Script Drain, Child-Span Click, Enter Implicit Submit,
    Pre-Submit Beacon/Cookie Flush, and POST Chrome Nav Headers:
    - Homepage serves <form action="/search" method="GET"> with hidden tokens (source, ei, iflsig),
@@ -14,7 +14,7 @@
      Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document, Sec-Fetch-User: ?1).
 2. p95 Tail: External <script src="..."> batching preserves exact HTML5 sync-before-defer order
    across 6 external scripts with zero skipped scripts.
-3. Pure-Blood v0.71.0 doctor invariants (version 0.71.0, 83 MCP tools, jitless default, zero CDP).
+3. Pure-Blood v0.73.0 doctor invariants (version 0.73.0, 83 MCP tools, jitless default, zero CDP).
 """
 import http.server
 import json
@@ -265,7 +265,7 @@ def test_2_external_script_order_and_zero_skip():
 
 def test_3_v067_doctor_invariants():
     d = json.loads(subprocess.check_output([BIN, "doctor"], text=True, timeout=15))
-    assert d.get("version") == "0.71.0", d
+    assert d.get("version") == "0.73.0", d
     assert d.get("js_jit") == "off", d
     assert d.get("js_jit_wx") is True, d
     assert d.get("mcp_tools") == 83, d
@@ -277,4 +277,4 @@ if __name__ == "__main__":
     test_1_form_token_drain_click_enter_and_post_headers()
     test_2_external_script_order_and_zero_skip()
     test_3_v067_doctor_invariants()
-    print("ALL v0.71.0 REGRESSION TESTS PASSED")
+    print("ALL v0.73.0 REGRESSION TESTS PASSED")

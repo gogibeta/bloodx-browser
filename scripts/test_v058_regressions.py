@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 lean DOM fast-path & benchmark regression suite (zero BLOODX_* env)."""
+"""BloodX v0.73.0 lean DOM fast-path & benchmark regression suite (zero BLOODX_* env)."""
 import json
 import os
 import subprocess
@@ -150,7 +150,7 @@ def test_doctor_v058():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(), timeout=10)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.71.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == "0.73.0" and d["mcp_tools"] == 83, d
     assert d["auto_freeze"] is True and d["auto_freeze_after_tabs"] == 6 and d["auto_freeze_after_minutes"] == 20, d
     print("PASS test_doctor_v058")
 
@@ -158,4 +158,4 @@ def test_doctor_v058():
 if __name__ == "__main__":
     test_dom_fast_paths_and_semantics()
     test_doctor_v058()
-    print("v0.71.0 regressions: 2/2 PASS")
+    print("v0.73.0 regressions: 2/2 PASS")

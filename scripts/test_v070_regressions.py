@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regression suite:
+"""BloodX v0.73.0 regression suite:
 1. WHATWG URL space %20 encoding vs form + encoding: <a href> click, new URL(), fetch(), 302 Location,
    no double-encoding of %20, literal + preserved in URLs, while <form> GET encodes space as + and + as %2B.
 2. Exact single-delivery navigator.sendBeacon on ssr_rich page (count==1, body, content-type, no double-send).
-3. Doctor v0.71.0 invariants (version 0.71.0, 83 MCP tools, js_jit=='off', zero CDP).
+3. Doctor v0.73.0 invariants (version 0.73.0, 83 MCP tools, js_jit=='off', zero CDP).
 """
 import http.server
 import json
@@ -52,7 +52,7 @@ def start_mcp():
 
 def main():
     doc = json.loads(subprocess.check_output([BIN, "doctor"], text=True))
-    assert doc.get("version") == "0.71.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
+    assert doc.get("version") == "0.73.0" and doc.get("mcp_tools") == 83 and doc.get("js_jit") == "off", doc
 
     gets = []
     beacons = []
@@ -124,7 +124,7 @@ def main():
         mcp_call(proc, 8, "goto", {"url": f"{base}/"})
         mcp_call(proc, 9, "click", {"selector": "#b"})
         assert "/form?q=a+b%2Bc" in gets, f"Form + encoding regressed: {gets}"
-        print("ALL v0.71.0 REGRESSION TESTS PASSED")
+        print("ALL v0.73.0 REGRESSION TESTS PASSED")
     finally:
         proc.terminate()
         srv.shutdown()

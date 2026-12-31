@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regression suite:
+"""BloodX v0.73.0 regression suite:
 1. Google <meta content="origin" name="referrer"> W3C Referrer-Policy + [diag-hop] + form/Enter/repeat parity
 2. Lane B native fixes: #428 delayed img onload, #290 cross-tab StorageEvent, #743 network_body POST response,
    #736/#678 iframe preload + sandbox SecurityError + parent.postMessage, #262 external HTTP Worker + CSP
@@ -386,7 +386,7 @@ def main():
         assert perf["scaleMs"] < 800, f"#982 8000-sibling too slow: {perf}"
         print(f"PASS 4: #982 8k-siblings (.a~.b={perf['tildeN']}, nth-child(n of .b)={perf['ofAll']}, 2n={perf['ofEven']}) in {perf['scaleMs']}ms; bench9 dom={perf['domMs']}ms")
         c3.close()
-        print("ALL v0.71.0 REGRESSIONS PASSED (4/4)")
+        print("ALL v0.73.0 REGRESSIONS PASSED (4/4)")
     finally:
         srv.shutdown()
 

@@ -11,18 +11,31 @@ pub struct UrlParts {
 }
 
 pub fn strip_url_fragment(url: str) -> str {
-    try {
-        let fi = url.find("#")?
-        url[0..fi].clone()
-    } catch { _ => url.clone() }
+    let n = url.len()
+    if n == 0 { return "" }
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        if url.byte(i) == 35u8 { return url[0..i].clone() }
+        continue(i + 1)
+    }
+    url.clone()
 }
 
 pub fn apply_redirect_fragment(prev_url: str, next_url: str) -> str {
-    if next_url.is_empty() || next_url.contains("#") { return next_url.clone() }
-    try {
-        let fi = prev_url.find("#")?
-        "${next_url}${prev_url[fi..prev_url.len()]}"
-    } catch { _ => next_url.clone() }
+    if next_url.is_empty() { return "" }
+    let nn = next_url.len()
+    loop (i: u64 = 0) {
+        if i >= nn { break }
+        if next_url.byte(i) == 35u8 { return next_url.clone() }
+        continue(i + 1)
+    }
+    let pn = prev_url.len()
+    loop (i: u64 = 0) {
+        if i >= pn { break }
+        if prev_url.byte(i) == 35u8 { return "${next_url}${prev_url[i..pn]}" }
+        continue(i + 1)
+    }
+    next_url.clone()
 }
 
 pub fn parse_url(url: str) -> UrlParts {
@@ -37,27 +50,59 @@ pub fn parse_url(url: str) -> UrlParts {
     if scheme_end == 0 {
         return UrlParts { scheme: "", host: "", port: 0, path: strip_url_fragment(t), host_header: "" }
     }
-    let scheme = ascii_lower(t[0..scheme_end].clone())
-    let rest = strip_url_fragment(t[scheme_end + 3..t.len()].clone())
-    let slash = try { rest.find("/")? } catch { _ => rest.len() }
-    let qmark = try { rest.find("?")? } catch { _ => rest.len() }
-    let auth_end = if slash < qmark { slash } else { qmark }
-    let authority = rest[0..auth_end].clone()
-    let path = if auth_end < rest.len() {
-        let tail = rest[auth_end..rest.len()].clone()
-        let norm_tail = if tail.starts_with("?") { "/${tail}" } else { tail }
-        percent_encode_url_spaces(norm_tail)
-    } else { "/" }
-    let at = try { authority.find("@")? } catch { _ => 0 }
-    let hostport = if at > 0 { authority[at + 1..authority.len()].clone() } else { authority.clone() }
-    let colon = try { hostport.find(":")? } catch { _ => hostport.len() }
-    let host = ascii_lower(hostport[0..colon].clone())
+    let scheme_upper = false
+    loop (si: u64 = 0) {
+        if si >= scheme_end { break }
+        let sb = t.byte(si)
+        if sb >= 65u8 && sb <= 90u8 { scheme_upper = true; break }
+        continue(si + 1)
+    }
+    let scheme = if scheme_upper { ascii_lower(t[0..scheme_end].clone()) } else { t[0..scheme_end].clone() }
+    let start = scheme_end + 3
+    let tlen = t.len()
+    let auth_end = tlen
+    let frag_idx = tlen
+    let at_idx = tlen
+    let colon_idx = tlen
+    let host_upper = false
+    let path_has_sp = false
+    let in_path = false
+    loop (i: u64 = start) {
+        if i >= tlen { break }
+        let b = t.byte(i)
+        if b == 35u8 { frag_idx = i; if !in_path { auth_end = i }; break }
+        if !in_path {
+            if b == 47u8 || b == 63u8 {
+                auth_end = i
+                in_path = true
+            } else if b == 64u8 {
+                at_idx = i
+                colon_idx = tlen
+                host_upper = false
+            } else if b == 58u8 && colon_idx == tlen {
+                colon_idx = i
+            } else if b >= 65u8 && b <= 90u8 {
+                host_upper = true
+            }
+        } else if b == 32u8 {
+            path_has_sp = true
+        }
+        continue(i + 1)
+    }
+    let hp_start = if at_idx < auth_end { at_idx + 1 } else { start }
+    let hostport = t[hp_start..auth_end].clone()
+    let host_end = if colon_idx < auth_end { colon_idx } else { auth_end }
+    let host = if host_upper { ascii_lower(t[hp_start..host_end].clone()) } else { t[hp_start..host_end].clone() }
     let def_port: u64 = if scheme == "https" { 443 } else { 80 }
-    let port = if colon < hostport.len() {
-        try { std.num.parse_u64(hostport[colon + 1..hostport.len()].clone())? } catch { _ => def_port }
+    let port = if colon_idx < auth_end {
+        try { std.num.parse_u64(t[colon_idx + 1..auth_end].clone())? } catch { _ => def_port }
     } else {
         def_port
     }
+    let path = if auth_end < frag_idx {
+        let raw_tail = if t.byte(auth_end) == 63u8 { "/${t[auth_end..frag_idx]}" } else { t[auth_end..frag_idx].clone() }
+        if path_has_sp { percent_encode_url_spaces(raw_tail) } else { raw_tail }
+    } else { "/" }
     UrlParts {
         scheme: scheme,
         host: host,
@@ -397,9 +442,12 @@ pub struct NativePage {
 }
 
 pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
-    let lower = ascii_lower(html)
+    native_extract_with_low(url, status, html, ascii_lower(html))
+}
+
+pub fn native_extract_with_low(url: str, status: u64, html: str, lower: str) -> NativePage {
     let js = extract_js_lite(html, lower)
-    let page = parse_html_page(url, status, html)
+    let page = parse_html_page_with_low(url, status, html, lower)
     if page.text.len() < 1000 && !js.embedded_state.is_empty() {
         page.text = collapse_ws_utf8("${page.text} ${js.embedded_state}")
         page.markdown = "${page.markdown}\n\n${js.embedded_state}"
@@ -407,7 +455,7 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     if page.text.len() < 1000 && !js.noscript_text.is_empty() {
         page.text = collapse_ws_utf8("${page.text} ${js.noscript_text}")
     }
-    let challenge = classify_page(url, status, page.title, page.text, html)
+    let challenge = classify_page_with_low(url, status, page.title, page.text, lower)
     let ssr_stateful = challenge.kind == ChallengeKind.None && !js.embedded_state.is_empty() && page.text.len() >= 600
     let ch_hit = challenge.kind != ChallengeKind.None && challenge.kind != ChallengeKind.GeoSplash
     let thin_hit = !ssr_stateful && (page.text.len() < 300 || (page.text.len() < 600 && js.script_count >= 3))
@@ -546,4 +594,23 @@ test "test_v071_fragment_strip_and_redirect" {
     std.testing.assert_eq_str("redir inherit", apply_redirect_fragment("http://h/r#orig", "http://h/dest"), "http://h/dest#orig")
     std.testing.assert_eq_str("redir replace", apply_redirect_fragment("http://h/r#orig", "http://h/dest#new"), "http://h/dest#new")
     std.testing.assert_eq_str("redir empty hash", apply_redirect_fragment("http://h/r#orig", "http://h/dest#"), "http://h/dest#")
+}
+
+test "test_v072_fastpath_parity_and_extract_with_low" {
+    let p1 = parse_url("HTTPS://Example.COM:443/Plain Path?q=a b+c#sec 1")
+    std.testing.assert_eq_str("scheme lower", p1.scheme, "https")
+    std.testing.assert_eq_str("host lower", p1.host, "example.com")
+    assert p1.port == 443
+    std.testing.assert_eq_str("path encoded no frag", p1.path, "/Plain%20Path?q=a%20b+c")
+    let p2 = parse_url("http://user:pass@Sub.Example.com:8080?k=1 2#frag")
+    std.testing.assert_eq_str("userinfo stripped", p2.host, "sub.example.com")
+    assert p2.port == 8080
+    std.testing.assert_eq_str("query root path", p2.path, "/?k=1%202")
+    std.testing.assert_eq_str("resolve fast", resolve_url("https://example.com/a/b", "/c/d?x=1"), "https://example.com/c/d?x=1")
+    std.testing.assert_eq_str("resolve default port", resolve_url("https://example.com/", "https://Example.COM:443/p q#h 1"), "https://example.com/p%20q#h%201")
+    let sample = "<html><head><title>T</title></head><body><p>Hello</p><pre><code>x = 1</code></pre></body></html>"
+    let a = native_extract("https://example.com/", 200, sample)
+    let b = native_extract_with_low("https://example.com/", 200, sample, ascii_lower(sample))
+    std.testing.assert_eq_str("extract parity text", a.page.text, b.page.text)
+    std.testing.assert_eq_str("extract parity md", a.page.markdown, b.page.markdown)
 }

@@ -1,6 +1,6 @@
 Package {
     name: "controller"
-    version: "0.71.0"
+    version: "0.73.0"
     entry: "controller.main"
     ffi: Ffi {}
     deps: [

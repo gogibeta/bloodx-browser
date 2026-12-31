@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 Regressions:
+"""BloodX v0.73.0 Regressions:
 1. DOM Bench D1/D2/D3 recovery (compiled zero-regex selector engine, O(1) sibling cache) + 9-category non-memoized thresholds.
 2. Google form/Enter/repeat parity: W3C Referrer-Policy: origin on form submit + repeat nav + JS hop, HTML5 GET query replacement, KeyboardEvent keyCode/which=13, [diag-hop] trace under BLOODX_NET_TRACE=1.
 3. Lane A retest fixes: pure-HTML form POST (#174/#413/#415), form.submit() POST, maxlength (#445), 8,000-sibling innerHTML + selector (#982), :focus-visible script focus (#171), popovertarget (#169), mouse_wheel (#288), display:block code markdown (#441), fragment link dedup (#732).
@@ -217,11 +217,11 @@ def start_fixture_server():
 
 
 def main():
-    # 1. Doctor v0.71.0 + net_trace_available
+    # 1. Doctor v0.73.0 + net_trace_available
     doc = json.loads(subprocess.check_output([str(BIN), "doctor"], env=clean_env(), text=True))
-    assert doc["ok"] is True and doc["version"] == "0.71.0" and doc["mcp_tools"] == 83, doc
+    assert doc["ok"] is True and doc["version"] == "0.73.0" and doc["mcp_tools"] == 83, doc
     assert doc.get("net_trace_available") is True, doc
-    print("PASS 1: doctor v0.71.0 + net_trace_available=true + 83 native MCP tools")
+    print("PASS 1: doctor v0.73.0 + net_trace_available=true + 83 native MCP tools")
 
     srv, port, rec = start_fixture_server()
     base = f"http://127.0.0.1:{port}"
@@ -412,7 +412,7 @@ def main():
     finally:
         srv.shutdown()
 
-    print("ALL v0.71.0 REGRESSIONS PASSED (6/6)")
+    print("ALL v0.73.0 REGRESSIONS PASSED (6/6)")
 
 
 if __name__ == "__main__":

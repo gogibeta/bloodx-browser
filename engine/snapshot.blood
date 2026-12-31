@@ -233,18 +233,18 @@ fn idna_to_ascii_host(host: str) -> str {
 }
 
 pub fn percent_encode_url_spaces(s: str) -> str {
-    let raw = std.bytes.of_str(s)
+    let n = s.len()
     let has_sp = false
     loop (i: u64 = 0) {
-        if i >= raw.len() { break }
-        if raw[i] == 32u8 { has_sp = true; break }
+        if i >= n { break }
+        if s.byte(i) == 32u8 { has_sp = true; break }
         continue(i + 1)
     }
     if !has_sp { return s.clone() }
-    let buf = std.bytes.Bytes.with_capacity(raw.len() + 16)
+    let buf = std.bytes.Bytes.with_capacity(n + 16)
     loop (i: u64 = 0) {
-        if i >= raw.len() { break }
-        let b = raw[i]
+        if i >= n { break }
+        let b = s.byte(i)
         if b == 32u8 {
             buf.push_str("%20")
         } else {
@@ -258,26 +258,50 @@ pub fn percent_encode_url_spaces(s: str) -> str {
 pub fn normalize_resolved_url(raw_u: str) -> str {
     let u = raw_u.trim()
     let se = try { u.find("://")? } catch { _ => return u }
-    let scheme = ascii_lower(u[0..se].clone())
-    let rest = u[se + 3..u.len()].clone()
-    let p_idx = try { rest.find("/")? } catch { _ => rest.len() }
-    let q_idx = try { rest.find("?")? } catch { _ => rest.len() }
-    let h_idx = try { rest.find("#")? } catch { _ => rest.len() }
-    let auth_end = p_idx
-    if q_idx < auth_end { auth_end = q_idx }
-    if h_idx < auth_end { auth_end = h_idx }
-    let auth = rest[0..auth_end].clone()
-    let tail = percent_encode_url_spaces(rest[auth_end..rest.len()].clone())
-    let host_part = idna_to_ascii_host(ascii_lower(auth.clone()))
-    let colon = try { host_part.find(":")? } catch { _ => host_part.len() }
-    if colon < host_part.len() {
-        let h_only = host_part[0..colon].clone()
-        let p_str = host_part[colon + 1..host_part.len()].clone()
-        let p_num = try { std.num.parse_u64(p_str)? } catch { _ => 0 }
-        if (scheme == "http" && p_num == 80) || (scheme == "https" && p_num == 443) {
-            host_part = h_only
-        } else if p_num > 0 {
-            host_part = "${h_only}:${std.text.show(p_num)}"
+    let scheme_raw = u[0..se]
+    let scheme_upper = false
+    loop (si: u64 = 0) {
+        if si >= se { break }
+        let sb = u.byte(si)
+        if sb >= 65u8 && sb <= 90u8 { scheme_upper = true; break }
+        continue(si + 1)
+    }
+    let scheme = if scheme_upper { ascii_lower(scheme_raw.clone()) } else { scheme_raw.clone() }
+    let auth_start = se + 3
+    let ulen = u.len()
+    let auth_end = ulen
+    let auth_needs_norm = false
+    let colon_pos = ulen
+    loop (i: u64 = auth_start) {
+        if i >= ulen { break }
+        let b = u.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { auth_end = i; break }
+        if b == 58u8 && colon_pos == ulen { colon_pos = i }
+        if (b >= 65u8 && b <= 90u8) || b >= 128u8 { auth_needs_norm = true }
+        continue(i + 1)
+    }
+    let tail_has_sp = false
+    loop (ti: u64 = auth_end) {
+        if ti >= ulen { break }
+        if u.byte(ti) == 32u8 { tail_has_sp = true; break }
+        continue(ti + 1)
+    }
+    if !scheme_upper && !auth_needs_norm && colon_pos == ulen && !tail_has_sp {
+        return u
+    }
+    let tail = if tail_has_sp { percent_encode_url_spaces(u[auth_end..ulen].clone()) } else { u[auth_end..ulen].clone() }
+    let host_part = if auth_needs_norm { idna_to_ascii_host(ascii_lower(u[auth_start..auth_end].clone())) } else { u[auth_start..auth_end].clone() }
+    if colon_pos < auth_end {
+        let colon = try { host_part.find(":")? } catch { _ => host_part.len() }
+        if colon < host_part.len() {
+            let h_only = host_part[0..colon].clone()
+            let p_str = host_part[colon + 1..host_part.len()].clone()
+            let p_num = try { std.num.parse_u64(p_str)? } catch { _ => 0 }
+            if (scheme == "http" && p_num == 80) || (scheme == "https" && p_num == 443) {
+                host_part = h_only
+            } else if p_num > 0 {
+                host_part = "${h_only}:${std.text.show(p_num)}"
+            }
         }
     }
     "${scheme}://${host_part}${tail}"
@@ -546,8 +570,11 @@ fn strip_hidden_elements(raw: str) -> str {
 }
 
 fn extract_markdown_preserve_code(raw: str) -> str {
+    extract_markdown_preserve_code_with_low(raw, ascii_lower(raw))
+}
+
+fn extract_markdown_preserve_code_with_low(raw: str, low: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
-    let low = ascii_lower(raw)
     let pos: u64 = 0
     let in_code = false
     loop () {
@@ -590,7 +617,10 @@ fn extract_markdown_preserve_code(raw: str) -> str {
 }
 
 pub fn parse_html_page(url: str, status: u64, raw_html: str) -> ExtractedPage {
-    let lower_once = ascii_lower(raw_html)
+    parse_html_page_with_low(url, status, raw_html, ascii_lower(raw_html))
+}
+
+pub fn parse_html_page_with_low(url: str, status: u64, raw_html: str, lower_once: str) -> ExtractedPage {
     let title = extract_between(raw_html, lower_once, "<title", "</title>")
     let no_script = strip_element_block(raw_html, lower_once, "script")
     let lower_ns = ascii_lower(no_script)
@@ -610,8 +640,9 @@ pub fn parse_html_page(url: str, status: u64, raw_html: str) -> ExtractedPage {
         md.push_str(title)
         md.push_str("\n\n")
     }
-    let md_body = if ascii_lower(clean_html).contains("<code") || ascii_lower(clean_html).contains("<pre") {
-        extract_markdown_preserve_code(clean_html)
+    let clean_low = ascii_lower(clean_html)
+    let md_body = if clean_low.contains("<code") || clean_low.contains("<pre") {
+        extract_markdown_preserve_code_with_low(clean_html, clean_low)
     } else {
         text.clone()
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.71.0 regressions: WHATWG form serializer, multi-select, [form] tree order, image xy, cross-port same-site, ssr_rich beacon, doctor."""
+"""BloodX v0.73.0 regressions: WHATWG form serializer, multi-select, [form] tree order, image xy, cross-port same-site, ssr_rich beacon, doctor."""
 import http.server
 import json
 import os
@@ -271,7 +271,7 @@ def test_2_cross_port_same_site_and_ssr_beacon():
 def test_3_doctor_v068_invariants():
     out = subprocess.check_output([BIN, "doctor"], text=True)
     doc = json.loads(out)
-    assert doc.get("version") == "0.71.0", f"version: {doc.get('version')}"
+    assert doc.get("version") == "0.73.0", f"version: {doc.get('version')}"
     assert doc.get("mcp_tools") == 83, f"mcp_tools: {doc.get('mcp_tools')}"
     assert doc.get("js_jit") == "off", f"js_jit_default: {doc.get('js_jit_default')}"
     assert "cdp" not in out.lower(), "CDP string found in doctor output"
@@ -282,4 +282,4 @@ if __name__ == "__main__":
     test_1_serializer_multiselect_tree_order_image_xy()
     test_2_cross_port_same_site_and_ssr_beacon()
     test_3_doctor_v068_invariants()
-    print("ALL v0.71.0 REGRESSION TESTS PASSED")
+    print("ALL v0.73.0 REGRESSION TESTS PASSED")

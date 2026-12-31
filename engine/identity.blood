@@ -352,9 +352,11 @@ pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_
         out.push(NavHeader { name: "Sec-Fetch-User", value: "?1" })
     }
     out.push(NavHeader { name: "Sec-Fetch-Dest", value: "document" })
-    let clean_ref = strip_url_fragment(referer)
-    if !clean_ref.is_empty() {
-        out.push(NavHeader { name: "Referer", value: clean_ref })
+    if !referer.is_empty() {
+        let clean_ref = strip_url_fragment(referer)
+        if !clean_ref.is_empty() {
+            out.push(NavHeader { name: "Referer", value: clean_ref })
+        }
     }
     out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
     out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
@@ -396,9 +398,11 @@ pub fn subresource_headers(
         NavHeader { name: "Sec-Fetch-Mode", value: mode.clone() },
         NavHeader { name: "Sec-Fetch-Dest", value: dest.clone() },
     ]
-    let clean_ref = strip_url_fragment(referer)
-    if !clean_ref.is_empty() {
-        out.push(NavHeader { name: "Referer", value: clean_ref })
+    if !referer.is_empty() {
+        let clean_ref = strip_url_fragment(referer)
+        if !clean_ref.is_empty() {
+            out.push(NavHeader { name: "Referer", value: clean_ref })
+        }
     }
     out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
     out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
