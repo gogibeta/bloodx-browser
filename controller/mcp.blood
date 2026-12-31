@@ -50,6 +50,8 @@ pub struct BrowserSession {
     pub wire_sgss_gen_ms: u64,
     pub wire_sgss_set_ns: u64,
     pub wire_sgss_age_ms: u64,
+    pub module_cache_urls: Vec<str>,
+    pub module_cache_bodies: Vec<str>,
     pub js_jit: bool,
     pub jit_fallback_count: u64,
     pub last_jit_fallback: str,
@@ -314,7 +316,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.65.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.66.0"
     }
     let router = engine.router_new(engine.EngineMode.Native)
     apply_freeze_policy_from_config_and_env(mut router, "")
@@ -380,6 +382,8 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         wire_sgss_gen_ms: 0,
         wire_sgss_set_ns: 0,
         wire_sgss_age_ms: 0,
+        module_cache_urls: [],
+        module_cache_bodies: [],
         js_jit: resolve_js_jit_from_config_and_env(""),
         jit_fallback_count: 0,
         last_jit_fallback: "",
@@ -562,7 +566,7 @@ pub fn handle_mcp_frame(
     if method.starts_with("notifications/") { return "" }
 
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.65.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.66.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.65.0 regression suite:
+"""BloodX v0.66.0 regression suite:
 1. Big-DOM O(N) Byte-Buffer build_cfg_json + JSON.parse bootstrap + Smart Maglev Fork-Probe:
    - 1,500-row DOM page tested in both jitless and --js-jit=maglev: exact extracted text,
      zero leaked __bx_boot_cfg global key, fast wall time (< 1000 ms).
@@ -12,7 +12,7 @@
    - Page with <meta name="referrer" content="origin"> loads <link rel="stylesheet">,
      <script src="...">, and dynamic fetch(...) -> all subresource/script Referer headers
      are origin-only (http://127.0.0.1:<port>/), not full ?q=... path.
-3. Pure-Blood v0.65.0 doctor invariants (version 0.65.0, 83 MCP tools, jitless default, zero CDP).
+3. Pure-Blood v0.66.0 doctor invariants (version 0.66.0, 83 MCP tools, jitless default, zero CDP).
 """
 import http.server
 import json
@@ -197,10 +197,10 @@ location.reload();
         assert len(search_hits) == 2, f"expected 2 /search hits (initial + reload), got {search_hits}"
         # Hop 1: direct nav
         assert search_hits[0][2] == "" and search_hits[0][3] == "none", f"hop 1 wrong: {search_hits[0]}"
-        # Hop 2: HTML5 §7.4.2 reload preserves original Referer ("") and Sec-Fetch-Site ("none") AND carries cookie
+        # Hop 2: Script-initiated location.reload() sends origin-policy Referer and Sec-Fetch-Site: same-origin (Chromium/Fetch §4.4) AND carries cookie
         assert "sg_ok=1" in search_hits[1][4], f"hop 2 missing cookie: {search_hits[1]}"
-        assert search_hits[1][2] == "", f"hop 2 leaked Referer on reload: {search_hits[1]}"
-        assert search_hits[1][3] == "none", f"hop 2 overwrote Sec-Fetch-Site on reload: {search_hits[1]}"
+        assert search_hits[1][2] == origin_ref, f"hop 2 Referer wrong on script reload: {search_hits[1]}"
+        assert search_hits[1][3] == "same-origin", f"hop 2 Sec-Fetch-Site wrong on script reload: {search_hits[1]}"
 
         # W3C Referrer Policy ('origin') applied to stylesheet, script, and dynamic fetch
         for sub_path in ("/style.css", "/app.js", "/api/data"):
@@ -218,14 +218,14 @@ def test_3_doctor_v065_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.65.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == "0.66.0" and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.65.0 native-only invariants")
+    print("PASS 3: doctor v0.66.0 native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_big_dom_and_smart_maglev_probe()
     test_2_reload_referer_and_subresource_referrer_policy()
     test_3_doctor_v065_invariants()
-    print("ALL v0.65.0 REGRESSIONS PASSED (3/3)")
+    print("ALL v0.66.0 REGRESSIONS PASSED (3/3)")

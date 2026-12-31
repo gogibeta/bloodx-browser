@@ -27,12 +27,12 @@ all_blood = "\n".join(p.read_text() for p in blood_files)
 # Rename & version alignment: binary, MCP server, usage, bench, doctor/health
 check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
-check("mcp serverInfo bloodx 0.65.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.65.0\\"' in read("controller/mcp.blood"))
+check("mcp serverInfo bloodx 0.66.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.66.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
       all_blood.count("molipanda-blood") == 1 and 'contains("molipanda-blood")' in all_blood)
-check("usage bloodx 0.65.0", "bloodx 0.65.0" in read("controller/main.blood"))
-check("bench bloodx 0.65.0", "bloodx-0.65.0" in read("controller/suite.blood"))
-check("health version 0.65.0", '"version\\":\\"0.65.0\\"' in read("controller/native.blood"))
+check("usage bloodx 0.66.0", "bloodx 0.66.0" in read("controller/main.blood"))
+check("bench bloodx 0.66.0", "bloodx-0.66.0" in read("controller/suite.blood"))
+check("health version 0.66.0", '"version\\":\\"0.66.0\\"' in read("controller/native.blood"))
 
 # Zero CDP / zero external browser invariants
 check("cdp/ directory removed", not (ROOT / "cdp").exists())
@@ -82,7 +82,7 @@ for field in ["host_cores", "profile_cores", "cores_match", "js_jit", "js_jit_wx
 
 # Package versions
 check("engine/package.blood present", (ROOT / "engine/package.blood").is_file())
-check("controller/package.blood 0.65.0", 'version: "0.65.0"' in read("controller/package.blood"))
+check("controller/package.blood 0.66.0", 'version: "0.66.0"' in read("controller/package.blood"))
 
 # Docs hygiene
 readme = read("README.md")

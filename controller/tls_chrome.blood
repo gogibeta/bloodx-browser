@@ -1524,30 +1524,29 @@ fn h2_build_get_frames(sid: u64, host_header: str, path: str, headers: Vec<engin
     engine.h2_build_request_frames(sid, "GET", host_header, "https", path, h2_hdrs, empty_b.view_of())
 }
 
-// Multiplex 2 same-origin GET requests in a single TLS/H2 flight on an existing pooled H2 connection.
-pub fn chrome_https_batch2_pooled(
+// Multiplex N (2..=8) same-origin GET requests in a single TLS/H2 flight on an existing pooled H2 connection.
+pub fn chrome_https_batch_pooled(
     mut pool: Vec<H2PooledConn>,
     host: str,
     port: u64,
     host_header: str,
-    path0: str,
-    hdrs0: Vec<engine.NavHeader>,
-    path1: str,
-    hdrs1: Vec<engine.NavHeader>,
-) -> (bool, ChromeTlsHttpResult, ChromeTlsHttpResult) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    paths: Vec<str>,
+    hdrs_list: Vec<Vec<engine.NavHeader>>,
+) -> (bool, Vec<ChromeTlsHttpResult>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let n = paths.len()
+    let empty_out: Vec<ChromeTlsHttpResult> = []
+    if n < 2 || n > 8 || hdrs_list.len() != n { return (false, empty_out) }
     let hit_idx: i64 = -1
     loop (i: u64 = 0) {
         if i >= pool.len() { break }
         let c0 = pool[i].clone()
-        if c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id < 195 {
+        if c0.active && c0.fd_raw >= 0 && c0.host == host && c0.port == port && c0.next_stream_id + n * 2 < 199 {
             hit_idx = i.to_i64()
             break
         }
         continue(i + 1)
     }
-    if hit_idx < 0 {
-        return (false, tls_fail("NO_H2_POOL", "", false), tls_fail("NO_H2_POOL", "", false))
-    }
+    if hit_idx < 0 { return (false, empty_out) }
     let idx_u = hit_idx.to_u64()
     let conn = pool[idx_u].clone()
     let rest: Vec<H2PooledConn> = []
@@ -1560,15 +1559,17 @@ pub fn chrome_https_batch2_pooled(
     let fd = std.os.from_raw(conn.fd_raw)
     conn.fd_raw = -1
 
-    let sid0 = conn.next_stream_id
-    let sid1 = sid0 + 2
-    conn.next_stream_id = sid1 + 2
-
-    let f0 = h2_build_get_frames(sid0, host_header, path0, hdrs0)
-    let f1 = h2_build_get_frames(sid1, host_header, path1, hdrs1)
+    let sids: Vec<u64> = []
     let tx: Vec<u8> = []
-    loop (i: u64 = 0) { if i >= f0.len() { break }; tx.push(f0[i]); continue(i + 1) }
-    loop (i: u64 = 0) { if i >= f1.len() { break }; tx.push(f1[i]); continue(i + 1) }
+    loop (k: u64 = 0) {
+        if k >= n { break }
+        let sid = conn.next_stream_id
+        conn.next_stream_id = sid + 2
+        sids.push(sid)
+        let f = h2_build_get_frames(sid, host_header, paths[k], hdrs_list[k])
+        loop (fi: u64 = 0) { if fi >= f.len() { break }; tx.push(f[fi]); continue(fi + 1) }
+        continue(k + 1)
+    }
 
     let tv = tx.view_of()
     let toff: u64 = 0
@@ -1578,28 +1579,38 @@ pub fn chrome_https_batch2_pooled(
         if !send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, tv[toff..toff + chunk]) {
             conn.active = false
             std.sys.Net.close_quiet(move fd)
-            return (false, tls_fail("H2_BATCH_SEND", "", false), tls_fail("H2_BATCH_SEND", "", false))
+            return (false, empty_out)
         }
         toff += chunk
     }
 
-    let hb0: Vec<u8> = []; let hb1: Vec<u8> = []
-    let body0 = std.bytes.Bytes.with_capacity(8192); let body1 = std.bytes.Bytes.with_capacity(8192)
-    let parsed0 = false; let parsed1 = false
-    let done0 = false; let done1 = false
-    let st0: u64 = 0; let st1: u64 = 0
-    let hs0 = ""; let hs1 = ""
-    let ct0 = ""; let ct1 = ""
-    let ce0 = ""; let ce1 = ""
-    let loc0 = ""; let loc1 = ""
-    let ck0: Vec<str> = []; let ck1: Vec<str> = []
-    let rx_wc: u64 = 0; let rx_w0: u64 = 0; let rx_w1: u64 = 0
+    let hbs: Vec<Vec<u8>> = []
+    let bodies: Vec<std.bytes.Bytes> = []
+    let parsed: Vec<bool> = []
+    let done: Vec<bool> = []
+    let sts: Vec<u64> = []
+    let hss: Vec<str> = []
+    let cts: Vec<str> = []
+    let ces: Vec<str> = []
+    let locs: Vec<str> = []
+    let cks: Vec<Vec<str>> = []
+    let rx_ws: Vec<u64> = []
+    loop (k: u64 = 0) {
+        if k >= n { break }
+        hbs.push([]); bodies.push(std.bytes.Bytes.with_capacity(4096))
+        parsed.push(false); done.push(false); sts.push(0)
+        hss.push(""); cts.push(""); ces.push(""); locs.push(""); cks.push([]); rx_ws.push(0)
+        continue(k + 1)
+    }
+    let rx_wc: u64 = 0
+    let done_cnt: u64 = 0
+    let total_body: u64 = 0
     let tickets_saved: u64 = 0
 
     loop (it: u64 = 0) {
-        if (done0 && done1) || it > 4096 || (body0.len() + body1.len()) > 8388608 { break }
+        if done_cnt >= n || it > 8192 || total_body > 16777216 { break }
         loop () {
-            if done0 && done1 { break }
+            if done_cnt >= n { break }
             if conn.h2_rx.len() < conn.h2_off + 9 { break }
             let rv2 = conn.h2_rx.view_of()
             let fh = engine.h2_parse_frame_header(rv2, conn.h2_off)
@@ -1619,90 +1630,83 @@ pub fn chrome_https_batch2_pooled(
                 }
             } else if fh.ftype == engine.H2_FRAME_GOAWAY {
                 conn.active = false
-                done0 = true; done1 = true
+                done_cnt = n
                 break
-            } else if fh.ftype == engine.H2_FRAME_RST_STREAM {
-                if fh.stream_id == sid0 { done0 = true }
-                else if fh.stream_id == sid1 { done1 = true }
-            } else if fh.ftype == engine.H2_FRAME_HEADERS || fh.ftype == engine.H2_FRAME_CONTINUATION {
-                if fh.stream_id == sid0 || fh.stream_id == sid1 {
-                    let is0 = fh.stream_id == sid0
-                    let fstart = pstart; let fend = pend
-                    if fh.ftype == engine.H2_FRAME_HEADERS {
-                        if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && fstart < fend {
-                            let pad = rv2[fstart].to_u64(); fstart += 1
-                            if fend >= fstart + pad { fend -= pad }
-                        }
-                        if (fh.flags & engine.H2_FLAG_PRIORITY) != 0u8 && fstart + 5 <= fend { fstart += 5 }
-                    }
-                    if is0 {
-                        loop (fi: u64 = fstart) { if fi >= fend { break }; hb0.push(rv2[fi]); continue(fi + 1) }
-                    } else {
-                        loop (fi: u64 = fstart) { if fi >= fend { break }; hb1.push(rv2[fi]); continue(fi + 1) }
-                    }
-                    if (fh.flags & engine.H2_FLAG_END_HEADERS) != 0u8 {
-                        let dec_hdrs = if is0 { engine.hpack_decode_block(mut conn.hpack_dec, hb0.view_of()) } else { engine.hpack_decode_block(mut conn.hpack_dec, hb1.view_of()) }
-                        if is0 { hb0 = [] } else { hb1 = [] }
-                        let st_code: u64 = 0; let hdr_lines = ""; let ct = ""; let ce = ""; let loc = ""; let cks: Vec<str> = []
-                        loop (di: u64 = 0) {
-                            if di >= dec_hdrs.len() { break }
-                            let hn = engine.ascii_lower(dec_hdrs[di].name)
-                            let hv = dec_hdrs[di].value.clone()
-                            if hn == ":status" { st_code = parse_dec_u64(hv) }
-                            else if !hn.starts_with(":") {
-                                hdr_lines = "${hdr_lines}${hn}: ${hv}\n"
-                                if hn == "content-type" { ct = hv }
-                                else if hn == "content-encoding" { ce = hv }
-                                else if hn == "location" { loc = hv }
-                                else if hn == "set-cookie" { cks.push(hv) }
+            } else {
+                let ki: i64 = -1
+                loop (si: u64 = 0) { if si >= n { break }; if sids[si] == fh.stream_id { ki = si.to_i64(); break }; continue(si + 1) }
+                if ki >= 0 {
+                    let k = ki.to_u64()
+                    if fh.ftype == engine.H2_FRAME_RST_STREAM {
+                        if !done[k] { done[k] = true; done_cnt += 1 }
+                    } else if fh.ftype == engine.H2_FRAME_HEADERS || fh.ftype == engine.H2_FRAME_CONTINUATION {
+                        let fstart = pstart; let fend = pend
+                        if fh.ftype == engine.H2_FRAME_HEADERS {
+                            if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && fstart < fend {
+                                let pad = rv2[fstart].to_u64(); fstart += 1
+                                if fend >= fstart + pad { fend -= pad }
                             }
-                            continue(di + 1)
+                            if (fh.flags & engine.H2_FLAG_PRIORITY) != 0u8 && fstart + 5 <= fend { fstart += 5 }
                         }
-                        if st_code >= 200 {
-                            if is0 && !parsed0 { st0 = st_code; hs0 = "HTTP/2 ${std.text.show(st_code)}\n${hdr_lines}"; ct0 = ct; ce0 = ce; loc0 = loc; ck0 = cks; parsed0 = true }
-                            else if !is0 && !parsed1 { st1 = st_code; hs1 = "HTTP/2 ${std.text.show(st_code)}\n${hdr_lines}"; ct1 = ct; ce1 = ce; loc1 = loc; ck1 = cks; parsed1 = true }
+                        loop (fi: u64 = fstart) { if fi >= fend { break }; hbs[k].push(rv2[fi]); continue(fi + 1) }
+                        if (fh.flags & engine.H2_FLAG_END_HEADERS) != 0u8 {
+                            let dec_hdrs = engine.hpack_decode_block(mut conn.hpack_dec, hbs[k].view_of())
+                            hbs[k] = []
+                            let st_code: u64 = 0; let hdr_lines = ""; let ct = ""; let ce = ""; let loc = ""; let ck_v: Vec<str> = []
+                            loop (di: u64 = 0) {
+                                if di >= dec_hdrs.len() { break }
+                                let hn = engine.ascii_lower(dec_hdrs[di].name)
+                                let hv = dec_hdrs[di].value.clone()
+                                if hn == ":status" { st_code = parse_dec_u64(hv) }
+                                else if !hn.starts_with(":") {
+                                    hdr_lines = "${hdr_lines}${hn}: ${hv}\n"
+                                    if hn == "content-type" { ct = hv }
+                                    else if hn == "content-encoding" { ce = hv }
+                                    else if hn == "location" { loc = hv }
+                                    else if hn == "set-cookie" { ck_v.push(hv) }
+                                }
+                                continue(di + 1)
+                            }
+                            if st_code >= 200 && !parsed[k] {
+                                sts[k] = st_code; hss[k] = "HTTP/2 ${std.text.show(st_code)}\n${hdr_lines}"
+                                cts[k] = ct; ces[k] = ce; locs[k] = loc; cks[k] = ck_v; parsed[k] = true
+                            }
                         }
-                    }
-                    if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 {
-                        if is0 && parsed0 { done0 = true } else if !is0 && parsed1 { done1 = true }
-                    }
-                }
-            } else if fh.ftype == engine.H2_FRAME_DATA {
-                if fh.stream_id == sid0 || fh.stream_id == sid1 {
-                    let is0 = fh.stream_id == sid0
-                    let dstart = pstart; let dend = pend
-                    if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && dstart < dend {
-                        let pad = rv2[dstart].to_u64(); dstart += 1
-                        if dend >= dstart + pad { dend -= pad }
-                    }
-                    if dend > dstart {
-                        if is0 { body0.push_bytes(rv2[dstart..dend]) } else { body1.push_bytes(rv2[dstart..dend]) }
-                    }
-                    if fh.length > 0 {
-                        rx_wc += fh.length
-                        if is0 { rx_w0 += fh.length } else { rx_w1 += fh.length }
-                        if rx_wc >= 32768 {
-                            let w0 = engine.h2_build_window_update(0, rx_wc)
-                            let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, w0.view_of())
-                            rx_wc = 0
+                        if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 && parsed[k] && !done[k] {
+                            done[k] = true; done_cnt += 1
                         }
-                        if is0 && rx_w0 >= 32768 {
-                            let ws = engine.h2_build_window_update(sid0, rx_w0)
-                            let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, ws.view_of())
-                            rx_w0 = 0
-                        } else if !is0 && rx_w1 >= 32768 {
-                            let ws = engine.h2_build_window_update(sid1, rx_w1)
-                            let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, ws.view_of())
-                            rx_w1 = 0
+                    } else if fh.ftype == engine.H2_FRAME_DATA {
+                        let dstart = pstart; let dend = pend
+                        if (fh.flags & engine.H2_FLAG_PADDED) != 0u8 && dstart < dend {
+                            let pad = rv2[dstart].to_u64(); dstart += 1
+                            if dend >= dstart + pad { dend -= pad }
                         }
-                    }
-                    if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 {
-                        if is0 { done0 = true } else { done1 = true }
+                        if dend > dstart {
+                            bodies[k].push_bytes(rv2[dstart..dend])
+                            total_body += dend - dstart
+                        }
+                        if fh.length > 0 {
+                            rx_wc += fh.length
+                            rx_ws[k] += fh.length
+                            if rx_wc >= 32768 {
+                                let w0 = engine.h2_build_window_update(0, rx_wc)
+                                let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, w0.view_of())
+                                rx_wc = 0
+                            }
+                            if rx_ws[k] >= 32768 {
+                                let ws = engine.h2_build_window_update(sids[k], rx_ws[k])
+                                let _ = send_tls13_record(fd, conn.alg, conn.c_ap_key.view_of(), conn.c_ap_iv.view_of(), mut conn.c_ap_seq, 0x17, ws.view_of())
+                                rx_ws[k] = 0
+                            }
+                        }
+                        if (fh.flags & engine.H2_FLAG_END_STREAM) != 0u8 && !done[k] {
+                            done[k] = true; done_cnt += 1
+                        }
                     }
                 }
             }
         }
-        if done0 && done1 { break }
+        if done_cnt >= n { break }
         if conn.h2_off > 65536 {
             let rem_len = if conn.h2_rx.len() > conn.h2_off { conn.h2_rx.len() - conn.h2_off } else { 0 }
             let nb = std.bytes.Bytes.with_capacity(rem_len + 16384)
@@ -1723,19 +1727,31 @@ pub fn chrome_https_batch2_pooled(
         continue(it + 1)
     }
 
-    if conn.active && parsed0 && parsed1 {
+    let all_ok = true
+    let out: Vec<ChromeTlsHttpResult> = []
+    loop (k: u64 = 0) {
+        if k >= n { break }
+        if parsed[k] && sts[k] > 0 {
+            out.push(ChromeTlsHttpResult {
+                ok: true, use_legacy_http: false, status: sts[k], headers_raw: hss[k].clone(), body: bodies[k].clone(),
+                content_type: cts[k].clone(), content_encoding: ces[k].clone(), location: locs[k].clone(), set_cookies: cks[k].clone(),
+                cipher_hex: conn.cipher_hex.clone(), ja3_hash: conn.ja3_hash.clone(), ja4: conn.ja4.clone(),
+                alpn: "h2", err_code: "", err_detail: "", reused: true, stream_id: sids[k],
+                psk_status: "reused_h2", tickets_saved: if k == 0 { tickets_saved } else { 0 },
+            })
+        } else {
+            all_ok = false
+            out.push(tls_fail("H2_BATCH", "", false))
+        }
+        continue(k + 1)
+    }
+    if conn.active && all_ok {
         conn.fd_raw = std.os.into_raw(move fd)
         h2_pool_put(mut pool, conn)
     } else {
         std.sys.Net.close_quiet(move fd)
     }
-    let r0 = if parsed0 && st0 > 0 {
-        ChromeTlsHttpResult { ok: true, use_legacy_http: false, status: st0, headers_raw: hs0, body: body0, content_type: ct0, content_encoding: ce0, location: loc0, set_cookies: ck0, cipher_hex: conn.cipher_hex.clone(), ja3_hash: conn.ja3_hash.clone(), ja4: conn.ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: true, stream_id: sid0, psk_status: "reused_h2", tickets_saved: tickets_saved }
-    } else { tls_fail("H2_BATCH_0", "", false) }
-    let r1 = if parsed1 && st1 > 0 {
-        ChromeTlsHttpResult { ok: true, use_legacy_http: false, status: st1, headers_raw: hs1, body: body1, content_type: ct1, content_encoding: ce1, location: loc1, set_cookies: ck1, cipher_hex: conn.cipher_hex.clone(), ja3_hash: conn.ja3_hash.clone(), ja4: conn.ja4.clone(), alpn: "h2", err_code: "", err_detail: "", reused: true, stream_id: sid1, psk_status: "reused_h2", tickets_saved: 0 }
-    } else { tls_fail("H2_BATCH_1", "", false) }
-    (r0.ok && r1.ok, r0, r1)
+    (all_ok, out)
 }
 
 pub fn chrome_https_request(

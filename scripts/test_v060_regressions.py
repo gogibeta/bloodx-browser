@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""v0.65.0 Regressions:
+"""v0.66.0 Regressions:
 1. Maglev trap isolation + automatic jitless fallback (process survives, page text OK, health logs fallback, other tabs unaffected).
 2. Closed-issue fixes (#721, #723, #982, #171, #445, #175, #246, #167, #174/#413, #170, #410, #421, #440, #441, #417/#419/#420/#732).
 3. Servo/Moli parity (PerformanceResourceTiming, mid-drain Set-Cookie -> document.cookie sync, window.cookieStore).
-4. Pure-Blood native-only invariants (health version 0.65.0, zero CDP/external-browser fallback fields).
+4. Pure-Blood native-only invariants (health version 0.66.0, zero CDP/external-browser fallback fields).
 """
 import http.server
 import json
@@ -288,7 +288,7 @@ def main():
             tx1 = c_mag.call("text", {})
             assert "Page A Safe" in (tx1.get("text") or tx1.get("raw", "")) and "JS_OK_A" in (tx1.get("text") or tx1.get("raw", "")), tx1
             h1 = c_mag.call("health", {})
-            assert h1.get("version") == "0.65.0", h1
+            assert h1.get("version") == "0.66.0", h1
             assert h1.get("js_jit") == "maglev", h1
             assert h1.get("js_jit_fallbacks", 0) >= 1, h1
             assert "fallback_jitless" in h1.get("last_jit_fallback", ""), h1
@@ -449,10 +449,10 @@ def main():
 
             # #227/#229/#243 install.sh --version + --uninstall + AVX2 guard; #598 release.sh version
             iv = subprocess.run(["sh", str(ROOT / "install.sh"), "--version"], capture_output=True, text=True, check=True)
-            assert "0.65.0" in iv.stdout, iv.stdout
+            assert "0.66.0" in iv.stdout, iv.stdout
             itxt = (ROOT / "install.sh").read_text()
             assert "--uninstall" in itxt and "avx2" in itxt
-            assert "0.65.0" in (ROOT / "scripts" / "release.sh").read_text()
+            assert "0.66.0" in (ROOT / "scripts" / "release.sh").read_text()
             print("PASS 7: Lane C fixes (#153,#159,#168,#176,#183,#206,#227,#229,#243,#248,#249,#254,#255,#278,#431,#489,#595,#598,#725,#726,#728,#729,#982)")
         finally:
             c.close()
@@ -460,9 +460,9 @@ def main():
         # 5. Pure-Blood native-only doctor check
         r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, check=True)
         d = json.loads(r.stdout)
-        assert d["ok"] is True and d["version"] == "0.65.0" and d["mcp_tools"] == 83 and d["mode"] == "Native", d
+        assert d["ok"] is True and d["version"] == "0.66.0" and d["mcp_tools"] == 83 and d["mode"] == "Native", d
         assert "cdp" not in r.stdout.lower() and "fallback_configured" not in d, d
-        print("PASS 5: Pure-Blood native-only doctor v0.65.0")
+        print("PASS 5: Pure-Blood native-only doctor v0.66.0")
     finally:
         httpd.shutdown()
 
