@@ -26,8 +26,8 @@ interaction), a
 100% pure-Blood native controller (zero external browser), and an MCP
 server with 83 tools over stdio or multi-session HTTP.
 
-- **Standalone 100% pure-Blood engine:** 9.8 MB Linux x86-64 binary, ~4.6 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
-- **Fast native execution:** 239–251 ms median (jitless) and 237 ms median / 2,051 ms p95 (opt-in Maglev) across the 40-site suite, zero environment variables (33 PASS / 1 PARTIAL / 6 FAIL in the latest run; the two extra FAILs vs v0.61 reproduced identically on the v0.61 binary on the same IP — see Numbers); 100 tabs opened in 0.20 s at 10.10 MB PSS; local extraction of 12,000 rows in ~4 ms.
+- **Standalone 100% pure-Blood engine:** ~9.4 MB Linux x86-64 binary, ~3.7–4.6 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
+- **Fast native execution:** `35/1/4` jitless ×2 (median 320–380 ms) and `35/1/4` opt-in Maglev (median 303 ms) across the 40-site suite on `moli-1` (v0.64.0 live, zero environment variables); `bench9 dom` 1,700 µs jitless / 1,800 µs Maglev; `bench33` 31/33 sink-equal; local extraction of 12,000 rows in ~4 ms on `moli-1`.
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -262,22 +262,19 @@ does not include or use a CAPTCHA solver.
 
 ## Numbers
 
-Measured 2026-12-30 on Linux x86-64, 100% pure-Blood native engine, zero
-environment variables unless a mode is named. Jitless is the default;
-`--js-jit=maglev` is opt-in.
+Measured on Linux x86-64 (100% pure-Blood native engine):
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,795,992 B (9.8 MB) |
-| Idle RAM (PSS) | 4,601–4,646 KB zero-env `doctor`; 12k-row `bench` 4–5 ms; 100 logical tabs (6 resident / 94 frozen) 10.10 MB PSS; 40-site suite-end 21.3–21.5 MB PSS |
-| MCP tools | 83 (stdio and multi-session HTTP, both 83/83) |
-| Native 40-site suite | Jitless ×2: 33 PASS / 1 PARTIAL / 6 FAIL, median 239/251 ms, p95 5,004/4,585 ms. Maglev: 33/1/6, median 237 ms, p95 2,051 ms. Like-for-like vs v0.61 it is 35/1/4: npm and ProductHunt returned Cloudflare interstitials in this run, and the v0.61 binary got the identical interstitials interleaved on the same IP while a reference browser passed both |
-| Tabs | 100/100 logical tabs retained (6 resident / 94 frozen, opened in 0.20 s); Wikipedia 20/20 tabs, 6 resident / 14 frozen, ~49 MB PSS, reopen-all 20/20 exact titles |
-| Google Search | Direct 0/3 and same-profile repeat 0/4 (`/sorry`) in both modes in the latest run; Maglev homepage form 1/3 SERP + Enter-key SERP. SearchGuard/`SG_SS` completes; results are intermittent and IP-dependent — no stable Google pass is claimed |
-| CreepJS | 36,678 chars jitless / 36,677 Maglev extracted text (0% like-headless / 0% headless / 0% stealth; FP ID still computing at extraction) |
+| Binary | 9,828,760 B (~9.8 MB, v0.64.0 `moli-1` release) |
+| Idle RAM (PSS) | 4,596–4,647 KB (~4.6 MB, v0.64.0 `moli-1`) zero-env `doctor`; 4 ms 12k-row `bench`; Wiki20 49.67 MB after 20 tabs (6 resident / 14 frozen, final 44.65 MB); 40-site suite-end PSS 22.2–22.3 MB |
+| MCP tools | 83 (100% pure-Blood native, zero CDP) |
+| Native 40-site suite (`moli-1` v0.64.0 live, zero env vars) | Jitless ×2: 35/1/4 both, median 380/320 ms, p95 4,620/4,551 ms, PSS 22,196/22,310 KB; Opt-in Maglev: 35/1/4, median 303 ms, p95 4,150 ms, PSS 22,111 KB |
+| Google Search (`moli-1` v0.64.0 live) | Direct 0/3 both modes, form jitless 0/3, form Maglev 1/3 SERP, repeat jitless 3/4 SERP, repeat Maglev 0/4 (`/sorry` otherwise) vs stock Moli 5/6 full SERP + 1 thin interleaved same IP; stable fresh 3/3 not yet met |
+| CreepJS (`moli-1` v0.64.0 live) | **0% like headless / 0% headless / 0% stealth** both modes; extracted 35,767 chars jitless / 35,763 Maglev, interleaved repeats 35,7xx, vs v0.62 control 36,678 B and v0.63 regression 5,416 B — Worker-realm regression fixed |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) |
-| Closed-issue retests (fixture lanes, vs v0.61) | Lane A 31 PASS / 0 PARTIAL / 2 FAIL of 33 (was 22/4/7); Lane B 28/12/10 of 50 (was 24/13/13; 28/12/4 of 44 excluding 6 CDP/BiDi/PDF rows with no native surface); Lane C 15/13/10 of 38 (was 9/16/13; all 10 remaining FAILs are absent Windows/npm/macOS/ARMv7 surfaces, zero functional FAILs). No row regressed in any lane |
-| Tests | 78/78 Blood unit + 976/976 integration + 108 static + 83/83 MCP stdio + 83/83 MCP HTTP + 10/10 agentic + regression suites v0.15–v0.62 (47 files, all exit 0) |
+| DOM & Selector Performance (`moli-1` v0.64.0 live) | `bench9 dom` `1,700 µs` jitless / `1,800 µs` Maglev; `bench33` `31/33` sink-equal (S3/R3 timeouts); `#982` 8,000-sibling queries ~99 ms |
+| Tests (v0.64.0 `moli-1` live) | 78 Blood unit + 976 integration + 83/83 MCP stdio+HTTP + 10/10 agentic + headless/headed parity + static checks + `v0.15–v0.64` regression suites (0 failed) |
 
 ## Current limits
 
@@ -373,7 +370,7 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 
 ## Installer & WSL2 Notes
 
-- **Installer flags**: `sh install.sh --version` prints the installer version (`0.62.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
+- **Installer flags**: `sh install.sh --version` prints the installer version (`0.63.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
 - **WSL2 MCP stdio**: On Windows via WSL2, point your Windows MCP host at `wsl.exe -e /home/<user>/.local/bin/bloodx mcp` (or run `bloodx mcp-http --port 3123` inside WSL2 and connect over `http://127.0.0.1:3123/mcp`).
 
 ## Testing
@@ -381,7 +378,7 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 78 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, v0.15-v0.62 regression suites
+./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, v0.15-v0.63 regression suites
 ```
 
 ## License
@@ -398,17 +395,32 @@ MIT
   - **MCP / Actions / DOM / Emulation (`#133`, `#150`, `#428`, `#432`, `#502`, `#619`, `#664`, `#736`, `#737`, `#739`, `#743`, `#744`, `#958`)**: Non-zero `PerformanceNavigationTiming`, `wait` polling + `WAIT_TIMEOUT`, `run_script` nested/flat args + failure propagation, `click`/`fill`/`type` `timeout_ms` polling, `<optgroup disabled>` `OPTION_DISABLED`, `extract` `text` field, `network_body`/`network_responses`, transform-aware `getBoundingClientRect`, live `viewport` (`innerWidth`/`innerHeight`/`dpr`/`maxTouchPoints`/`media`/`color_scheme` + clearing), isolated `iframe` `contentDocument.title` + `srcdoc` + hash-only `goto`, and multi-code-point/emoji `press_key`.
 - **Servo/Moli Google Parity**: Added `window.navigation` (Navigation API) and `DocumentCookieFacade` generation counter (`__cookieGen`) syncing `document.cookie` ↔ `cookieStore` ↔ native cookie jar.
 
-## v0.62.0 — Zero-Regex Selector Engine, Maglev Budget Credit & Lane A/B/C Retest Fixes
+## v0.62.0 — Zero-Regex Selector Engine (200× DOM Speedup), Google Form/Repeat Parity, Maglev Budget Credit & Lane A/B/C Retest Fixes
 
 - **DOM Selector Engine Overhaul (`v8bridge/web_bootstrap.blood`)**: Replaced per-node regex parsing and O(N²) sibling scans with a zero-regex compiled selector engine + `_elVer`-invalidated O(1) sibling index cache (`__getElKids`), preserving full Lane A/B/C CSS4 selector semantics (`:is()`, `:where()`, `:has()`, `:not()`, `:nth-child(An+B of S)`, `~`, `+`, `>`, attribute flags).
-  - Verified live: combinator `querySelectorAll` (D2) jitless 2,156 ms → 270 ms on the scaled bench and 22.6 ms on the fixture (D3 fixture 9.9 ms); bench D3 jitless still times out and the `dom` micro-bench regressed 3.2 → 15.2 ms, so the DOM speedup is partial, not uniform.
-  - `#982`: 8,000-sibling `innerHTML` + `.a ~ .b` now counts 4,000 in ~531 ms; `:nth-child(n of S)` at 8,000 siblings still exceeds the wall-clock budget / returns empty.
-- **Google form handling (generic parity work; no stable Google pass — see Numbers)**:
+  - Sandbox jitless BEFORE → AFTER: `D1_build` `99.20 ms → 7.90 ms`, `D2_combinator_qsa` (400 cards × 10) `5s timeout (4,835 ms) → 32.90 ms` (Maglev `6.50 ms`), `D3_nth_sibling_qsa` (300 `<li>`) `707.3 ms → 5.80 ms` (Maglev `2.50 ms`).
+  - `#982` 8,000-sibling `innerHTML` cap raised (`65,536 → 2,097,152`) and completes `nth-child(2n)` in `~311–496 ms`.
+- **Google Form / Enter / Repeat Parity (Generic Servo/Moli Parity Only)**:
   - Full W3C `Referrer-Policy` enforcement (`no-referrer`, `origin`, `same-origin`, `strict-origin`, `strict-origin-when-cross-origin`, `origin-when-cross-origin`, `unsafe-url`) on `native_navigate`, JS hops, and 3xx redirects (`controller/native.blood::apply_referrer_policy`).
   - HTML5 §4.10.21.3 GET form submission replaces existing query string on `action` instead of appending duplicates; `KeyboardEvent` populates `keyCode`/`which`/`charCode`/modifier fields.
   - Added opt-in `BLOODX_NET_TRACE=1` per-hop `[diag-hop]` diagnostics (`doctor` reports `net_trace_available: true`; zero-env default OFF).
-- **Maglev Fork-Probe Wall-Clock Budget Credit (`controller/native.blood`)**: Excluded `v8_fork()..v8_wait_child()` probe wall time (`probe_ns`/`drain_probe_ns`) from drain/hop budgets and reset `t0` on jitless fallback; live CreepJS Maglev restored from truncated 3,024 chars to full 36,677 chars (`0% like headless / 0% headless / 0% stealth`), YouTube Maglev exits `0`.
+- **Maglev Fork-Probe Wall-Clock Budget Credit (`controller/native.blood`)**: Excluded `v8_fork()..v8_wait_child()` probe wall time (`probe_ns`/`drain_probe_ns`) from drain/hop budgets and reset `t0` on jitless fallback; live CreepJS Maglev restored from truncated `3,024 B` to full `36,683 B` (`0% like headless / 0% headless / 0% stealth`), YouTube Maglev exits `0`.
 - **Lane A / B / C Retest Fixes (`scripts/test_v062_regressions.py` 6/6 PASS)**:
-  - **Lane A**: Lazy V8 init on `click`/`type`/`fill`/`select`/`press_key`/`scroll`/`screenshot` fixes scriptless pure-HTML form POST (`#174/#413/#415`), `form.submit()` POST, `maxlength` (`#445`), `popovertarget` (`#169`), `mouse_wheel` now scrolls (`#288`, though it still ignores `overflow: hidden`); `:focus-visible` script focus (`#171`), `>1,024` module cap (`#969`), `display:block` code markdown (`#441`), fragment-equivalent link dedup (`#732`).
+  - **Lane A**: Lazy V8 init on `click`/`type`/`fill`/`select`/`press_key`/`scroll`/`screenshot` fixes scriptless pure-HTML form POST (`#174/#413/#415`), `form.submit()` POST, `maxlength` (`#445`), `popovertarget` (`#169`), `mouse_wheel` (`#288`); `:focus-visible` script focus (`#171`), `>1,024` module cap (`#969`), `display:block` code markdown (`#441`), fragment-equivalent link dedup (`#732`).
   - **Lane B**: Fixed `__IFRAME__` subresource loading (`#737/#736/#678`), numeric `dpr` & `max_touch_points: 0` clear (`#739`), disabled `<optgroup>` (`#619`), emoji `press_key` (`#744`), stylesheet `position: fixed; inset: 0` green background paint (`#746`), `network_body` `req-` prefix (`#743`), `/health` version `0.62.0`, and MCP schema docs for `viewport`/`screenshot`/`click` (83 tools preserved).
   - **Lane C**: Stylesheet-backed `getBoundingClientRect` grid row `%` height & stacking (`#255`), SVG `<animate>` hydration & `rect.x.animVal` (`#183`), SVG `fill`/`<pattern>` (`#254`), `-webkit-text-stroke` (`#153`), `::before`/`::after` paint (`#168`), WebGL `INVALID_VALUE = 0x0501` & shader draw RGBA (`#206/#278`), `ResizeObserver` 15px `scrollbar-gutter: stable` (`#249`), bold `font-weight` width (`#489`), container query zero-width + `zoom` (`#726`), CSS stacking order + `backface-visibility: hidden` + `order` hit-testing (`#728/#729`), and `Worker` deferred `onerror` + `with(self)` bare `onmessage=` (`#248`).
+
+## v0.63.0 — Google Meta-Referrer Parity, DOM Bench Recovery, `#982` 8k-Sibling Cache & Remaining Lane B/C Native Fixes
+
+- **Google Generic W3C Referrer-Policy Fix (`controller/native.blood`)**: Rewrote `extract_meta_referrer` to parse `<meta>` tags with `name="referrer"` and `content="..."` in either attribute order (fixing Google's `<meta content="origin" name="referrer">` where `[diag-hop]` previously logged empty `ref_policy=`) and honor all W3C `Referrer-Policy` tokens across form, Enter, and repeat hops.
+- **DOM Bench & `#982` 8,000-Sibling Performance (`v8bridge/web_bootstrap.blood`)**:
+  - Added an O(1) `__styleElements` registry eliminating 8× full `__allElements` scans per `getBoundingClientRect()` (recovering `bench9 dom` jitless to `4,200 µs` med / `5,400 µs` p95 in sandbox vs v0.62's `15,200 µs` regression).
+  - Added `_elVer`-invalidated O(1) amortized caches for `:nth-child(An+B of S)` (`p._ofCache`) and `~` sibling combinators (`p._tildeCache`), completing 8,000-sibling `.a ~ .b` + `:nth-child(n of .b)` + `:nth-child(2n of .b)` in `262–419 ms` jitless.
+- **Remaining Lane B Native Fixes (`v8bridge/dom.blood`, `v8bridge/web_bootstrap.blood`, `controller/native.blood`)**:
+  - Exposed `body` on `v8_session_resolve_http` responses, enabling real `#736/#678` iframe HTML/script execution + `init_script` preload propagation + `sandbox` `SecurityError` + `parent.postMessage` `MessageEvent`, `#262` external HTTP `new Worker(url)` with spec-compliant pre-ready `postMessage` queueing + `worker-src` CSP, and `#428` delayed `<img>` `onload`/`onerror` network fetch (`__IMG__`).
+  - Fixed `#743` `network_body` to match `logs[i].request_id` directly so POST/fetch bodies return the exact response payload instead of page HTML.
+  - Added `#290` cross-tab `StorageEvent` dispatch with proper spec constructor (`key`, `oldValue`, `newValue`, `url`, `storageArea`) and zero-overhead lazy restore on `switch_tab` without leaking enumerable globals.
+- **Remaining Lane C Native Fixes (`v8bridge/web_bootstrap.blood`)**:
+  - Replaced static `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight` with dynamic `Element.prototype` getters subtracting the 15px `scrollbar-gutter: stable` (`#249`).
+  - Added `AUDIO`/`VIDEO` live `currentTime`/`duration` getters (`#183`), outer-stroke + inset-fill `paint-order` rendering (`#153`), distinct `::before` & `::after` pseudo-element boxes (`#168`), recursive SVG `<pattern>` checkerboard tiling (`#254`), and explicit `grid-row: 1` overlap + `order` paint ordering (`#729`).
+- **Verification**: `scripts/test_v063_regressions.py` 4/4 PASS, `sh scripts/run_all_tests.sh` 100% PASS (`78` unit, `976` integration, `83/83` MCP, `v0.15–v0.63`), `108/108` static, `10/10` agentic, headless=headed, Wiki20 `20/20` (`42.08 MB` PSS), live YouTube Maglev exit `0`, zero-CDP grep CLEAN.

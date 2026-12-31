@@ -2,7 +2,7 @@
 # BloodX Installer (source build or prebuilt binary install)
 set -eu
 
-VERSION="0.62.0"
+VERSION="0.64.0"
 PREFIX="${BLOODX_INSTALL_DIR:-$HOME/.local/bin}"
 
 case "${1:-}" in

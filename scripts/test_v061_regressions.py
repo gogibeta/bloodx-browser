@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.62.0 Regressions: Lane B (50 closed issues) + Servo/Moli Google parity."""
+"""BloodX v0.64.0 Regressions: Lane B (50 closed issues) + Servo/Moli Google parity."""
 import base64
 import http.server
 import json
@@ -438,7 +438,7 @@ def main():
         mcp_d.close()
 
     httpd.shutdown()
-    print("ALL v0.62.0 LANE B + SERVO PARITY REGRESSIONS PASSED (11/11)")
+    print("ALL v0.64.0 LANE B + SERVO PARITY REGRESSIONS PASSED (11/11)")
 
 
 if __name__ == "__main__":

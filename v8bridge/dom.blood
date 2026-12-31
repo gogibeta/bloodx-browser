@@ -394,7 +394,7 @@ pub fn v8_session_resolve_http(sess: V8PageSession, req_id: u64, ok: bool, statu
     let k = v8_str_from_utf8(sess.iso, "__bx_tmp_http_body")
     let v = v8_str_from_utf8(sess.iso, body)
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_http_body"), v, v8.NONE)
-    let js = "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
+    let js = "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, body: txt, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
     let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:resolve_http.js")
     let _ = v8_run_microtasks(sess.iso)
 }
