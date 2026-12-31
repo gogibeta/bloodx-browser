@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""BloodX v0.64.0 regression suite:
+"""BloodX v0.65.0 regression suite:
 1. Deterministic offline CreepJS dual-mode Worker realm isolation + non-blocking background fetch timers
    (DedicatedWorkerGlobalScope/WorkerGlobalScope, shadowed window/document, SharedWorker separation,
    and __WORKER__/__IMG__ excluded from main-thread timer deferral).
 2. HTML5 §4.10.18.5 / §4.10.21.3 form entry-list parity (disabled fieldset except first legend,
    disabled attribute, non-submitter input[type=image], JS submit-time token mutation, GET query replacement,
    click + Enter + repeat) + Fetch §4.4 redirect Referrer-Policy preservation across 3xx hops.
-3. Pure-Blood v0.64.0 doctor invariants (version 0.64.0, 83 MCP tools, jitless default, zero CDP).
+3. Pure-Blood v0.65.0 doctor invariants (version 0.65.0, 83 MCP tools, jitless default, zero CDP).
 """
 import http.server
 import json
@@ -272,14 +272,14 @@ def test_3_doctor_v064_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.64.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == "0.65.0" and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.64.0 native-only invariants")
+    print("PASS 3: doctor v0.65.0 native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_creepjs_worker_realm_and_timers()
     test_2_html5_form_and_redirect_referrer()
     test_3_doctor_v064_invariants()
-    print("ALL v0.64.0 REGRESSIONS PASSED (3/3)")
+    print("ALL v0.65.0 REGRESSIONS PASSED (3/3)")

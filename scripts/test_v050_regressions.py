@@ -161,7 +161,7 @@ def test_version_050_doctor():
     r = run_bloodx(["doctor"])
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["ok"] is True and data["version"] == "0.64.0", data
+    assert data["ok"] is True and data["version"] == "0.65.0", data
 
 
 def main():

@@ -154,30 +154,43 @@ fn utf8_prefix(s: str, max_bytes: u64) -> str {
     s[0..end].clone()
 }
 
+fn push_json_kv(mut buf: std.bytes.Bytes, key: str, val: str) {
+    buf.push_str(",\"")
+    buf.push_str(key)
+    buf.push_str("\":\"")
+    buf.push_str(json_esc(val))
+    buf.push_str("\"")
+}
+
 fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cookie_str: str) -> str {
-    let elems: Vec<str> = []
     let limit = if doc.nodes.len() > 16000 { 16000 } else { doc.nodes.len() }
+    let dpr_str = if profile.screen.device_pixel_ratio_x100 == 200 { "2" } else { "1" }
+    let buf = std.bytes.Bytes.with_capacity(limit * 96 + 1024)
+    buf.push_str("{\"url\":\"${json_esc(doc.url)}\",\"title\":\"${json_esc(doc.title)}\",\"cookie\":\"${json_esc(cookie_str)}\",\"ua\":\"${json_esc(profile.user_agent)}\",\"chromeMajor\":\"${std.text.show(profile.chrome_major)}\",\"chromeFullVersion\":\"${json_esc(profile.chrome_full_version)}\",\"platform\":\"${json_esc(profile.navigator_platform)}\",\"chPlatform\":\"${json_esc(profile.sec_ch_ua_platform)}\",\"chPlatformVersion\":\"${json_esc(profile.sec_ch_ua_platform_version)}\",\"arch\":\"${json_esc(profile.architecture)}\",\"bitness\":\"${std.text.show(profile.bitness)}\",\"locale\":\"${json_esc(profile.locale)}\",\"acceptLang\":\"${json_esc(profile.accept_language)}\",\"tz\":\"${json_esc(profile.timezone)}\",\"tzOffset\":${std.text.show(profile.timezone_offset_min)},\"cores\":${std.text.show(profile.hardware_concurrency)},\"memGb\":${std.text.show(profile.device_memory_gb)},\"maxTouchPoints\":${std.text.show(profile.max_touch_points)},\"sw\":${std.text.show(profile.screen.width)},\"sh\":${std.text.show(profile.screen.height)},\"availW\":${std.text.show(profile.screen.avail_width)},\"availH\":${std.text.show(profile.screen.avail_height)},\"outerW\":${std.text.show(profile.screen.outer_width)},\"outerH\":${std.text.show(profile.screen.outer_height)},\"innerW\":${std.text.show(profile.screen.inner_width)},\"innerH\":${std.text.show(profile.screen.inner_height)},\"colorDepth\":${std.text.show(profile.screen.color_depth)},\"dpr\":${dpr_str},\"vw\":${std.text.show(profile.screen.inner_width)},\"vh\":${std.text.show(profile.screen.inner_height)},\"webglVendor\":\"${json_esc(profile.webgl.unmasked_vendor)}\",\"webglRenderer\":\"${json_esc(profile.webgl.unmasked_renderer)}\",\"webglMaxTex\":${std.text.show(profile.webgl.max_texture_size)},\"elements\":[")
     let script_seq: i64 = 0
     let comment_cnt: u64 = 0
     let text_cnt: u64 = 0
     let elem_cnt: u64 = 0
+    let emitted: u64 = 0
     for i in 0..limit {
         let nd = doc.nodes[i]
         if nd.tag == "#comment" {
             if comment_cnt < 600 {
                 comment_cnt += 1
+                if emitted > 0 { buf.push_byte(44u8) }
+                emitted += 1
                 let ctxt = utf8_prefix(nd.text, 64)
-                let cobj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#comment\",\"text\":\"${json_esc(ctxt)}\"}"
-                elems.push(cobj)
+                buf.push_str("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#comment\",\"text\":\"${json_esc(ctxt)}\"}")
             }
             continue
         }
         if nd.tag == "#text" {
             if text_cnt < 800 && !nd.text.trim().is_empty() {
                 text_cnt += 1
+                if emitted > 0 { buf.push_byte(44u8) }
+                emitted += 1
                 let ttxt = utf8_prefix(nd.text, 160)
-                let tobj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#text\",\"text\":\"${json_esc(ttxt)}\"}"
-                elems.push(tobj)
+                buf.push_str("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"#text\",\"text\":\"${json_esc(ttxt)}\"}")
             }
             continue
         }
@@ -236,6 +249,8 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
         let keep = nd.tag != "meta" && nd.tag != "link" && nd.tag != "path"
         if keep && (is_interactive || nd.tag == "script" || nd.tag == "style" || nd.tag == "html" || nd.tag == "head" || nd.tag == "body" || nd.tag == "template" || nd.tag.contains("-") || !id_val.is_empty() || elem_cnt < 16000) {
             elem_cnt += 1
+            if emitted > 0 { buf.push_byte(44u8) }
+            emitted += 1
             let txt_raw = nd.text.clone()
             if txt_raw.is_empty() && !nd.children.is_empty() {
                 let parts: Vec<str> = []
@@ -247,50 +262,52 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 if !parts.is_empty() { txt_raw = std.text.join(parts, " ") }
             }
             let txt = if nd.tag == "style" { utf8_prefix(txt_raw, 16384) } else { utf8_prefix(txt_raw, 160) }
-            let obj = "{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\""
-            if !id_val.is_empty() { obj = "${obj},\"id\":\"${json_esc(id_val)}\"" }
-            if !cls_val.is_empty() { obj = "${obj},\"cls\":\"${json_esc(cls_val)}\"" }
-            if !txt.is_empty() { obj = "${obj},\"text\":\"${json_esc(txt)}\"" }
-            if s_idx >= 0 { obj = "${obj},\"scriptIdx\":${std.text.show(s_idx)}" }
-            if !href_val.is_empty() { obj = "${obj},\"href\":\"${json_esc(href_val)}\"" }
-            if !src_val.is_empty() { obj = "${obj},\"src\":\"${json_esc(src_val)}\"" }
-            if !nonce_val.is_empty() { obj = "${obj},\"nonce\":\"${json_esc(nonce_val)}\"" }
-            if !type_val.is_empty() { obj = "${obj},\"type\":\"${json_esc(type_val)}\"" }
-            if !name_val.is_empty() { obj = "${obj},\"name\":\"${json_esc(name_val)}\"" }
-            if !val_attr.is_empty() { obj = "${obj},\"value\":\"${json_esc(val_attr)}\"" }
-            if !ph_val.is_empty() { obj = "${obj},\"placeholder\":\"${json_esc(ph_val)}\"" }
-            if !role_val.is_empty() { obj = "${obj},\"role\":\"${json_esc(role_val)}\"" }
-            if !aria_val.is_empty() { obj = "${obj},\"ariaLabel\":\"${json_esc(aria_val)}\"" }
-            if !action_val.is_empty() { obj = "${obj},\"action\":\"${json_esc(action_val)}\"" }
-            if !method_val.is_empty() { obj = "${obj},\"method\":\"${json_esc(method_val)}\"" }
-            if !for_val.is_empty() { obj = "${obj},\"forAttr\":\"${json_esc(for_val)}\"" }
-            if !tabindex_val.is_empty() { obj = "${obj},\"tabindex\":\"${json_esc(tabindex_val)}\"" }
-            if !style_val.is_empty() { obj = "${obj},\"style\":\"${json_esc(utf8_prefix(style_val, 120))}\"" }
-            if has_checked { obj = "${obj},\"checked\":true" }
-            if has_disabled { obj = "${obj},\"disabled\":true" }
-            if has_required { obj = "${obj},\"required\":true" }
-            if has_selected { obj = "${obj},\"selected\":true" }
-            if has_hidden { obj = "${obj},\"hidden\":true" }
+            buf.push_str("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\"")
+            if !id_val.is_empty() { push_json_kv(mut buf, "id", id_val) }
+            if !cls_val.is_empty() { push_json_kv(mut buf, "cls", cls_val) }
+            if !txt.is_empty() { push_json_kv(mut buf, "text", txt) }
+            if s_idx >= 0 { buf.push_str(",\"scriptIdx\":${std.text.show(s_idx)}") }
+            if !href_val.is_empty() { push_json_kv(mut buf, "href", href_val) }
+            if !src_val.is_empty() { push_json_kv(mut buf, "src", src_val) }
+            if !nonce_val.is_empty() { push_json_kv(mut buf, "nonce", nonce_val) }
+            if !type_val.is_empty() { push_json_kv(mut buf, "type", type_val) }
+            if !name_val.is_empty() { push_json_kv(mut buf, "name", name_val) }
+            if !val_attr.is_empty() { push_json_kv(mut buf, "value", val_attr) }
+            if !ph_val.is_empty() { push_json_kv(mut buf, "placeholder", ph_val) }
+            if !role_val.is_empty() { push_json_kv(mut buf, "role", role_val) }
+            if !aria_val.is_empty() { push_json_kv(mut buf, "ariaLabel", aria_val) }
+            if !action_val.is_empty() { push_json_kv(mut buf, "action", action_val) }
+            if !method_val.is_empty() { push_json_kv(mut buf, "method", method_val) }
+            if !for_val.is_empty() { push_json_kv(mut buf, "forAttr", for_val) }
+            if !tabindex_val.is_empty() { push_json_kv(mut buf, "tabindex", tabindex_val) }
+            if !style_val.is_empty() { push_json_kv(mut buf, "style", utf8_prefix(style_val, 120)) }
+            if has_checked { buf.push_str(",\"checked\":true") }
+            if has_disabled { buf.push_str(",\"disabled\":true") }
+            if has_required { buf.push_str(",\"required\":true") }
+            if has_selected { buf.push_str(",\"selected\":true") }
+            if has_hidden { buf.push_str(",\"hidden\":true") }
             if !nd.attrs.is_empty() {
                 let is_ce = nd.tag.contains("-")
-                let extra_a: Vec<str> = []
+                let extra_cnt: u64 = 0
                 for a in nd.attrs {
                     let ak = engine.ascii_lower(a.name)
                     if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak == "attributename" || ak == "from" || ak == "to" || ak == "dur" || ak == "values" || ak == "repeatcount" || ak.starts_with("on")) {
-                        extra_a.push("\"${json_esc(ak)}\":\"${json_esc(a.value)}\"")
+                        if extra_cnt == 0 { buf.push_str(",\"attrs\":{") } else { buf.push_byte(44u8) }
+                        extra_cnt += 1
+                        buf.push_byte(34u8)
+                        buf.push_str(json_esc(ak))
+                        buf.push_str("\":\"")
+                        buf.push_str(json_esc(a.value))
+                        buf.push_byte(34u8)
                     }
                 }
-                if !extra_a.is_empty() {
-                    obj = "${obj},\"attrs\":{${std.text.join(extra_a, ",")}}"
-                }
+                if extra_cnt > 0 { buf.push_byte(125u8) }
             }
-            obj = "${obj}}"
-            elems.push(obj)
+            buf.push_byte(125u8)
         }
     }
-    let el_arr = "[${std.text.join(elems, ",")}]"
-    let dpr_str = if profile.screen.device_pixel_ratio_x100 == 200 { "2" } else { "1" }
-    "{\"url\":\"${json_esc(doc.url)}\",\"title\":\"${json_esc(doc.title)}\",\"cookie\":\"${json_esc(cookie_str)}\",\"ua\":\"${json_esc(profile.user_agent)}\",\"chromeMajor\":\"${std.text.show(profile.chrome_major)}\",\"chromeFullVersion\":\"${json_esc(profile.chrome_full_version)}\",\"platform\":\"${json_esc(profile.navigator_platform)}\",\"chPlatform\":\"${json_esc(profile.sec_ch_ua_platform)}\",\"chPlatformVersion\":\"${json_esc(profile.sec_ch_ua_platform_version)}\",\"arch\":\"${json_esc(profile.architecture)}\",\"bitness\":\"${std.text.show(profile.bitness)}\",\"locale\":\"${json_esc(profile.locale)}\",\"acceptLang\":\"${json_esc(profile.accept_language)}\",\"tz\":\"${json_esc(profile.timezone)}\",\"tzOffset\":${std.text.show(profile.timezone_offset_min)},\"cores\":${std.text.show(profile.hardware_concurrency)},\"memGb\":${std.text.show(profile.device_memory_gb)},\"maxTouchPoints\":${std.text.show(profile.max_touch_points)},\"sw\":${std.text.show(profile.screen.width)},\"sh\":${std.text.show(profile.screen.height)},\"availW\":${std.text.show(profile.screen.avail_width)},\"availH\":${std.text.show(profile.screen.avail_height)},\"outerW\":${std.text.show(profile.screen.outer_width)},\"outerH\":${std.text.show(profile.screen.outer_height)},\"innerW\":${std.text.show(profile.screen.inner_width)},\"innerH\":${std.text.show(profile.screen.inner_height)},\"colorDepth\":${std.text.show(profile.screen.color_depth)},\"dpr\":${dpr_str},\"vw\":${std.text.show(profile.screen.inner_width)},\"vh\":${std.text.show(profile.screen.inner_height)},\"webglVendor\":\"${json_esc(profile.webgl.unmasked_vendor)}\",\"webglRenderer\":\"${json_esc(profile.webgl.unmasked_renderer)}\",\"webglMaxTex\":${std.text.show(profile.webgl.max_texture_size)},\"elements\":${el_arr}}"
+    buf.push_str("]}")
+    try { buf.to_str()? } catch { _ => "{}" }
 }
 
 /// Create a new v8-blood page session bound to `doc` and sealed `profile` (--jitless by default).
@@ -308,7 +325,9 @@ pub fn v8_session_new(doc: engine.DomDocument, profile: engine.IdentityProfile, 
     v8.set_import_hook(iso, v8.Sys.entry(e, |i, a| v8.js(i, try host_dynamic_import(i, a))))
 
     let cfg = build_cfg_json(doc, profile, cookie_str)
-    let boot_js = build_web_bootstrap_js(cfg)
+    let cfg_v = v8_str_from_utf8(iso, cfg)
+    v8.add_property(iso, g, v8.intern(iso, "__bx_boot_cfg"), cfg_v, v8.NONE)
+    let boot_js = build_web_bootstrap_js("(() => { const s = globalThis.__bx_boot_cfg || '{}'; delete globalThis.__bx_boot_cfg; return JSON.parse(s); })()")
     let br = v8_eval_script(iso, ctx, boot_js, "bloodx:bootstrap.js")
     if !br.ok {
         v8_dispose_isolate(iso)
