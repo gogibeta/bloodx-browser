@@ -47,7 +47,7 @@ def test_1_zero_env_native_default():
         r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(tmp), timeout=10)
         assert r.returncode == 0, f"doctor failed: {r.stderr}"
         doc = json.loads(r.stdout.strip().splitlines()[-1])
-        assert doc.get("version") == "0.66.0", f"expected 0.66.0 got {doc.get('version')}"
+        assert doc.get("version") == "0.71.0", f"expected 0.71.0 got {doc.get('version')}"
         assert doc.get("mode") == "Native", f"expected NativeOnly in clean env, got {doc.get('mode')}"
         assert "fallback_configured" not in doc
         # Explicit BLOODX_MODE=auto still works

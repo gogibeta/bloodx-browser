@@ -1,17 +1,5 @@
 namespace engine
 
-// BloodX Engine DOM: UTF-8-safe HTML extractor, RFC 3986 relative URL resolver,
-// ARIA snapshot compactor,
-// snapshot diff engine, and multi-format ref selector resolver.
-//
-// Replaces the pre-BloodX engine/dom.blood (which had 8-entity decode,
-// byte-corrupting floor_char_boundary loops, 3x redundant lower(), and broken last_slash).
-//
-// Uses first-party pkg/html.decode_entities (all 2,231 WHATWG entities).
-// Adapted from:
-// - gogibeta/aicontrol-browser: rust/aicontrol-core/src/snapshot.rs (compact_snapshot)
-// - multi-format @N/[eN] ref resolution
-// - G-man3207/Hemoglobin: agent/mcp.blood (+/- snapshot diffing)
 
 @derive(Eq, Show, std.Json)
 pub struct LinkItem {
@@ -39,7 +27,6 @@ pub struct ExtractedPage {
     pub table_rows: Vec<Vec<str>>,
 }
 
-// Collapses ASCII whitespace cleanly while preserving ALL multi-byte UTF-8 characters.
 pub fn collapse_ws_utf8(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let n = s.len()
@@ -63,7 +50,6 @@ pub fn collapse_ws_utf8(s: str) -> str {
     res.trim()
 }
 
-// Strips <tag ...>...</tag> blocks respecting tag word boundary (fixes <script vs <scripting).
 pub fn strip_element_block(raw: str, lower_raw: str, tag: str) -> str {
     let open = "<$tag"
     let close = "</$tag>"
@@ -94,7 +80,6 @@ pub fn strip_element_block(raw: str, lower_raw: str, tag: str) -> str {
     try { out.to_str()? } catch { _ => raw.clone() }
 }
 
-// UTF-8-safe tag stripper: copies raw UTF-8 bytes outside <...>, decodes all 2,231 WHATWG entities.
 pub fn strip_html_tags(raw: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     let n = raw.len()
@@ -104,11 +89,9 @@ pub fn strip_html_tags(raw: str) -> str {
         if i >= n { break }
         let b = raw.byte(i)
         if b == 60 {
-            // '<'
             out.push_byte(32)
             continue(i + 1, true)
         } else if b == 62 {
-            // '>'
             out.push_byte(32)
             continue(i + 1, false)
         } else if !in_tag {
@@ -122,7 +105,6 @@ pub fn strip_html_tags(raw: str) -> str {
     collapse_ws_utf8(html.decode_entities(plain))
 }
 
-// Normalize scheme (lowercase), host (lowercase), and strip default :80/:443 (incl. zero-padded :080/:00443).
 
 fn punycode_digit(d: u64) -> u8 {
     if d < 26 { (97 + d).to_u8() } else { (48 + (d - 26)).to_u8() }
@@ -250,6 +232,29 @@ fn idna_to_ascii_host(host: str) -> str {
     std.text.join(labels, ".")
 }
 
+pub fn percent_encode_url_spaces(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let has_sp = false
+    loop (i: u64 = 0) {
+        if i >= raw.len() { break }
+        if raw[i] == 32u8 { has_sp = true; break }
+        continue(i + 1)
+    }
+    if !has_sp { return s.clone() }
+    let buf = std.bytes.Bytes.with_capacity(raw.len() + 16)
+    loop (i: u64 = 0) {
+        if i >= raw.len() { break }
+        let b = raw[i]
+        if b == 32u8 {
+            buf.push_str("%20")
+        } else {
+            buf.push_byte(b)
+        }
+        continue(i + 1)
+    }
+    try { buf.into_str()? } catch { _ => s.clone() }
+}
+
 pub fn normalize_resolved_url(raw_u: str) -> str {
     let u = raw_u.trim()
     let se = try { u.find("://")? } catch { _ => return u }
@@ -262,7 +267,7 @@ pub fn normalize_resolved_url(raw_u: str) -> str {
     if q_idx < auth_end { auth_end = q_idx }
     if h_idx < auth_end { auth_end = h_idx }
     let auth = rest[0..auth_end].clone()
-    let tail = rest[auth_end..rest.len()].clone()
+    let tail = percent_encode_url_spaces(rest[auth_end..rest.len()].clone())
     let host_part = idna_to_ascii_host(ascii_lower(auth.clone()))
     let colon = try { host_part.find(":")? } catch { _ => host_part.len() }
     if colon < host_part.len() {
@@ -278,7 +283,6 @@ pub fn normalize_resolved_url(raw_u: str) -> str {
     "${scheme}://${host_part}${tail}"
 }
 
-// Proper RFC 3986 relative URL resolution (handles uppercase schemes, same-scheme relative, default port stripping).
 pub fn resolve_url(base: str, href: str) -> str {
     let h = href.trim()
     let h_low = ascii_lower(h.clone())
@@ -291,7 +295,6 @@ pub fn resolve_url(base: str, href: str) -> str {
     let base_no_frag = try { let fi = base.find("#")?; base[0..fi].clone() } catch { _ => base.clone() }
     let scheme_end = try { base_no_frag.find("://")? } catch { _ => return h }
     let scheme = ascii_lower(base_no_frag[0..scheme_end].clone())
-    // Same-scheme relative URL (RFC 3986 / WHATWG URL: "http:sub" on http://host/dir/ -> http://host/dir/sub)
     let same_prefix = "${scheme}:"
     if h_low.starts_with(same_prefix) && !h_low.starts_with("${scheme}://") {
         h = h[same_prefix.len()..h.len()].clone()
@@ -387,7 +390,6 @@ pub fn extract_links(raw: str, lower_raw: str, base_url: str, max_links: u64) ->
                 if di >= links.len() { break }
                 let ex_nf = try { let fi = links[di].href.find("#")?; links[di].href[0..fi].clone() } catch { _ => links[di].href.clone() }
                 if ex_nf == href_nf {
-                    // Prefer fragment-free canonical URL if existing had a fragment
                     if links[di].href.contains("#") && !href.contains("#") {
                         links[di].href = href.clone()
                     }
@@ -520,7 +522,6 @@ fn strip_hidden_elements(raw: str) -> str {
             || tag_l.contains(" hidden ")
             || tag_l.contains(" hidden=\"")
         if is_hidden && !tag_l.starts_with("</") {
-            // Extract tag name to skip until matching closing tag
             let t_end = lt + 1
             loop () {
                 if t_end >= gt { break }
@@ -630,8 +631,6 @@ pub fn parse_html_page(url: str, status: u64, raw_html: str) -> ExtractedPage {
     }
 }
 
-// Adapted from aicontrol-browser/rust/aicontrol-core/src/snapshot.rs:
-// strips empty `- generic`, `- none`, `- presentation` wrapper lines to cut agent token cost.
 pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
     let lines = raw_yaml.lines()
     let out = std.bytes.Bytes.with_capacity(raw_yaml.len())
@@ -662,9 +661,6 @@ pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
     try { out.to_str()? } catch { _ => "" }
 }
 
-// resolves @1, [1], [@1], e1, @e1, [e1] -> [data-bx-id="1"], leaving CSS
-// selectors untouched. The legacy [data-mp-id="1"] form is kept as a
-// selector-list backup so refs from an earlier snapshot still resolve.
 pub fn resolve_selector(sel: str) -> str {
     let t = sel.trim()
     if t.is_empty() { return "" }
@@ -678,7 +674,6 @@ pub fn resolve_selector(sel: str) -> str {
     if inner.starts_with("e") && inner.len() >= 2 {
         inner = inner[1..inner.len()].clone()
     }
-    // Check if inner is purely ASCII digits
     if inner.is_empty() { return t }
     let all_digits = true
     loop (i: u64 = 0) {
@@ -728,7 +723,6 @@ test "compact_snapshot strips generic wrapper noise" {
     assert compact.contains("[e2]")
 }
 
-// Line-oriented compact snapshot diff for detecting DOM changes between actions.
 pub fn snapshot_diff(prev: str, next: str) -> str {
     let p_lines = prev.lines()
     let n_lines = next.lines()
@@ -770,4 +764,13 @@ test "snapshot_diff detects added and removed lines" {
     assert d.contains("\"removed\":1")
     let same = snapshot_diff(a, a)
     assert same.contains("\"changed\":false")
+}
+
+test "test_v070_url_space_percent_encoding" {
+    let r1 = resolve_url("http://127.0.0.1:8080/", "/plain path?k=a b+c#sec 1")
+    std.testing.assert_eq_str("resolve_url spaces", r1, "http://127.0.0.1:8080/plain%20path?k=a%20b+c#sec%201")
+    let r2 = resolve_url("http://127.0.0.1:8080/", "/already%20ok?q=a%20b+c")
+    std.testing.assert_eq_str("no double-encode", r2, "http://127.0.0.1:8080/already%20ok?q=a%20b+c")
+    let p1 = parse_url("http://127.0.0.1:8080/plain path?k=a b+c")
+    std.testing.assert_eq_str("parse_url spaces", p1.path, "/plain%20path?k=a%20b+c")
 }

@@ -316,7 +316,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.66.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.71.0"
     }
     let router = engine.router_new(engine.EngineMode.Native)
     apply_freeze_policy_from_config_and_env(mut router, "")
@@ -419,10 +419,12 @@ pub fn goto_result_json(s: BrowserSession, report: engine.ChallengeReport, elaps
 
 pub fn normalize_nav_url(url: str) -> str {
     let t = url.trim()
-    if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("about:") || t.starts_with("data:") {
+    if t.starts_with("http://") || t.starts_with("https://") {
+        engine.percent_encode_url_spaces(t)
+    } else if t.starts_with("about:") || t.starts_with("data:") {
         t
     } else {
-        "https://$t"
+        engine.percent_encode_url_spaces("https://$t")
     }
 }
 
@@ -566,7 +568,7 @@ pub fn handle_mcp_frame(
     if method.starts_with("notifications/") { return "" }
 
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.66.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.71.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"

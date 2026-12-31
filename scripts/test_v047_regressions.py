@@ -175,7 +175,7 @@ def test_3_native_only_akamai_wall_fast_fails_without_v8_spin():
 
 def test_4_version_0470():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15, env=clean_env())
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.66.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.71.0", r.stdout
     print("PASS test_4_version_0470")
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.66.0: opt-in Maglev precedence, 9-category non-memoized benchmark thresholds, Servo/Moli parity, #678 cookie SecurityError."""
+"""v0.71.0: opt-in Maglev precedence, 9-category non-memoized benchmark thresholds, Servo/Moli parity, #678 cookie SecurityError."""
 import http.server, json, os, re, subprocess, tempfile, threading
 B = "./bin/bloodx"
 TH = {
@@ -38,7 +38,7 @@ def serve(routes):
 
 def main():
     d0 = json.loads(subprocess.check_output([B, "doctor"], text=True))
-    assert d0["version"] == "0.66.0" and d0["js_jit"] == "off" and d0["js_jit_wx"] is True and d0["mcp_tools"] == 83
+    assert d0["version"] == "0.71.0" and d0["js_jit"] == "off" and d0["js_jit_wx"] is True and d0["mcp_tools"] == 83
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
         json.dump({"js_jit": "maglev"}, tf); cfg = tf.name
     try:
@@ -85,6 +85,6 @@ def main():
     for k, (jm, jp, mm, mp) in TH.items():
         assert bj[k]["sink"] == bm[k]["sink"] and bj[k]["med"] <= jm and bj[k]["p95"] <= jp and bm[k]["med"] <= mm and bm[k]["p95"] <= mp, (k, bj[k], bm[k])
     assert bm["loops"]["med"] * 5 <= bj["loops"]["med"]
-    print("ALL v0.66.0 REGRESSIONS PASSED")
+    print("ALL v0.71.0 REGRESSIONS PASSED")
 
 if __name__ == "__main__": main()

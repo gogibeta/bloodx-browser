@@ -1,10 +1,5 @@
 namespace controller
 
-// BloodX Live Chrome-Cohort TLS 1.3 Client + Wire Probe (pure Blood, std.sys.Net + std.crypto + tls + engine/tls_fp).
-// Wires the Chrome-cohort ClientHello (GREASE, 15 Chrome ciphers, Chrome extensions, real X25519 key share,
-// honest h2,http/1.1 ALPN, BoringSSL 517-byte padding) directly into live HTTPS fetching with full RFC 8446
-// TLS 1.3 handshake, X.509 certificate chain validation (tls.verify_server_chain), CertificateVerify,
-// Finished MAC verification, AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305 record layer, and native HTTP/2 + HTTP/1.1 framing.
 
 pub struct ChromeTlsHttpResult {
     pub ok: bool
@@ -137,9 +132,6 @@ fn tls_fail(code: str, detail: str, fb: bool) -> ChromeTlsHttpResult {
     }
 }
 
-// =========================================================================
-// RFC 8446 Key Schedule Helpers (SHA-256 for 0x1301/0x1303, SHA-384 for 0x1302)
-// =========================================================================
 
 fn tls_hash(is_sha384: bool, data: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -427,9 +419,6 @@ fn tls_const_eq(a: [u8], b: [u8]) -> bool {
     diff == 0
 }
 
-// =========================================================================
-// Socket Record I/O Helpers
-// =========================================================================
 
 fn send_all(fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
     try { std.sys.Net.send(fd, data)?; true } catch { _ => false }
@@ -474,7 +463,6 @@ fn read_tls_record(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut rx_pos: u64) -> T
         continue(i + 1)
     }
     rx_pos += rlen
-    // Compact rx periodically to keep memory bounded
     if rx_pos >= 65536 && rx_pos == rx.len() {
         rx.clear()
         rx_pos = 0
@@ -535,9 +523,6 @@ fn send_tls13_record(fd: std.os.Fd, alg: tls.AeadAlg, key_b: [u8], iv: [u8], mut
     send_all(fd, sealed.view_of())
 }
 
-// =========================================================================
-// CertificateVerify Signature Verification (RFC 8446 §4.4.3)
-// =========================================================================
 
 fn verify_cert_verify_sig(key: tls.PublicKey, leaf_der: [u8], scheme: u64, sig: [u8], transcript_hash: [u8]) -> bool {
     let msg: Vec<u8> = []
@@ -600,15 +585,8 @@ fn verify_cert_verify_sig(key: tls.PublicKey, leaf_der: [u8], scheme: u64, sig: 
     }
 }
 
-// =========================================================================
-// Live Chrome-Cohort TLS 1.3 HTTPS Request
-// =========================================================================
 
 
-// =========================================================================
-// TLS 1.2 PRF, ServerKeyExchange ECDSA/RSA Verification & AEAD Record Layer
-// (RFC 5246, RFC 5288 AES-GCM, RFC 7627 EMS, RFC 7905 ChaCha20-Poly1305)
-// =========================================================================
 
 pub fn tls12_prf(is_sha384: bool, secret: [u8], label: str, seed: [u8], out_len: u64) -> Vec<u8> {
     let lbl_b = std.bytes.of_str(label)
@@ -800,8 +778,6 @@ fn chrome_tls12_complete(
         else if cipher == 0xc02c || cipher == 0xc030 { tls.AeadAlg.Aes256Gcm }
         else { tls.AeadAlg.ChaCha20Poly1305 }
 
-    // 1. Read server plaintext handshake flight: Certificate, ServerKeyExchange, ServerHelloDone
-    // Seed hs_buf with any coalesced handshake bytes that arrived in the ServerHello TLS record (nginx/OpenSSL).
     let hs_buf: Vec<u8> = []
     loop (ti: u64 = 0) { if ti >= initial_hs_tail.len() { break }; hs_buf.push(initial_hs_tail[ti]); continue(ti + 1) }
     let hs_off: u64 = 0
@@ -828,7 +804,6 @@ fn chrome_tls12_complete(
             hs_off = mend
 
             if htype == 0x0b {
-                // TLS 1.2 Certificate: list_len(3) + [cert_len(3) + der]*
                 if mlen < 3 { hs_err = "empty TLS 1.2 Certificate"; break }
                 let list_l = (hs_buf[bstart].to_u64() << 16) | (hs_buf[bstart + 1].to_u64() << 8) | hs_buf[bstart + 2].to_u64()
                 let cert_body: Vec<u8> = []
@@ -861,7 +836,6 @@ fn chrome_tls12_complete(
                 got_cert = true
                 loop (i: u64 = mstart) { if i >= mend { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             } else if htype == 0x0c {
-                // ServerKeyExchange (ECDHE named_curve X25519 + ECDSA/RSA signature)
                 if mlen < 40 { hs_err = "truncated ServerKeyExchange"; break }
                 let ctype_ec = hs_buf[bstart]
                 let ncurve = (hs_buf[bstart + 1].to_u64() << 8) | hs_buf[bstart + 2].to_u64()
@@ -890,7 +864,6 @@ fn chrome_tls12_complete(
                 got_ske = true
                 loop (i: u64 = mstart) { if i >= mend { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             } else if htype == 0x0e {
-                // ServerHelloDone
                 got_shd = true
                 loop (i: u64 = mstart) { if i >= mend { break }; transcript.push(hs_buf[i]); continue(i + 1) }
                 break
@@ -915,12 +888,10 @@ fn chrome_tls12_complete(
         return tls_fail("CHROME_TLS12_HS", if hs_err.is_empty() { "incomplete TLS 1.2 server flight" } else { hs_err }, allow_fb)
     }
 
-    // 2. Build ClientKeyExchange (X25519) & append to transcript before EMS derivation
     let cke: Vec<u8> = [0x10, 0x00, 0x00, 33, 32]
     loop (i: u64 = 0) { if i >= 32 { break }; cke.push(pub_vec[i]); continue(i + 1) }
     loop (i: u64 = 0) { if i >= cke.len() { break }; transcript.push(cke[i]); continue(i + 1) }
 
-    // 3. Compute X25519 PMS -> Master Secret -> Key Block
     let pms_arr = try { std.crypto.x25519_shared(priv_arr, srv_x25519)? } catch {
         _ => { std.sys.Net.close_quiet(move fd); return tls_fail("CHROME_TLS12_X25519", "low-order peer key", false) }
     }
@@ -942,7 +913,6 @@ fn chrome_tls12_complete(
     loop (i: u64 = 0) { if i >= key_len { break }; c_key.push(kb[i]); s_key.push(kb[key_len + i]); continue(i + 1) }
     loop (i: u64 = 0) { if i >= iv_len { break }; c_iv.push(kb[2 * key_len + i]); s_iv.push(kb[2 * key_len + iv_len + i]); continue(i + 1) }
 
-    // 4. Send ClientKeyExchange + ChangeCipherSpec + Encrypted Client Finished
     let cke_rec: Vec<u8> = [0x16, 0x03, 0x03, 0x00, cke.len().to_u8()]
     loop (i: u64 = 0) { if i >= cke.len() { break }; cke_rec.push(cke[i]); continue(i + 1) }
     let ccs_rec: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01]
@@ -963,7 +933,6 @@ fn chrome_tls12_complete(
     }
     loop (i: u64 = 0) { if i >= cfin_msg.len() { break }; transcript.push(cfin_msg[i]); continue(i + 1) }
 
-    // 5. Read Server ChangeCipherSpec + Server Finished (skip optional NewSessionTicket 0x16 before CCS)
     let got_ccs = false
     let got_sfin = false
     loop (fi: u64 = 0) {
@@ -972,7 +941,6 @@ fn chrome_tls12_complete(
         if !rec.ok || rec.ctype == 0x15 { break }
         if rec.ctype == 0x14 { got_ccs = true; continue(fi + 1) }
         if rec.ctype == 0x16 && !got_ccs {
-            // RFC 5077: NewSessionTicket before CCS is part of the Finished transcript
             let pv = rec.payload.view_of()
             loop (ni: u64 = 0) { if ni >= pv.len() { break }; transcript.push(pv[ni]); continue(ni + 1) }
             continue(fi + 1)
@@ -994,7 +962,6 @@ fn chrome_tls12_complete(
         return tls_fail("CHROME_TLS12_SFIN", "TLS 1.2 server Finished verification failed", true)
     }
 
-    // 6. Send HTTP/2 or HTTP/1.1 request over TLS 1.2 AEAD record layer
     let t12_ja4 = if ja4.starts_with("t13") { "t12${ja4[3..ja4.len()]}" } else { ja4.clone() }
     if negotiated_alpn == "h2" {
         let h2_hdrs: Vec<engine.H2Header> = []
@@ -1124,7 +1091,6 @@ ${hl}"; h2_hdr_parsed = true }
         }
     }
 
-    // HTTP/1.1 over TLS 1.2
     let req_s = "${method_up} ${path} HTTP/1.1
 Host: ${host_header}
 "
@@ -1524,7 +1490,6 @@ fn h2_build_get_frames(sid: u64, host_header: str, path: str, headers: Vec<engin
     engine.h2_build_request_frames(sid, "GET", host_header, "https", path, h2_hdrs, empty_b.view_of())
 }
 
-// Multiplex N (2..=8) same-origin GET requests in a single TLS/H2 flight on an existing pooled H2 connection.
 pub fn chrome_https_batch_pooled(
     mut pool: Vec<H2PooledConn>,
     host: str,
@@ -1782,7 +1747,6 @@ fn chrome_https_request_impl(
     verify_certs: bool,
     profile_dir: str,
 ) -> ChromeTlsHttpResult needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Fs } {
-    // 1. Resolve hostname to IPv4 list (or parse literal IPv4); keep up to 4 A records for connect failover
     let ips: Vec<u64> = []
     let lit_ip = engine.ipv4_to_u32(host)
     if lit_ip != 0 {
@@ -1790,7 +1754,6 @@ fn chrome_https_request_impl(
     } else {
         let addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
         if addrs.is_empty() {
-            // Bounded single DNS retry (#22/#308) before reporting honest dns_failed
             addrs = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
         }
         loop (ai: u64 = 0) {
@@ -1805,7 +1768,6 @@ fn chrome_https_request_impl(
     }
     let ip_u32 = ips[0]
 
-    // 2. Generate fresh CSPRNG ephemeral X25519 keypair, client_random, and legacy_session_id
     let ent = try { std.sys.Random.bytes(97)? } catch { _ => [] }
     if ent.len() < 97 {
         return tls_fail("CHROME_TLS_RNG", "random entropy unavailable", true)
@@ -1825,7 +1787,6 @@ fn chrome_https_request_impl(
     let pub_vec: Vec<u8> = []
     loop (i: u64 = 0) { if i >= 32 { break }; pub_vec.push(pub_arr[i]); continue(i + 1) }
 
-    // 3. Build Chrome-cohort ClientHello with HONEST h2,http/1.1 ALPN (native HTTP/2 + HTTP/1.1)
     let sni = if engine.ipv4_to_u32(host) == 0 { host.clone() } else { "" }
     let ch_rec = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_vec.view_of(), grease_seed, true)
     let now_ms_ch = (std.sys.Clock.wall().ns.to_u64() / 1_000_000)
@@ -1833,7 +1794,6 @@ fn chrome_https_request_impl(
     let psk_offered = if psk_tkt.found { psk_append_ext_and_binder(mut ch_rec, psk_tkt, now_ms_ch) } else { false }
     let fp = engine.parse_client_hello_fingerprint(ch_rec.view_of())
 
-    // 4. TCP connect with bounded 2-attempt retry (3.5s + 4.0s) across resolved IPv4s to recover from single SYN drop without 22s tail
     let addr0 = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: port.to_u16() }
     let ts0 = std.os.Timespec { sec: 3, nsec: 500_000_000 }
     let fd = try { std.sys.Net.connect(addr0, .Some(ts0))? } catch {
@@ -1847,7 +1807,6 @@ fn chrome_https_request_impl(
         }
     }
 
-    // 5. Send ClientHello record & start transcript with ClientHello handshake message (skip 5-byte record header)
     if !send_all(fd, ch_rec.view_of()) {
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_SEND_CH", "failed to send ClientHello", false)
@@ -1855,7 +1814,6 @@ fn chrome_https_request_impl(
     let transcript: Vec<u8> = []
     loop (i: u64 = 5) { if i >= ch_rec.len() { break }; transcript.push(ch_rec[i]); continue(i + 1) }
 
-    // 6. Read ServerHello record
     let rx = std.bytes.Bytes.with_capacity(16384)
     let rx_pos: u64 = 0
     let sh_rec = read_tls_record(fd, mut rx, mut rx_pos)
@@ -1876,12 +1834,10 @@ fn chrome_https_request_impl(
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_SH_TRUNC", "truncated ServerHello", true)
     }
-    // Check for HelloRetryRequest magic random (cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c)
     if sh[6] == 0xcf && sh[7] == 0x21 && sh[8] == 0xad && sh[9] == 0x74 && sh[10] == 0xe5 && sh[11] == 0x9a {
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_HRR", "server requested HelloRetryRequest", true)
     }
-    // Parse ServerHello fields
     let sh_sid_len = sh[38].to_u64()
     let cpos = 39 + sh_sid_len
     if cpos + 3 > 4 + sh_msg_len {
@@ -1953,10 +1909,8 @@ fn chrome_https_request_impl(
         std.sys.Net.close_quiet(move fd)
         return tls_fail("CHROME_TLS_NOT_13", "server did not select TLS 1.3 or supported TLS 1.2 ECDHE-AEAD (cipher=${cipher_hex})", true)
     }
-    // Append ServerHello handshake message to transcript
     loop (i: u64 = 0) { if i >= 4 + sh_msg_len { break }; transcript.push(sh[i]); continue(i + 1) }
 
-    // 7. Compute X25519 shared secret & Handshake Traffic Keys
     let shared_arr = try { std.crypto.x25519_shared(priv_arr, srv_x25519)? } catch {
         _ => {
             std.sys.Net.close_quiet(move fd)
@@ -1988,7 +1942,6 @@ fn chrome_https_request_impl(
     let s_hs_seq: u64 = 0
     let c_hs_seq: u64 = 0
 
-    // 8. Decrypt and process server handshake flight (EE, Certificate/CompressedCertificate, CertificateVerify, Finished)
     let hs_buf: Vec<u8> = []
     let hs_off: u64 = 0
     let got_ee = false
@@ -2007,7 +1960,6 @@ fn chrome_https_request_impl(
             std.sys.Net.close_quiet(move fd)
             return tls_fail("CHROME_TLS_HS_LOOP", "server handshake exceeded record limit", false)
         }
-        // Drain complete handshake messages from hs_buf first
         let drained_any = false
         loop () {
             if hs_buf.len() < hs_off + 4 { break }
@@ -2021,7 +1973,6 @@ fn chrome_https_request_impl(
             hs_off = msg_end
 
             if htype == 0x08 {
-                // EncryptedExtensions — parse negotiated ALPN extension (0x0010)
                 got_ee = true
                 if mlen >= 2 {
                     let ee_ext_len = (hs_buf[body_start].to_u64() << 8) | hs_buf[body_start + 1].to_u64()
@@ -2049,12 +2000,10 @@ fn chrome_https_request_impl(
                 }
                 loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             } else if htype == 0x0b || htype == 0x19 {
-                // Certificate (0x0b) or CompressedCertificate (0x19, RFC 8879)
                 let cert_body: Vec<u8> = []
                 if htype == 0x0b {
                     loop (i: u64 = body_start) { if i >= msg_end { break }; cert_body.push(hs_buf[i]); continue(i + 1) }
                 } else {
-                    // CompressedCertificate: alg(2) + uncomp_len(3) + comp_len(3) + data
                     if mlen < 8 { cert_verify_err = "truncated CompressedCertificate"; break }
                     let calg = (hs_buf[body_start].to_u64() << 8) | hs_buf[body_start + 1].to_u64()
                     let ulen = (hs_buf[body_start + 2].to_u64() << 16) | (hs_buf[body_start + 3].to_u64() << 8) | hs_buf[body_start + 4].to_u64()
@@ -2068,7 +2017,6 @@ fn chrome_https_request_impl(
                     if dec.len() != ulen { cert_verify_err = "brotli cert decompress failed"; break }
                     loop (i: u64 = 0) { if i >= dec.len() { break }; cert_body.push(dec[i]); continue(i + 1) }
                 }
-                // Parse CertificateEntry list
                 if cert_body.len() < 4 { cert_verify_err = "empty Certificate message"; break }
                 let ctx_l = cert_body[0].to_u64()
                 let p = 1 + ctx_l
@@ -2098,7 +2046,6 @@ fn chrome_https_request_impl(
                         let sn = tls.ServerName.parse(host)?
                         let ver = tls.verify_server_chain(roots, cert_body.view_of(), spans, sn, std.sys.Clock.wall())?
                         leaf_key = .Some(ver.leaf.key)
-                        // Re-slice leaf_der_buf so spans inside leaf.key match leaf_der_buf? Note: leaf.key spans are relative to leaf DER!
                         true
                     } catch { _ => false }
                     if !sname_ok {
@@ -2107,10 +2054,8 @@ fn chrome_https_request_impl(
                     }
                 }
                 got_cert = true
-                // Transcript covers the exact wire handshake message (including CompressedCertificate if 0x19)
                 loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             } else if htype == 0x0f {
-                // CertificateVerify (0x0f)
                 if !got_cert || mlen < 4 { cert_verify_err = "unexpected CertificateVerify"; break }
                 let scheme = (hs_buf[body_start].to_u64() << 8) | hs_buf[body_start + 1].to_u64()
                 let sig_len = (hs_buf[body_start + 2].to_u64() << 8) | hs_buf[body_start + 3].to_u64()
@@ -2128,7 +2073,6 @@ fn chrome_https_request_impl(
                 got_cv = true
                 loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             } else if htype == 0x14 {
-                // Server Finished (0x14)
                 if mlen != hlen { cert_verify_err = "server Finished length mismatch"; break }
                 let fin_key = tls_hkdf_expand_label(is_sha384, s_hs_sec.view_of(), "finished", [], hlen)
                 let th_cv = tls_hash(is_sha384, transcript.view_of())
@@ -2142,7 +2086,6 @@ fn chrome_https_request_impl(
                 got_sfin = true
                 break
             } else {
-                // Other handshake message (e.g. CertificateRequest): include in transcript
                 loop (i: u64 = msg_start) { if i >= msg_end { break }; transcript.push(hs_buf[i]); continue(i + 1) }
             }
         }
@@ -2158,7 +2101,6 @@ fn chrome_https_request_impl(
             return tls_fail("CHROME_TLS_HS_EOF", "EOF during TLS 1.3 handshake", false)
         }
         if rec.ctype == 0x14 {
-            // ChangeCipherSpec (middlebox compat) — skip
             continue(rec_iters + 1)
         }
         if rec.ctype == 0x15 {
@@ -2188,7 +2130,6 @@ fn chrome_https_request_impl(
         return tls_fail("CHROME_TLS_INCOMPLETE", "incomplete server handshake flight", false)
     }
 
-    // 9. Derive Application Traffic Keys (RFC 8446 §7.1, transcript = CH..SFin)
     let derived2 = tls_derive_secret(is_sha384, hs_secret.view_of(), "derived", [])
     let master = tls_hkdf_extract(is_sha384, derived2.view_of(), z_h.view_of())
     let c_ap_sec = tls_derive_secret(is_sha384, master.view_of(), "c ap traffic", transcript.view_of())
@@ -2201,7 +2142,6 @@ fn chrome_https_request_impl(
     let c_ap_seq: u64 = 0
     let s_ap_seq: u64 = 0
 
-    // 10. Send Client ChangeCipherSpec + optional ALPS Client EncryptedExtensions + Encrypted Client Finished
     let ccs: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01]
     let _ = send_all(fd, ccs)
     if alps_ext_type != 0 {
@@ -2222,11 +2162,9 @@ fn chrome_https_request_impl(
         return tls_fail("CHROME_TLS_SEND_FIN", "failed to send client Finished", false)
     }
 
-    // 10b. Derive resumption_master_secret (RFC 8446 §7.1, transcript = CH..CFin)
     loop (ci2: u64 = 0) { if ci2 >= c_fin_msg.len() { break }; transcript.push(c_fin_msg[ci2]); continue(ci2 + 1) }
     let res_master = tls_derive_secret(is_sha384, master.view_of(), "res master", transcript.view_of())
 
-    // 11a. Native HTTP/2 (RFC 9113 + HPACK RFC 7541) when ALPN negotiated "h2" — keep conn pooled for reuse!
     if negotiated_alpn == "h2" {
         let conn = H2PooledConn {
             active: true,
@@ -2268,7 +2206,6 @@ fn chrome_https_request_impl(
         return res
     }
 
-    // 11. Send HTTP/1.1 request over TLS 1.3 application record layer
     let req_s = "${method_up} ${path} HTTP/1.1\r\nHost: ${host_header}\r\n"
     let has_conn = false
     let has_cl = false
@@ -2302,7 +2239,6 @@ fn chrome_https_request_impl(
         roff += chunk
     }
 
-    // 12. Read decrypted HTTP/1.1 response records
     let resp_raw = std.bytes.Bytes.with_capacity(16384)
     let hdr_parsed = false
     let hdr_end: u64 = 0
@@ -2389,7 +2325,6 @@ fn chrome_https_request_impl(
         return tls_fail("CHROME_TLS_EMPTY_RESP", "no HTTP response headers received", false)
     }
 
-    // Extract raw body bytes
     let pv = resp_raw.view_of()
     let raw_body = std.bytes.Bytes.with_capacity(if pv.len() > hdr_end { pv.len() - hdr_end } else { 0 })
     loop (i: u64 = hdr_end) {
@@ -2397,7 +2332,6 @@ fn chrome_https_request_impl(
         raw_body.push_byte(pv[i])
         continue(i + 1)
     }
-    // Unchunk binary body if Transfer-Encoding: chunked (preserves gzip/br binary payloads!)
     let final_body = if is_chunked { dechunk_bytes(raw_body.view_of()) } else { raw_body }
 
     ChromeTlsHttpResult {
@@ -2448,7 +2382,6 @@ fn dechunk_bytes(data: [u8]) -> std.bytes.Bytes {
     let p: u64 = 0
     loop () {
         if p >= data.len() { break }
-        // Parse hex chunk size until \r\n (ignoring chunk extensions after ';')
         let sz: u64 = 0
         let in_ext = false
         let found_nl = false
@@ -2475,9 +2408,6 @@ fn dechunk_bytes(data: [u8]) -> std.bytes.Bytes {
     out
 }
 
-// =========================================================================
-// Wire Probe CLI Helper (`bloodx tls-probe <host> <port> [sni]`)
-// =========================================================================
 
 pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std.sys.Net } {
     let sni = if sni_override.is_empty() { host.clone() } else { sni_override.clone() }
@@ -2494,7 +2424,6 @@ pub fn run_tls_probe(host: str, port: u64, sni_override: str) -> str needs { std
         continue(i + 1)
     }
     let pub_k = engine.x25519_public(priv_k.view_of())
-    // Probe uses honest h2,http/1.1 ALPN matching live Chrome TLS 1.3 + HTTP/2 transport
     let ch = engine.build_chrome_client_hello(sni, rand32.view_of(), sid32.view_of(), pub_k.view_of(), (ns & 15), true)
     let fp = engine.parse_client_hello_fingerprint(ch.view_of())
     let h2_pref = engine.build_chrome_h2_preface()

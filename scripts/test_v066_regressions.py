@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.66.0 regression suite:
+"""BloodX v0.71.0 regression suite:
 1. Google Token / Reload / Form / Enter / Repeat + JS fetch()/sendBeacon() Fetch-Metadata & Client Hints:
    - Direct nav (ref="", sfs="none", sfu="?1") -> JS fetch() POST & GET + sendBeacon() emit
      sec-ch-ua, Sec-Fetch-Site: same-origin, Sec-Fetch-Mode: cors/no-cors, Sec-Fetch-Dest: empty,
@@ -8,7 +8,7 @@
    - Form click + Enter + repeat preserve all hidden + JS-injected query tokens
      (q, ei, ved, iflsig, sca_esv, source), origin Referer, Sec-Fetch-Site: same-origin, and cookies.
 2. p95 Tail: HTML5 §4.6.7.12 <link rel="modulepreload"> + ES module resolution without duplicate fetches.
-3. Pure-Blood v0.66.0 doctor invariants (version 0.66.0, 83 MCP tools, jitless default, zero CDP).
+3. Pure-Blood v0.71.0 doctor invariants (version 0.71.0, 83 MCP tools, jitless default, zero CDP).
 """
 import http.server
 import json
@@ -245,14 +245,14 @@ def test_3_doctor_v066_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.66.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == "0.71.0" and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.66.0 native-only invariants")
+    print("PASS 3: doctor v0.71.0 native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_google_token_reload_and_fetch_metadata()
     test_2_modulepreload_and_esm_wave()
     test_3_doctor_v066_invariants()
-    print("ALL v0.66.0 REGRESSIONS PASSED (3/3)")
+    print("ALL v0.71.0 REGRESSIONS PASSED (3/3)")

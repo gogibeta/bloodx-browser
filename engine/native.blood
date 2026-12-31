@@ -1,24 +1,5 @@
 namespace engine
 
-// BloodX Engine — native page core (pure Blood, caps: []).
-//
-// This is the PRIMARY BloodX path, based on moli identity logic plus
-// Camoucat/Cloak/aicontrol lessons, rebuilt as a small native engine:
-// URL parsing, coherent HTTP request building from the sealed identity,
-// HTTP response/chunked decoding, DOM extraction (snapshot.blood),
-// JS-lite static script-state extraction (below), challenge
-// classification, and native page extraction.
-//
-// JS-lite honesty: BloodX does NOT execute JavaScript yet. It extracts
-// what script-heavy pages already embed in HTML — __NEXT_DATA__ /
-// JSON-LD / noscript / meta refresh / canonical — which covers many
-// SSR/SSG pages with zero JS engine RAM. Pages that still render thin,
-// challenge-walled, or JS-shell-only escalate to the OPTIONAL external
-// native controller, never silently.
-//
-// Transport honesty: this crate is pure (no Net/Fs). The controller owns
-// sockets. Native https needs a verified Blood TLS client (pkg/http
-// pure-Blood TLS 1.3 + HTTP/2 in controller/tls_chrome.blood.
 
 @derive(Eq, Show, std.Json)
 pub struct UrlParts {
@@ -27,6 +8,21 @@ pub struct UrlParts {
     pub port: u64,
     pub path: str,
     pub host_header: str,
+}
+
+pub fn strip_url_fragment(url: str) -> str {
+    try {
+        let fi = url.find("#")?
+        url[0..fi].clone()
+    } catch { _ => url.clone() }
+}
+
+pub fn apply_redirect_fragment(prev_url: str, next_url: str) -> str {
+    if next_url.is_empty() || next_url.contains("#") { return next_url.clone() }
+    try {
+        let fi = prev_url.find("#")?
+        "${next_url}${prev_url[fi..prev_url.len()]}"
+    } catch { _ => next_url.clone() }
 }
 
 pub fn parse_url(url: str) -> UrlParts {
@@ -39,14 +35,19 @@ pub fn parse_url(url: str) -> UrlParts {
     }
     let scheme_end = try { t.find("://")? } catch { _ => 0 }
     if scheme_end == 0 {
-        return UrlParts { scheme: "", host: "", port: 0, path: t.clone(), host_header: "" }
+        return UrlParts { scheme: "", host: "", port: 0, path: strip_url_fragment(t), host_header: "" }
     }
     let scheme = ascii_lower(t[0..scheme_end].clone())
-    let rest = t[scheme_end + 3..t.len()].clone()
+    let rest = strip_url_fragment(t[scheme_end + 3..t.len()].clone())
     let slash = try { rest.find("/")? } catch { _ => rest.len() }
-    let authority = rest[0..slash].clone()
-    let path = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
-    // Strip any userinfo; BloodX never sends URL credentials.
+    let qmark = try { rest.find("?")? } catch { _ => rest.len() }
+    let auth_end = if slash < qmark { slash } else { qmark }
+    let authority = rest[0..auth_end].clone()
+    let path = if auth_end < rest.len() {
+        let tail = rest[auth_end..rest.len()].clone()
+        let norm_tail = if tail.starts_with("?") { "/${tail}" } else { tail }
+        percent_encode_url_spaces(norm_tail)
+    } else { "/" }
     let at = try { authority.find("@")? } catch { _ => 0 }
     let hostport = if at > 0 { authority[at + 1..authority.len()].clone() } else { authority.clone() }
     let colon = try { hostport.find(":")? } catch { _ => hostport.len() }
@@ -66,9 +67,6 @@ pub fn parse_url(url: str) -> UrlParts {
     }
 }
 
-// IPv4 literal / localhost to u32 for std.sys.Net. 0 = not an IP literal
-// (hostname: native DNS is not in the verified std surface yet, so the
-// controller handles hostname HTTP/HTTPS natively).
 pub fn ipv4_to_u32(host: str) -> u64 {
     if host == "localhost" || host == "127.0.0.1" {
         return 2130706433
@@ -110,9 +108,6 @@ pub fn percent_decode(s: str) -> str {
     try { out.to_str()? } catch { _ => s.clone() }
 }
 
-// Coherent native HTTP/1.1 request: every header derives from the one
-// sealed IdentityProfile (UA, language, client hints), identity encoding
-// only (no gzip/br claim BloodX cannot decode natively yet).
 pub fn build_http_request(parts: UrlParts, p: IdentityProfile) -> str {
     build_http_request_cookie(parts, p, "", "", "none")
 }
@@ -134,7 +129,6 @@ pub fn build_http_request_cookie_user(parts: UrlParts, p: IdentityProfile, cooki
     try { out.to_str()? } catch { _ => "" }
 }
 
-// JS atob() binary string: each decoded byte 0..255 is encoded as Unicode U+0000..U+00FF in UTF-8.
 pub fn base64_decode_latin1(input: str) -> str {
     let out = std.bytes.Bytes.with_capacity(input.len() * 2)
     let buf: u64 = 0
@@ -163,7 +157,6 @@ pub fn base64_decode_latin1(input: str) -> str {
     try { out.to_str()? } catch { _ => "" }
 }
 
-// JS btoa() binary string: decodes each UTF-8 code point U+0000..U+00FF back to 1 raw byte.
 pub fn base64_encode_latin1(input: str) -> str {
     let raw = std.bytes.Bytes.with_capacity(input.len())
     let i: u64 = 0
@@ -339,7 +332,6 @@ pub fn base64_decode(input: str) -> str {
     try { out.to_str()? } catch { _ => "" }
 }
 
-// JS-lite: static script-state extraction, zero JS execution, zero stubs.
 pub fn extract_js_lite(html: str, lower: str) -> JsLite {
     let next_data = script_block_after(html, lower, "__next_data__")
     let nuxt_data = script_block_after(html, lower, "__nuxt_data__")
@@ -404,9 +396,6 @@ pub struct NativePage {
     pub status_note: str,
 }
 
-// Full native render: DOM extract + JS-lite enrichment + challenge +
-// page assessment. Embedded SSR state / noscript text enriches thin
-// body text before the thin/JS-shell decision, so SSR pages stay native.
 pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     let lower = ascii_lower(html)
     let js = extract_js_lite(html, lower)
@@ -418,8 +407,6 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     if page.text.len() < 1000 && !js.noscript_text.is_empty() {
         page.text = collapse_ws_utf8("${page.text} ${js.noscript_text}")
     }
-    // Classify after SSR/noscript enrichment so stateful pages are not
-    // misread as empty SPA shells.
     let challenge = classify_page(url, status, page.title, page.text, html)
     let ssr_stateful = challenge.kind == ChallengeKind.None && !js.embedded_state.is_empty() && page.text.len() >= 600
     let ch_hit = challenge.kind != ChallengeKind.None && challenge.kind != ChallengeKind.GeoSplash
@@ -445,7 +432,6 @@ pub fn native_extract(url: str, status: u64, html: str) -> NativePage {
     }
 }
 
-// Native snapshot with stable [@N]/[eN] refs in document order.
 pub fn native_snapshot(page: ExtractedPage) -> str {
     let out = std.bytes.Bytes.with_capacity(4096)
     out.push_str("- document ")
@@ -542,4 +528,22 @@ test "base64_decode and utf8-safe cap_str" {
     let c = cap_str(utf8_s, 8)
     assert c.len() <= 8
     assert c.starts_with("Hello ")
+}
+
+test "test_v071_fragment_strip_and_redirect" {
+    let p1 = parse_url("http://127.0.0.1:8080/plain path?k=a b+c#s 1")
+    std.testing.assert_eq_str("parse_url strips frag", p1.path, "/plain%20path?k=a%20b+c")
+    let p2 = parse_url("http://127.0.0.1:8080#frag")
+    std.testing.assert_eq_str("host no frag", p2.host, "127.0.0.1")
+    assert p2.port == 8080
+    std.testing.assert_eq_str("root path no frag", p2.path, "/")
+    let p3 = parse_url("http://127.0.0.1:8080?q=a b#f")
+    std.testing.assert_eq_str("query no slash no frag", p3.path, "/?q=a%20b")
+    let req = build_http_request_cookie_user(p1, linux_desktop_profile("America/New_York", 300), "", "http://127.0.0.1:8080/ref#secret", "same-origin", true)
+    assert req.starts_with("GET /plain%20path?k=a%20b+c HTTP/1.1\r\n")
+    assert !req.contains("#")
+    assert req.contains("Referer: http://127.0.0.1:8080/ref\r\n")
+    std.testing.assert_eq_str("redir inherit", apply_redirect_fragment("http://h/r#orig", "http://h/dest"), "http://h/dest#orig")
+    std.testing.assert_eq_str("redir replace", apply_redirect_fragment("http://h/r#orig", "http://h/dest#new"), "http://h/dest#new")
+    std.testing.assert_eq_str("redir empty hash", apply_redirect_fragment("http://h/r#orig", "http://h/dest#"), "http://h/dest#")
 }

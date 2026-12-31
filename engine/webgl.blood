@@ -1,11 +1,5 @@
 namespace engine
 
-// BloodX Native Pure-Blood WebGL 1/2 Software Rasterizer (caps: []).
-// Implements a genuine software WebGL pipeline in pure Blood (zero external browser,
-// zero OpenGL/Vulkan FFI): RGBA framebuffer, Z-buffer, clearColor/clear,
-// viewport, vertex buffers, shaders/programs tracking, drawArrays
-// (TRIANGLES with barycentric RGB interpolation, LINES, POINTS),
-// getParameter, getSupportedExtensions, readPixels, and PNG export.
 
 pub struct WebGlContext {
     pub width: u64,
@@ -249,7 +243,6 @@ pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64
             continue(i + 3)
         }
     } else {
-        // POINTS / LINES point/line raster
         loop (i: u64 = 0) {
             if i >= count { break }
             let v = first + i
@@ -267,8 +260,6 @@ pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64
 
 pub fn webgl_get_parameter(gl: WebGlContext, pname: str) -> str {
     let p = ascii_lower(pname)
-    // Page-visible strings must match the sealed identity profile
-    // (Intel UHD 630 ANGLE), never self-identify the engine.
     if p == "vendor" || p == "7936" {
         "WebKit"
     } else if p == "37445" {
@@ -314,8 +305,6 @@ test "webgl software rasterizer draws RGB triangle and reads center pixel" {
     let gl = webgl_new(100, 100, "webgl2")
     webgl_clear_color(mut gl, 0.0, 0.0, 0.0, 1.0)
     webgl_clear(mut gl)
-    // Colored triangle covering center (0, 0) in NDC:
-    // top (0, 0.8) red, bottom-left (-0.8, -0.8) green, bottom-right (0.8, -0.8) blue
     let verts: Vec<f64> = [
         0.0, 0.8, 0.0, 1.0, 0.0, 0.0,
         -0.8, -0.8, 0.0, 0.0, 1.0, 0.0,
@@ -324,11 +313,9 @@ test "webgl software rasterizer draws RGB triangle and reads center pixel" {
     webgl_buffer_data(mut gl, verts, 6)
     webgl_draw_arrays(mut gl, "TRIANGLES", 0, 3)
     assert(gl.draw_calls == 1)
-    // Center pixel (50, 50) must be non-black (interpolated RGB)
     let idx = (50 * 100 + 50) * 4
     let sum = gl.rgba[idx].to_u64() + gl.rgba[idx + 1].to_u64() + gl.rgba[idx + 2].to_u64()
     assert(sum > 150)
-    // Corner pixel (2, 2) must remain black
     let cidx = (2 * 100 + 2) * 4
     assert(gl.rgba[cidx] == 0 && gl.rgba[cidx + 1] == 0 && gl.rgba[cidx + 2] == 0)
     assert(webgl_get_parameter(gl, "37446").contains("ANGLE (Intel"))

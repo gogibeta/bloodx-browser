@@ -73,3 +73,8 @@ python3 scripts/test_v063_regressions.py
 python3 scripts/test_v064_regressions.py
 python3 scripts/test_v065_regressions.py
 python3 scripts/test_v066_regressions.py
+python3 scripts/test_v067_regressions.py
+python3 scripts/test_v068_regressions.py
+python3 scripts/test_v069_regressions.py
+python3 scripts/test_v070_regressions.py
+python3 scripts/test_v071_regressions.py

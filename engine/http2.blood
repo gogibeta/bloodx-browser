@@ -1,7 +1,5 @@
 namespace engine
 
-// Pure-Blood RFC 9113 HTTP/2 framing + RFC 7541 HPACK (static + dynamic + Huffman).
-// Zero capabilities (caps: []); plugs directly into controller/tls_chrome.blood TLS 1.3 AEAD layer.
 
 pub const H2_AKAMAI_FP: str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
 
@@ -146,7 +144,6 @@ fn hpack_table_get(dec: HpackDecoder, idx: u64) -> H2Header {
     H2Header { name: "", value: "" }
 }
 
-// Canonical RFC 7541 Appendix B Huffman lookup (bit lengths 5..30)
 fn hpack_huffman_lookup(blen: u64, code: u64) -> i64 {
     if blen == 5 && code >= 0 && code <= 9 {
         let syms: Vec<u64> = [48, 49, 50, 97, 99, 101, 105, 111, 115, 116]
@@ -309,24 +306,20 @@ pub fn hpack_decode_block(mut dec: HpackDecoder, block: [u8]) -> Vec<H2Header> {
         if pos >= block.len() { break }
         let b = block[pos]
         if (b & 0x80u8) != 0u8 {
-            // Indexed Header Field
             let idx = hpack_decode_int(block, mut pos, 7)
             let h = hpack_table_get(dec, idx)
             if !h.name.is_empty() { out.push(h) }
         } else if (b & 0x40u8) != 0u8 {
-            // Literal Header Field with Incremental Indexing
             let idx = hpack_decode_int(block, mut pos, 6)
             let name = if idx > 0 { hpack_table_get(dec, idx).name } else { hpack_decode_string(block, mut pos) }
             let val = hpack_decode_string(block, mut pos)
             hpack_insert(mut dec, name.clone(), val.clone())
             if !name.is_empty() { out.push(H2Header { name: name, value: val }) }
         } else if (b & 0x20u8) != 0u8 {
-            // Dynamic Table Size Update
             let new_max = hpack_decode_int(block, mut pos, 5)
             dec.max_size = new_max
             hpack_evict(mut dec)
         } else {
-            // Literal Header Field without Indexing (0x00) or Never Indexed (0x10)
             let idx = hpack_decode_int(block, mut pos, 4)
             let name = if idx > 0 { hpack_table_get(dec, idx).name } else { hpack_decode_string(block, mut pos) }
             let val = hpack_decode_string(block, mut pos)
@@ -376,10 +369,8 @@ fn hpack_static_name_idx(name: str) -> u64 {
     0
 }
 
-// Encodes HTTP/2 request headers in Chrome pseudo-header order: :method, :authority, :scheme, :path (m,a,s,p)
 pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, path: str, headers: Vec<H2Header>) -> Vec<u8> {
     let out: Vec<u8> = []
-    // 1. :method
     if method == "GET" {
         out.push(0x82u8) // static index 2
     } else if method == "POST" {
@@ -388,10 +379,8 @@ pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, pa
         hpack_encode_int(mut out, 0x00u8, 4, 2)
         hpack_encode_str_raw(mut out, method)
     }
-    // 2. :authority
     hpack_encode_int(mut out, 0x00u8, 4, 1)
     hpack_encode_str_raw(mut out, authority)
-    // 3. :scheme
     if scheme == "https" {
         out.push(0x87u8) // static index 7
     } else if scheme == "http" {
@@ -400,18 +389,18 @@ pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, pa
         hpack_encode_int(mut out, 0x00u8, 4, 6)
         hpack_encode_str_raw(mut out, scheme)
     }
-    // 4. :path
-    if path == "/" {
+    let wire_path = strip_url_fragment(path)
+    if wire_path.is_empty() { wire_path = "/" }
+    if wire_path == "/" {
         out.push(0x84u8) // static index 4
     } else {
         hpack_encode_int(mut out, 0x00u8, 4, 4)
-        hpack_encode_str_raw(mut out, path)
+        hpack_encode_str_raw(mut out, wire_path)
     }
-    // Regular headers (lowercased; strip HTTP/1.1 hop-by-hop & host headers)
     loop (i: u64 = 0) {
         if i >= headers.len() { break }
         let lk = ascii_lower(headers[i].name.trim())
-        let v = headers[i].value
+        let v = if lk == "referer" { strip_url_fragment(headers[i].value) } else { headers[i].value }
         if lk.is_empty() || lk == "host" || lk == "connection" || lk == "keep-alive" || lk == "proxy-connection" || lk == "transfer-encoding" || lk == "upgrade" {
             continue(i + 1)
         }
@@ -468,13 +457,10 @@ fn h2_push_u32_be(mut out: Vec<u8>, v: u64) {
     out.push((v & 0xFF).to_u8())
 }
 
-// Chrome HTTP/2 client connection preface + SETTINGS (1:65536;2:0;4:6291456;6:262144) + WINDOW_UPDATE (15663105)
-// Matches Akamai H2 fingerprint: 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
 pub fn h2_build_chrome_preface_and_settings() -> Vec<u8> {
     let out: Vec<u8> = []
     let preface = std.bytes.of_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
     loop (i: u64 = 0) { if i >= preface.len() { break }; out.push(preface[i]); continue(i + 1) }
-    // Chrome SETTINGS frame
     let sp: Vec<u8> = []
     h2_push_u16_be(mut sp, 1); h2_push_u32_be(mut sp, 65536)    // HEADER_TABLE_SIZE
     h2_push_u16_be(mut sp, 2); h2_push_u32_be(mut sp, 0)        // ENABLE_PUSH = 0
@@ -482,7 +468,6 @@ pub fn h2_build_chrome_preface_and_settings() -> Vec<u8> {
     h2_push_u16_be(mut sp, 6); h2_push_u32_be(mut sp, 262144)   // MAX_HEADER_LIST_SIZE
     let sf = h2_frame_encode(H2_FRAME_SETTINGS, 0x00u8, 0, sp.view_of())
     loop (i: u64 = 0) { if i >= sf.len() { break }; out.push(sf[i]); continue(i + 1) }
-    // Chrome connection-level WINDOW_UPDATE (15663105)
     let wu = h2_build_window_update(0, 15663105)
     loop (i: u64 = 0) { if i >= wu.len() { break }; out.push(wu[i]); continue(i + 1) }
     out

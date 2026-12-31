@@ -1,11 +1,5 @@
 namespace engine
 
-// BloodX Engine identity: coherent single-object browser identity profile.
-// Adapted from:
-// - lexmount/moli: moli-browser-profile/src/identity.rs (BrowserIdentityProfile)
-// - gogibeta/molipanda: patches/moli-1.1.32-linux-webgl-native.patch (OS-matched WindowSurfaceProfile)
-// - daijro/camoucat: browser/patches/window-setter-seal.patch & docs/HOST-PARITY.md (seal-before-script, zero noise)
-// - h4ckf0r0day/obscura: crates/obscura-net/src/stealth_platform.rs (UA/Client-Hints/TLS single source of truth)
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum TargetOs {
@@ -83,9 +77,6 @@ pub struct BrowserPlugin {
     pub mime_type: str,
 }
 
-// Result of audit_identity_leaks: profile-vs-observed-UA leak audit.
-// identity_ua_applied here means the OBSERVED user agent exactly matches
-// the sealed profile UA (live-measured by the caller), not merely claimed.
 @derive(Eq, Show, std.Json)
 pub struct LeakAuditReport {
     pub ok: bool,
@@ -100,11 +91,6 @@ pub struct LeakAuditReport {
     pub failure_reason: str,
 }
 
-// OS-coherent catalogs (cherry-picked from the Gemini v0.4 build): the
-// font/voice/plugin sets a stock Linux Chrome desktop exposes. These are
-// catalogs, NOT live counts — IdentityProfile.font_count/voice_count stay
-// the measured profile values and live gaps are surfaced, never forged
-// from catalog sizes.
 pub fn linux_desktop_fonts() -> Vec<str> {
     [
         "DejaVu Sans",
@@ -194,9 +180,6 @@ pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfi
     }
 }
 
-// Case-insensitive automation/engine self-identification check for a UA
-// string (observed or profile). Broader than the old inline list: also
-// catches phantomjs/selenium/playwright/puppeteer/curl.
 pub fn ua_contains_leak(ua: str) -> bool {
     let low = ascii_lower(ua)
     low.is_empty()
@@ -213,9 +196,6 @@ pub fn ua_contains_leak(ua: str) -> bool {
         || low.contains("curl/")
 }
 
-// Fail-closed coherence validator: rejects impossible trait combinations,
-// self-identifying UAs, webdriver leaks, geometry inversions, blank WebGL,
-// and missing timezones before any page script can observe them.
 pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
     if p.webdriver {
         fail CoherenceError { code: "WEBDRIVER_LEAK", detail: "navigator.webdriver must be false natively" }
@@ -252,7 +232,6 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
             }
         }
     }
-    // Screen geometry invariants (measured passing geometry: 1080 > 1048 > 963)
     if p.screen.height == 0 || p.screen.width == 0 {
         fail CoherenceError { code: "ZERO_SCREEN", detail: "screen dimensions must be non-zero" }
     }
@@ -265,22 +244,18 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
     if p.screen.outer_height > p.screen.avail_height {
         fail CoherenceError { code: "OUTER_EXCEEDS_AVAIL", detail: "outerHeight should fit within availHeight" }
     }
-    // WebGL coherence (blank/null WebGL or tiny MAX_TEXTURE_SIZE is a tell)
     if p.webgl.unmasked_vendor.is_empty() || p.webgl.unmasked_renderer.is_empty() {
         fail CoherenceError { code: "BLANK_WEBGL", detail: "WebGL unmasked vendor and renderer must be populated" }
     }
     if p.webgl.max_texture_size < 8192 {
         fail CoherenceError { code: "LOW_WEBGL_TEX", detail: "MAX_TEXTURE_SIZE must be >= 8192 (16384 recommended)" }
     }
-    // Timezone fail-closed (Camoucat rule: never silently leak empty/unknown TZ)
     if p.timezone.is_empty() {
         fail CoherenceError { code: "EMPTY_TIMEZONE", detail: "timezone must be resolved (GeoIP or explicit) before launch" }
     }
     if p.hardware_concurrency == 0 || p.hardware_concurrency > 64 {
         fail CoherenceError { code: "BAD_CONCURRENCY", detail: "hardwareConcurrency out of realistic desktop bounds" }
     }
-    // Zero/low fonts or voices is a headless giveaway (measured stock
-    // profiles: Linux 8 fonts/4 voices, Windows 35/4).
     if p.font_count < 8 {
         fail CoherenceError { code: "ZERO_OR_LOW_FONTS", detail: "profile font_count must be >= 8" }
     }
@@ -296,16 +271,12 @@ pub fn seal_identity(move p: IdentityProfile) -> IdentityProfile fails { Coheren
     out
 }
 
-// hardwareConcurrency coherence: the sealed profile must claim the host's
-// real core count (a fixed 8 on a 4- or 32-core host is a measurable leak),
-// bounded to realistic desktop values. Unknown host (0) keeps the default 8.
 pub fn coherent_cores(host_cores: u64) -> u64 {
     if host_cores == 0 { return 8 }
     if host_cores > 64 { return 64 }
     host_cores
 }
 
-// Applies host core count to a profile BEFORE sealing (controller: BLOODX_CORES override).
 pub fn with_host_cores(move p: IdentityProfile, host_cores: u64) -> IdentityProfile {
     let out = p
     out.hardware_concurrency = coherent_cores(host_cores)
@@ -319,11 +290,6 @@ fn push_gap(mut buf: std.bytes.Bytes, gap: str) {
     buf.push_str(gap)
 }
 
-// Surfaces live-vs-profile identity gaps
-// (health tool): cores/platform/webdriver must match the sealed profile;
-// voices/fonts are surfaced honestly (zero live voices/fonts while the
-// profile claims some is a gap) and are NEVER faked with JS stubs.
-// Returns "none" when coherent, else a comma-separated gap list.
 pub fn coherence_gaps(
     p: IdentityProfile,
     live_cores: u64,
@@ -356,7 +322,6 @@ pub fn coherence_gaps(
     try { buf.to_str()? } catch { _ => "unknown" }
 }
 
-// GREASE Sec-CH-UA header derived coherently from chrome_major.
 pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
     let major = std.text.show(p.chrome_major)
     "\"Not:A-Brand\";v=\"99\", \"Chromium\";v=\"$major\", \"Google Chrome\";v=\"$major\""
@@ -368,10 +333,6 @@ pub struct NavHeader {
     pub value: str,
 }
 
-// Chrome navigation header set in Chrome wire order (measured MoliPanda /
-// stock Chrome order), every value derived from the sealed profile.
-// Accept-Encoding claims gzip only: the one encoding BloodX decodes
-// natively. Claiming br/zstd without a decoder would garble bodies.
 pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> Vec<NavHeader> {
     nav_headers_with_user(p, cookie, referer, sec_fetch_site, sec_fetch_site == "none")
 }
@@ -391,8 +352,9 @@ pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_
         out.push(NavHeader { name: "Sec-Fetch-User", value: "?1" })
     }
     out.push(NavHeader { name: "Sec-Fetch-Dest", value: "document" })
-    if !referer.is_empty() {
-        out.push(NavHeader { name: "Referer", value: referer.clone() })
+    let clean_ref = strip_url_fragment(referer)
+    if !clean_ref.is_empty() {
+        out.push(NavHeader { name: "Referer", value: clean_ref })
     }
     out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
     out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
@@ -403,15 +365,11 @@ pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_
     out
 }
 
-// Coherent worker/service-worker sync payload so Dedicated/Shared/Service Workers
-// never desync platform, timezone, or concurrency from the main realm.
 
 pub fn format_sec_ch_ua_full_version_list(p: IdentityProfile) -> str {
     "\"Not:A-Brand\";v=\"99.0.0.0\", \"Chromium\";v=\"${p.chrome_full_version}\", \"Google Chrome\";v=\"${p.chrome_full_version}\""
 }
 
-// Chrome subresource request headers with accurate Sec-Fetch-Dest/Mode/Site,
-// Accept per destination, Referer, and optional If-None-Match cache revalidation.
 pub fn subresource_headers(
     p: IdentityProfile,
     cookie: str,
@@ -438,8 +396,9 @@ pub fn subresource_headers(
         NavHeader { name: "Sec-Fetch-Mode", value: mode.clone() },
         NavHeader { name: "Sec-Fetch-Dest", value: dest.clone() },
     ]
-    if !referer.is_empty() {
-        out.push(NavHeader { name: "Referer", value: referer.clone() })
+    let clean_ref = strip_url_fragment(referer)
+    if !clean_ref.is_empty() {
+        out.push(NavHeader { name: "Referer", value: clean_ref })
     }
     out.push(NavHeader { name: "Accept-Encoding", value: "gzip, br" })
     out.push(NavHeader { name: "Accept-Language", value: p.accept_language.clone() })
@@ -454,7 +413,6 @@ pub fn subresource_headers(
     out
 }
 
-// Cross-surface coherence audit verifying ONE Chrome version, platform, cores, and TZ across HTTP & JS.
 pub fn coherence_audit_surfaces(
     p: IdentityProfile,
     host_cores: u64,
@@ -482,10 +440,6 @@ pub fn worker_sync_json(p: IdentityProfile) -> str {
     std.json.encode(p)
 }
 
-// Audits a sealed profile against the user agent actually observed live
-// (wire header or navigator.userAgent). ok requires: profile validates,
-// is sealed, and the observed UA exactly matches the profile UA with no
-// automation/engine leak markers.
 pub fn audit_identity_leaks(p: IdentityProfile, observed_ua: str) -> LeakAuditReport {
     let ua_clean = !ua_contains_leak(observed_ua) && observed_ua == p.user_agent
     let valid = try {

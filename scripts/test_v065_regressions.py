@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.66.0 regression suite:
+"""BloodX v0.71.0 regression suite:
 1. Big-DOM O(N) Byte-Buffer build_cfg_json + JSON.parse bootstrap + Smart Maglev Fork-Probe:
    - 1,500-row DOM page tested in both jitless and --js-jit=maglev: exact extracted text,
      zero leaked __bx_boot_cfg global key, fast wall time (< 1000 ms).
@@ -12,7 +12,7 @@
    - Page with <meta name="referrer" content="origin"> loads <link rel="stylesheet">,
      <script src="...">, and dynamic fetch(...) -> all subresource/script Referer headers
      are origin-only (http://127.0.0.1:<port>/), not full ?q=... path.
-3. Pure-Blood v0.66.0 doctor invariants (version 0.66.0, 83 MCP tools, jitless default, zero CDP).
+3. Pure-Blood v0.71.0 doctor invariants (version 0.71.0, 83 MCP tools, jitless default, zero CDP).
 """
 import http.server
 import json
@@ -218,14 +218,14 @@ def test_3_doctor_v065_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.66.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == "0.71.0" and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.66.0 native-only invariants")
+    print("PASS 3: doctor v0.71.0 native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_big_dom_and_smart_maglev_probe()
     test_2_reload_referer_and_subresource_referrer_policy()
     test_3_doctor_v065_invariants()
-    print("ALL v0.66.0 REGRESSIONS PASSED (3/3)")
+    print("ALL v0.71.0 REGRESSIONS PASSED (3/3)")

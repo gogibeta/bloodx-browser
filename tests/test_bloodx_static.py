@@ -27,12 +27,12 @@ all_blood = "\n".join(p.read_text() for p in blood_files)
 # Rename & version alignment: binary, MCP server, usage, bench, doctor/health
 check("bin/ not tracked stale binary (build output ignored)", "bin/" in (ROOT / ".gitignore").read_text())
 check("bin/molipanda-blood gone", not (ROOT / "bin/molipanda-blood").exists())
-check("mcp serverInfo bloodx 0.66.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.66.0\\"' in read("controller/mcp.blood"))
+check("mcp serverInfo bloodx 0.71.0", '"name\\":\\"bloodx\\",\\"version\\":\\"0.71.0\\"' in read("controller/mcp.blood"))
 check("no molipanda-blood in blood sources except UA guard",
       all_blood.count("molipanda-blood") == 1 and 'contains("molipanda-blood")' in all_blood)
-check("usage bloodx 0.66.0", "bloodx 0.66.0" in read("controller/main.blood"))
-check("bench bloodx 0.66.0", "bloodx-0.66.0" in read("controller/suite.blood"))
-check("health version 0.66.0", '"version\\":\\"0.66.0\\"' in read("controller/native.blood"))
+check("usage bloodx 0.71.0", "bloodx 0.71.0" in read("controller/main.blood"))
+check("bench bloodx 0.71.0", "bloodx-0.71.0" in read("controller/suite.blood"))
+check("health version 0.71.0", '"version\\":\\"0.71.0\\"' in read("controller/native.blood"))
 
 # Zero CDP / zero external browser invariants
 check("cdp/ directory removed", not (ROOT / "cdp").exists())
@@ -82,7 +82,7 @@ for field in ["host_cores", "profile_cores", "cores_match", "js_jit", "js_jit_wx
 
 # Package versions
 check("engine/package.blood present", (ROOT / "engine/package.blood").is_file())
-check("controller/package.blood 0.66.0", 'version: "0.66.0"' in read("controller/package.blood"))
+check("controller/package.blood 0.71.0", 'version: "0.71.0"' in read("controller/package.blood"))
 
 # Docs hygiene
 readme = read("README.md")
@@ -90,6 +90,11 @@ check("readme BloodX native", "# BloodX Browser" in readme[:200])
 check("readme no CDP fallback", "BLOODX_CDP_FALLBACK" not in readme and "launch-cdp-fallback" not in readme)
 check("readme clean", "provenance" not in readme.lower())
 check("readme 83 tools", "83 tools" in readme)
+check("readme WSL2 section", "## Installer & WSL2 Notes" in readme and "wsl.exe" in readme)
+bad_nav = [p.name for p in sorted((ROOT / "scripts").glob("test_v0*_regressions.py")) if ', "navigate"' in p.read_text(encoding="utf-8")]
+check("regression scripts use goto not navigate", not bad_nav, f"found navigate in {bad_nav}")
+bad_jit = [p.name for p in sorted((ROOT / "scripts").glob("test_v0*_regressions.py")) if '"js_jit_default"' in p.read_text(encoding="utf-8")]
+check("regression scripts use js_jit not js_jit_default", not bad_jit, f"found js_jit_default in {bad_jit}")
 
 # Pure engine modules
 for mod in ["engine/dom.blood", "engine/context.blood"]:
@@ -175,6 +180,12 @@ for p in [f for f in blood_files if f.name != "web_bootstrap.blood"]:
     delta, stack_len = brace_delta(p.read_text())
     check(f"braces {p.relative_to(ROOT)}", delta == 0 and stack_len == 1,
           f"delta={delta} stack={stack_len}")
+
+bad_tabs_shape = [
+    p.name for p in sorted((ROOT / "scripts").glob("test_v0*.py"))
+    if any(('.get("tabs"' in ln or '["tabs"]' in ln) and 'isinstance' not in ln for ln in p.read_text(encoding="utf-8").splitlines())
+]
+check("regression scripts parse tabs as JSON list (no .get('tabs'))", not bad_tabs_shape, f"bad={bad_tabs_shape}")
 
 n_tests = all_blood.count('\ntest "')
 check("blood unit tests >= 50", n_tests >= 50, f"found {n_tests}")

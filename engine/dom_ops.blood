@@ -1,10 +1,5 @@
 namespace engine
 
-// BloodX Native DOM Operations & CSS Selector Engine (pure Blood, caps: []).
-// Full live DOM manipulation for the Blood JS engine:
-// createElement, createTextNode, appendChild, insertBefore, removeChild, remove,
-// setAttribute/getAttribute/removeAttribute/hasAttribute, classList, dataset, style,
-// textContent, innerHTML/outerHTML, querySelector, querySelectorAll (compound + combinators).
 
 pub fn dom_create_element(mut doc: DomDocument, tag_name: str) -> u64 {
     let t = ascii_lower(tag_name.trim())
@@ -63,7 +58,6 @@ pub fn dom_remove_from_parent(mut doc: DomDocument, child_id: u64) {
 
 pub fn dom_append_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> u64 {
     if parent_id >= doc.nodes.len() || child_id >= doc.nodes.len() { return child_id }
-    // If child is a document fragment (#fragment), move all its children
     if doc.nodes[child_id].tag == "#fragment" {
         let kids = doc.nodes[child_id].children.clone()
         doc.nodes[child_id].children = []
@@ -170,9 +164,7 @@ pub fn dom_set_inner_html(mut doc: DomDocument, nid: u64, frag_html: str) {
     doc.nodes[nid].children = []
     if frag_html.is_empty() { return }
     let frag = parse_html_dom(doc.url, frag_html)
-    // Copy nodes from frag into doc, offsetting IDs
     let offset = doc.nodes.len()
-    // Node 0 of frag is #document; copy nodes 1..frag.nodes.len()
     loop (i: u64 = 1) {
         if i >= frag.nodes.len() { break }
         let fn_node = frag.nodes[i].clone()
@@ -253,7 +245,6 @@ pub fn dom_get_outer_html(doc: DomDocument, nid: u64) -> str {
     try { out.to_str()? } catch { _ => "" }
 }
 
-// classList helpers
 pub fn dom_class_tokens(doc: DomDocument, nid: u64) -> Vec<str> {
     if nid >= doc.nodes.len() { return [] }
     let raw = node_attr(doc.nodes[nid], "class")
@@ -306,7 +297,6 @@ pub fn dom_class_toggle(mut doc: DomDocument, nid: u64, cls: str) -> bool {
     true
 }
 
-// camelCase <-> kebab-case for dataset and style
 pub fn camel_to_kebab(s: str) -> str {
     let out = std.bytes.Bytes.new()
     loop (i: u64 = 0) {
@@ -381,9 +371,6 @@ pub fn dom_dataset_set(mut doc: DomDocument, nid: u64, key: str, val: str) {
     dom_set_attr(mut doc, nid, attr_name, val)
 }
 
-// =========================================================================
-// Full CSS Selector Matcher (compound + descendant + child + comma lists)
-// =========================================================================
 
 fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
     if nid >= doc.nodes.len() { return false }
@@ -394,14 +381,12 @@ fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
     let n = s.len()
     let i: u64 = 0
 
-    // Optional leading tag name
     if i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 {
         let start = i
         while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
         let tag_w = ascii_lower(s[start..i].clone())
         if tag_w != "*" && nd.tag != tag_w { return false }
     }
-    // Zero or more #id, .class, [attr...], :pseudo
     loop () {
         if i >= n { break }
         let b = s.byte(i)
@@ -423,7 +408,6 @@ fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
             while i < n && s.byte(i) != 93 { i += 1 }
             let inner = s[start..i].trim()
             if i < n { i += 1 }
-            // Check *=, ^=, $=, =
             let eq = try { inner.find("=")? } catch { _ => inner.len() }
             if eq >= inner.len() {
                 if !dom_has_attr(doc, nid, inner) { return false }
@@ -459,7 +443,6 @@ fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
 }
 
 fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
-    // Split selector into parts + combinators (' ' or '>')
     let norm = selector.trim().replace(" > ", ">").replace("> ", ">").replace(" >", ">")
     let parts: Vec<str> = []
     let combs: Vec<u8> = [] // 0 = descendant, 1 = child '>'
@@ -497,13 +480,11 @@ fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
         let comb = combs[pi - 1]
         let want = parts[pi - 1]
         if comb == 1u8 {
-            // Direct parent
             let pid = doc.nodes[cur_nid].parent
             if pid <= 0 { return false }
             if !match_simple_selector(doc, pid.to_u64(), want) { return false }
             cur_nid = pid.to_u64()
         } else {
-            // Any ancestor
             let anc = doc.nodes[cur_nid].parent
             let matched = false
             loop () {
@@ -550,7 +531,6 @@ fn collect_subtree_ids(doc: DomDocument, root_id: u64, mut out: Vec<u64>) {
 pub fn dom_query_selector_all(doc: DomDocument, root_id: u64, selector: str) -> Vec<u64> {
     let s = selector.trim()
     if s.is_empty() { return [] }
-    // Handle @N or [eN] BloodX refs directly
     if s.starts_with("@") || (s.starts_with("[e") && s.ends_with("]")) {
         return match query_selector_id(doc, s) {
             .Some(id) => [id],
