@@ -1,22 +1,34 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/banner.jpg" alt="BloodX Browser — a whole agent browser in about 10 MB. No Chromium inside." width="100%">
+</p>
 
-# BloodX Browser
+<p align="center">
+  <b>A fast, low-memory browser written from scratch in <a href="https://blood-lang.org">Blood</a>, built for AI agents.</b><br>
+  Native engine · 87 MCP tools · CDP · WebDriver · BiDi · PDF · Resources · HAR
+</p>
 
-[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue)](#installation)
-[![Blood](https://img.shields.io/badge/Blood-v0.0.25-red)](https://blood-lang.org)
-[![MCP tools](https://img.shields.io/badge/MCP-83%20tools-green)](#mcp)
-[![Binary](https://img.shields.io/badge/binary-9.4%20MB-orange)](#numbers)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-~3.7--4.6%20MB-brightgreen)](#numbers)
+<p align="center">
+  <a href="#installation"><img alt="Linux x86-64 and aarch64" src="https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue"></a>
+  <a href="https://blood-lang.org"><img alt="Written in Blood" src="https://img.shields.io/badge/written%20in-Blood-red"></a>
+  <a href="#mcp"><img alt="87 MCP tools" src="https://img.shields.io/badge/MCP-87%20tools-green"></a>
+  <a href="#numbers"><img alt="Binary about 10.4 MB" src="https://img.shields.io/badge/binary-~10.4%20MB-orange"></a>
+  <a href="#numbers"><img alt="Idle RAM about 4.6 MB" src="https://img.shields.io/badge/idle%20RAM-~4.6%20MB-brightgreen"></a>
+  <a href="#license"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-yellow"></a>
+</p>
 
-[Quickstart](#quickstart) · [Installation](#installation) · [Commands](#commands) · [MCP](#mcp) · [Scraping](#scraping) · [How it works](#how-it-works) · [Numbers](#numbers) · [Limits](#current-limits)
-
-</div>
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#why-bloodx">Why BloodX</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#mcp">MCP</a> ·
+  <a href="#protocols">Protocols</a> ·
+  <a href="#numbers">Numbers</a> ·
+  <a href="#current-limits">Limits</a>
+</p>
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gogibeta/bloodx-browser/main/install.sh | sh
 ```
-
-**A fast, low-memory headless browser written in [Blood](https://blood-lang.org), built for AI agents.**
 
 BloodX Browser, BloodX Engine, and BloodX MCP are one project: a standalone
 native Blood browser engine (HTTPS/TLS with certificate validation, RFC 1952
@@ -26,8 +38,8 @@ interaction), a
 100% pure-Blood native controller (zero external browser), and an MCP
 server with 87 tools over stdio or multi-session HTTP.
 
-- **Standalone 100% pure-Blood engine:** ~9.8 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
-- **Fast native execution:** `35/1/4` class across the 40-site suite on `moli-1` (v0.82.0 live, zero environment variables: jitless median 326/313 ms raw with gnu.org/ProductHunt flake proven on both versions same-hour, spot `35/1/4` median 372 ms, Maglev median 286 ms); `bench9 dom` 1,700/1,700 µs jitless/Maglev; `bench33` 31/33 jitless / 32/33 Maglev sink-equal; Wiki20 20/20 (`44.9 MB` final PSS on `moli-1`); local extraction of 12,000 rows in 4 ms on `moli-1`.
+- **Standalone 100% pure-Blood engine:** ~10.4 MB Linux x86-64 binary, ~4.6 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
+- **Measured live (v0.91.0):** 40-site suite `35 PASS / 1 PARTIAL / 4 FAIL` ×3, jitless median 453/382 ms, Maglev median 356 ms; CreepJS `0/0/0`; regressions `76/76`; 100 tabs in 10.53 MB PSS (6 resident / 94 frozen).
 - **Low-token output:** compact snapshots with stable `@N` / `[eN]` element
   refs and `diff` deltas instead of full DOM dumps.
 - **One-visit scraping & replay:** Markdown, HTML, PNG screenshot, images,
@@ -37,6 +49,22 @@ server with 87 tools over stdio or multi-session HTTP.
   agent, client hints, platform, timezone, locale, screen, host cores) applied
   before scripts run, with live gaps reported instead of faked. BloodX
   classifies challenges and does not solve CAPTCHAs.
+
+## Why BloodX
+
+| Surface | What you get |
+| --- | --- |
+| **Agent control** | 87 MCP tools over stdio or multi-session HTTP, compact `@N` snapshots and diffs instead of full DOM dumps |
+| **Real engine** | Native HTTPS/TLS + HTTP/2, HTML5 DOM, v8-blood JS (jitless default, opt-in Maglev), cookies, workers, WebGL, screenshots |
+| **Protocols** | Native CDP, WebDriver Classic and BiDi servers in Blood — Playwright/Puppeteer/Selenium-style clients without external Chromium |
+| **Scraping** | One-visit Markdown/HTML/JSON/screenshot/network, batch scrape, `list_resources` / `save_resources` / `save_har` for all page files |
+| **Documents** | Native `save_pdf`, PNG screenshots, HAR 1.2 export with credential redaction |
+| **Tabs** | Unlimited logical tabs, auto-freeze after 6 resident / 20 min idle (user-set), pin/freeze/unfreeze via MCP |
+| **Emulation** | Mobile / tablet / desktop presets, touch, DPR, UA, geolocation, timezone, locale, color scheme |
+
+> Honest by design: challenge pages are classified and reported, never
+> CAPTCHA-solved. Google Search repeat sessions work; fresh-search
+> stability is still being improved — see [Numbers](#numbers).
 
 ## Quickstart
 
@@ -158,6 +186,8 @@ Or add stdio MCP manually:
 **Automation & Sessions** — `run_script`, `agent_task`, `decide`,
 `wait_for_challenge_clear`, `headed_info`, `session_list`
 
+**Resources & documents** — `list_resources`, `save_resources`, `save_har`, `save_pdf`
+
 **Status** — `health`, `setup_verify`, `captcha_status`
 
 **Aliases** — `tree` (= `snapshot`), `eval` (= `evaluate`),
@@ -229,7 +259,31 @@ single visit:
   images, text excerpt, and challenge report in one call.
 - `scrape_batch` runs the same request over up to 100 URLs.
 
+## Protocols
+
+BloodX speaks the protocols your existing tools already use — implemented
+natively in Blood, with no external Chromium process:
+
+```bash
+./bin/bloodx devtools --remote-debugging-port 9222   # CDP
+./bin/bloodx webdriver --webdriver-port 4444        # WebDriver + BiDi
+./bin/bloodx serve --port 8765                      # MCP HTTP + live-view
+```
+
+- **CDP** — `/json/version`, `/json/list`, WebSocket sessions; Target, Page,
+  Runtime, DOM, Network, Input, Emulation, Fetch and Log domains.
+- **WebDriver Classic + BiDi** — sessions, navigation, element location
+  (CSS, XPath, link text, tag, id, class, name), input, emulation, print.
+- **MCP** — 87 tools for AI agents, stdio or Streamable HTTP.
+
+Servers bind localhost by default and cost nothing when not started.
+
 ## How it works
+
+<p align="center">
+  <img src="docs/assets/architecture.jpg" alt="One native engine. Every agent surface: MCP, CDP, WebDriver, BiDi, scraping, resources, HAR, PDF and screenshots." width="100%">
+</p>
+
 
 BloodX is a **100% pure-Blood native browser engine** with zero external browser process:
    - **Transport (`controller/native.blood` + Blood `pkg/http` + `pkg/tls`):**
@@ -268,7 +322,7 @@ Measured on Linux x86-64 (100% pure-Blood native engine):
 | --- | --- |
 | Binary | 10,398,104 B (~10.4 MB, v0.91.0 `moli-1` release) |
 | Idle RAM (PSS) | 4,437–4,666 KB jitless / 4,606–4,785 KB Maglev (~4.6 MB, `moli-1` v0.91.0) zero-env `doctor`; Wiki20 20/20, ~61 MB final PSS (`moli-1` v0.91.0); 40-site suite ~22.6–23.1 MB; 100 tabs 10.53 MB PSS, 6 resident / 94 frozen (lightpanda-1 v0.91.0) |
-| MCP tools | 83 (100% pure-Blood native, zero CDP) |
+| MCP tools | 87 (100% pure-Blood native; native CDP/WebDriver/BiDi, no external Chromium) |
 | Native 40-site suite (`moli-1` v0.91.0 live, zero env vars) | `35/1/4` native=40 ×3; jitless median `453/382 ms`, Maglev median `356 ms`, p95 ~5.1 s |
 | Google Search (`moli-1` v0.91.0 live) | Fresh direct/form/warm `0` both modes; Maglev same-profile repeat `4/4` SERP, jitless repeat `0/4`; stock Moli `6/6` SERP interleaved same IP — stable fresh 3/3 not met |
 | CreepJS (`moli-1` v0.91.0 live) | **36,937–36,939 chars** both modes (`0/0/0`) |
@@ -333,7 +387,7 @@ bloodx-browser/
 │   └── router.blood    # Native-first routing, tab pool, teardown
 ├── controller/         # BloodX Controller — CLI, native transport, MCP servers
 │   ├── main.blood      # CLI entrypoint (mcp, serve, fetch, agent, integrate, ...)
-│   ├── mcp.blood       # Shared 83-tool JSON-RPC 2.0 native MCP stdio server
+│   ├── mcp.blood       # Shared 87-tool JSON-RPC 2.0 native MCP stdio server
 │   ├── server.blood    # Pure-Blood HTTP multi-session MCP + headed live-view
 │   ├── native.blood    # Native HTTPS/TLS transport & native tool dispatch
 │   ├── suite.blood     # doctor, bench, and 40-site suite
@@ -378,14 +432,14 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 ```bash
 BLOOD_CC=clang-19 blood check
 BLOOD_CC=clang-19 blood test          # 78 pure-Blood tests
-./scripts/run_all_tests.sh            # + 976 integration, 83 MCP, v0.15-v0.82 regression suites
+./scripts/run_all_tests.sh            # + 976 integration, 87 MCP, v0.15-v0.91 regression suites
 ```
 
 ## License
 
 MIT
 
-## Recent Releases (v0.61–v0.82)
+## Recent Releases (v0.61–v0.91)
 
 - **v0.91.0**: Native CDP/WebDriver/BiDi/PDF/resources/HAR/emulation (87 MCP tools), bootstrap rawtext fix, 2-CDN-host capture; suite `35/1/4`, CreepJS `0/0/0`, lanes A 33/0/0, B 35/13/2, C 21/7/10 zero functional FAILs.
 - **v0.82.0**: Unified `fire_pagehide_and_flush` (visibilitychange+pagehide dispatch, event-loop drain, beacon flush) on navigation/js_hop/form/click paths, unconditional `flush_pending_beacons`, opt-in `BLOODX_WARMUP=1` full-navigation warmup (default off); all 67 shipped regression suites green, closed-issue lanes A 33/0/0, B 32/10/8, C 21/7/10 (zero functional FAILs), jitless Google form 2/3+Enter SERP and same-profile repeat 3/4 SERP.
@@ -398,4 +452,4 @@ MIT
 - **v0.66.0**: Fixed script-initiated `location.reload()` Referer/Sec-Fetch-Site parity, added Chrome Client Hints + Fetch Metadata + `Origin` to JS `fetch()`/`XHR`, generalized pooled HTTP/2 multiplexing to 2–8 streams in one flight, and added HTML5 `<link rel="modulepreload">` prefetch with a per-page module cache plus a `>=16 KB` dynamic-module Maglev fork-probe gate (`scripts/test_v066_regressions.py` 3/3 PASS).
 - **v0.65.0**: O(N) `std.bytes.Bytes` `build_cfg_json` + `JSON.parse` bootstrap (`-56%` to `-80%` big-DOM speedup), smart Maglev fork-probe (skips duplicate V8 run on small inline-only scripts while preserving full CoW fork isolation on external/large bundles and traps), 1-RTT 2-stream pooled HTTP/2 subresource multiplexing (`chrome_https_batch2_pooled`), HTML5 §7.4.2 `location.reload()` Referer/Sec-Fetch-Site preservation, W3C Referrer Policy on all subresource/script/dynamic fetches, and Fetch §4.4 same-site redirect `Sec-Fetch-Site` parity (`scripts/test_v065_regressions.py` 3/3 PASS).
 - **v0.64.0**: Fixed v0.63 CreepJS Worker realm isolation (`DedicatedWorkerGlobalScope`/`WorkerGlobalScope`, shadowed `window`/`document`, non-blocking `__WORKER__`/`__IMG__` timers — `moli-1` 35,767/35,763 chars), Fetch §4.4 redirect `Referrer-Policy` preservation, and HTML5 §4.10.18.5/§4.10.21.3 form entry-list parity.
-- **v0.61.0–v0.63.0**: 100% pure-Blood native-only (zero CDP/Chromium), 83 native MCP tools, zero-regex CSS4 selector engine + O(1) `__styleElements` & `#982` 8k-sibling caches, pure-Blood CSS PNG software rasterizer, CSP/Worker/iframe/StorageEvent/SVG/WebGL Lane A/B/C fixes, and opt-in CoW fork-isolated `--js-jit=maglev`.
+- **v0.61.0–v0.63.0**: 100% pure-Blood native-only (no external Chromium), 83 native MCP tools then, zero-regex CSS4 selector engine + O(1) `__styleElements` & `#982` 8k-sibling caches, pure-Blood CSS PNG software rasterizer, CSP/Worker/iframe/StorageEvent/SVG/WebGL Lane A/B/C fixes, and opt-in CoW fork-isolated `--js-jit=maglev`.
