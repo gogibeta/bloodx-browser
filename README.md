@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="#license"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-yellow"></a>
+  <a href="LICENSE"><img alt="Personal / Non-commercial License" src="https://img.shields.io/badge/license-Personal%20%2F%20Non--commercial-red"></a>
   <a href="#quickstart"><img alt="Linux x86-64 and aarch64" src="https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20aarch64-blue"></a>
   <a href="https://blood-lang.org"><img alt="Written in Blood" src="https://img.shields.io/badge/written%20in-Blood-red"></a>
   <a href="#use-it-with-your-tools"><img alt="87 MCP tools" src="https://img.shields.io/badge/MCP-87%20tools-green"></a>
@@ -210,7 +210,12 @@ BLOOD_CC=clang-19 blood test
 
 ## License
 
-MIT. Third-party components keep their own terms — see `NOTICE`.
+BloodX is source-available for **personal, non-commercial use only** under
+the [BloodX Personal / Non-Commercial License](LICENSE). Companies and other
+organizations may not use BloodX in a product, service, or business, or copy
+or redistribute it, without prior written permission from the copyright
+holder. Third-party components remain under their own licenses; see
+[NOTICE](NOTICE).
 
 **Why it exists:** we wanted an agent browser that starts instantly, sips
 memory, and speaks MCP, CDP and WebDriver natively — without shipping a

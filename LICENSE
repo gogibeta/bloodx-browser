@@ -1,0 +1,53 @@
+BloodX Personal / Non-Commercial License
+
+Copyright (c) 2027 Satwik Samanta (gogibeta)
+
+BloodX is source-available for personal, non-commercial use only. This is
+not an open-source license.
+
+1. Permitted use
+
+Subject to this license, an individual may download, run, study, and modify
+BloodX for their own personal, non-commercial purposes.
+
+2. Uses that require prior written permission
+
+Without prior written permission from the copyright holder, you may not:
+
+- use BloodX, in whole or in part, for any commercial purpose;
+- use BloodX in, or as part of, a company, organization, product, service,
+  hosted offering, or internal business system;
+- copy or redistribute BloodX or any substantial part of it;
+- sublicense, sell, rent, lease, or otherwise transfer BloodX;
+- publish or distribute a modified version or other derivative work based on
+  BloodX; or
+- remove or alter copyright, license, or attribution notices.
+
+Companies and other organizations must obtain prior written permission before
+using BloodX for any purpose.
+
+3. Ownership
+
+BloodX and all rights not expressly granted by this license remain the
+property of the copyright holder.
+
+4. Third-party components
+
+Third-party components included with or used by BloodX remain subject to
+their own licenses. See NOTICE for third-party notices. This license does
+not restrict rights granted by those third-party licenses in the applicable
+third-party components.
+
+5. Earlier MIT-licensed copies
+
+Copies of earlier BloodX versions that were lawfully obtained under the MIT
+License remain governed by the MIT License for those copies. This license
+applies to this version and later versions, and to copies obtained under it.
+
+6. No warranty
+
+BLOODX IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM OR
+IN CONNECTION WITH BLOODX OR ITS USE.
