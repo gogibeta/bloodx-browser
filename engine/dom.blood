@@ -149,6 +149,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let title_buf = std.bytes.Bytes.new()
     let style_buf = std.bytes.Bytes.new()
     let cur_style_nid: u64 = 0
+    let cur_script_nid: u64 = 0
     loop () {
         if i >= n { break }
         if in_script {
@@ -188,11 +189,15 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             if !cur_script_src.is_empty() || !sc.trim().is_empty() {
                 doc.script_tags.push(DomScript {
                     src: cur_script_src.clone(),
-                    code: sc,
+                    code: sc.clone(),
                     is_async: cur_script_async,
                     is_defer: cur_script_defer,
                     script_type: cur_script_type.clone(),
                 })
+            }
+            let was_importmap = cur_script_type == "importmap"
+            if was_importmap && !sc.trim().is_empty() && cur_script_nid < doc.nodes.len() {
+                doc.nodes[cur_script_nid].text = sc.trim().clone()
             }
             cur_script_src = ""
             cur_script_async = false
@@ -202,10 +207,53 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             if stack.len() > 1 {
                 let top_id = stack[stack.len() - 1]
                 if doc.nodes[top_id].tag == "script" {
+
                     let _ = try { stack.pop()? } catch { _ => 0 }
                 }
             }
             i = after_s
+            continue
+        }
+        if in_style {
+            let j: u64 = i
+            let end_st: u64 = n
+            let after_st: u64 = n
+            loop {
+                if j + 7 >= n { break }
+                if raw_html.byte(j) == 60 && raw_html.byte(j + 1) == 47 {
+                    let b2 = raw_html.byte(j + 2)
+                    let b3 = raw_html.byte(j + 3)
+                    let b4 = raw_html.byte(j + 4)
+                    let b5 = raw_html.byte(j + 5)
+                    let b6 = raw_html.byte(j + 6)
+                    let is_st = (b2 == 115 || b2 == 83)
+                        && (b3 == 116 || b3 == 84)
+                        && (b4 == 121 || b4 == 89)
+                        && (b5 == 108 || b5 == 76)
+                        && (b6 == 101 || b6 == 69)
+                    if is_st {
+                        let b7 = raw_html.byte(j + 7)
+                        if b7 == 62 || b7 == 32 || b7 == 9 || b7 == 10 || b7 == 13 || b7 == 47 {
+                            end_st = j
+                            let gt_st = try { raw_html.find_from(">", j + 7)? } catch { _ => n }
+                            after_st = if gt_st < n { gt_st + 1 } else { n }
+                            break
+                        }
+                    }
+                }
+                j += 1
+            }
+            let cs_s = raw_html[i..end_st].trim().clone()
+            in_style = false
+            if cur_style_nid < doc.nodes.len() { doc.nodes[cur_style_nid].text = cs_s }
+            style_buf.clear()
+            if stack.len() > 1 {
+                let top_id = stack[stack.len() - 1]
+                if doc.nodes[top_id].tag == "style" {
+                    let _ = try { stack.pop()? } catch { _ => 0 }
+                }
+            }
+            i = after_st
             continue
         }
         let b = raw_html.byte(i)
@@ -334,6 +382,7 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                     }
                 } else {
                     in_script = true
+                    cur_script_nid = nid
                     cur_script_src = s_src
                     cur_script_async = s_async
                     cur_script_defer = s_defer

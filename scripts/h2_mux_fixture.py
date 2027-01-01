@@ -109,108 +109,108 @@ const get = (c, it, ck, ref) => new Promise((res, rej) => {
 })().catch(e => { console.error(e); process.exit(1); });
 """
 def batch_histogram(evs, gap_ms=15):
-  if not evs:
-    return {}, []
-  ord_e = sorted(evs, key=lambda e: (e["arrival_ms"], e["stream_id"]))
-  groups = [[ord_e[0]]]
-  for ev in ord_e[1:]:
-    (groups[-1] if ev["arrival_ms"] - groups[-1][-1]["arrival_ms"] <= gap_ms else groups.append([]) or groups[-1]).append(ev)
-  hist = {}
-  for g in groups:
-    hist[str(len(g))] = hist.get(str(len(g)), 0) + 1
-  return hist, groups
+ if not evs:
+  return {}, []
+ ord_e = sorted(evs, key=lambda e: (e["arrival_ms"], e["stream_id"]))
+ groups = [[ord_e[0]]]
+ for ev in ord_e[1:]:
+  (groups[-1] if ev["arrival_ms"] - groups[-1][-1]["arrival_ms"] <= gap_ms else groups.append([]) or groups[-1]).append(ev)
+ hist = {}
+ for g in groups:
+  hist[str(len(g))] = hist.get(str(len(g)), 0) + 1
+ return hist, groups
 def start_server(td, delay_ms=25):
-  key, cert = Path(td) / "k.pem", Path(td) / "c.pem"
-  subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-          "-keyout", str(key), "-out", str(cert), "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"],
+ key, cert = Path(td) / "k.pem", Path(td) / "c.pem"
+ subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+     "-keyout", str(key), "-out", str(cert), "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-  srv_js, log_f = Path(td) / "s.js", Path(td) / "log.json"
-  srv_js.write_text(NODE_SERVER_JS)
-  proc = subprocess.Popen(["node", str(srv_js), str(key), str(cert), str(log_f), str(delay_ms)],
-              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-  line = proc.stdout.readline().strip()
-  if not line.startswith("READY "):
-    proc.kill()
-    raise RuntimeError(f"H2 server failed: {line} {proc.stderr.read()}")
-  return proc, int(line.split()[1]), log_f
+ srv_js, log_f = Path(td) / "s.js", Path(td) / "log.json"
+ srv_js.write_text(NODE_SERVER_JS)
+ proc = subprocess.Popen(["node", str(srv_js), str(key), str(cert), str(log_f), str(delay_ms)],
+       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+ line = proc.stdout.readline().strip()
+ if not line.startswith("READY "):
+  proc.kill()
+  raise RuntimeError(f"H2 server failed: {line} {proc.stderr.read()}")
+ return proc, int(line.split()[1]), log_f
 def verify_log(log_data, client_res=None, expect_cap=8):
-  subs = [e for e in log_data["events"] if not e.get("is_doc") and e.get("status", 200) == 200]
-  paths = [e["path"] for e in subs]
-  hist, groups = batch_histogram(subs)
-  ord_s = sorted(subs, key=lambda x: (x["arrival_ms"], x["stream_id"]))
-  st_idx = [i for i, e in enumerate(ord_s) if e["dest"] == "style"]
-  im_idx = [i for i, e in enumerate(ord_s) if e["dest"] == "image"]
-  exp = log_data["expected_hashes"]
-  by_p = {r["path"]: r for r in (client_res if client_res is not None else subs)}
-  if client_res is not None:
-    hashes_ok = all(p in by_p and by_p[p]["sha256"] == v["sha256"] and by_p[p]["bytes"] == v["size"] for p, v in exp.items())
-  else:
-    hashes_ok = all(p in by_p and by_p[p]["bytes_sent"] == v["size"] for p, v in exp.items())
-  mc = int(log_data["max_concurrent_sub"])
-  return {
-    "total_subresources": len(subs), "unique_subresources": len(set(paths)),
-    "duplicate_requests": len(paths) - len(set(paths)), "max_concurrent_streams": mc,
-    "batch_histogram": hist, "first_batch_dests": [e["dest"] for e in groups[0]] if groups else [],
-    "priority_no_inversion": bool(st_idx and im_idx and max(st_idx) < min(im_idx)),
-    "cookie_parity": len(subs) == 16 and all("bx_mux_sid=v075" in e.get("cookie", "") for e in subs),
-    "sec_fetch_site_parity": len(subs) == 16 and all(e.get("sec_fetch_site") == "same-origin" for e in subs),
-    "font_cors_parity": all(e.get("sec_fetch_mode") == "cors" for e in subs if e["dest"] == "font"),
-    "bodies_byte_identical": hashes_ok, "reached_cap": mc >= expect_cap,
-  }
+ subs = [e for e in log_data["events"] if not e.get("is_doc") and e.get("status", 200) == 200]
+ paths = [e["path"] for e in subs]
+ hist, groups = batch_histogram(subs)
+ ord_s = sorted(subs, key=lambda x: (x["arrival_ms"], x["stream_id"]))
+ st_idx = [i for i, e in enumerate(ord_s) if e["dest"] == "style"]
+ im_idx = [i for i, e in enumerate(ord_s) if e["dest"] == "image"]
+ exp = log_data["expected_hashes"]
+ by_p = {r["path"]: r for r in (client_res if client_res is not None else subs)}
+ if client_res is not None:
+  hashes_ok = all(p in by_p and by_p[p]["sha256"] == v["sha256"] and by_p[p]["bytes"] == v["size"] for p, v in exp.items())
+ else:
+  hashes_ok = all(p in by_p and by_p[p]["bytes_sent"] == v["size"] for p, v in exp.items())
+ mc = int(log_data["max_concurrent_sub"])
+ return {
+  "total_subresources": len(subs), "unique_subresources": len(set(paths)),
+  "duplicate_requests": len(paths) - len(set(paths)), "max_concurrent_streams": mc,
+  "batch_histogram": hist, "first_batch_dests": [e["dest"] for e in groups[0]] if groups else [],
+  "priority_no_inversion": bool(st_idx and im_idx and max(st_idx) < min(im_idx)),
+  "cookie_parity": len(subs) == 16 and all("bx_mux_sid=v075" in e.get("cookie", "") for e in subs),
+  "sec_fetch_site_parity": len(subs) == 16 and all(e.get("sec_fetch_site") == "same-origin" for e in subs),
+  "font_cors_parity": all(e.get("sec_fetch_mode") == "cors" for e in subs if e["dest"] == "font"),
+  "bodies_byte_identical": hashes_ok, "reached_cap": mc >= expect_cap,
+ }
 def run_self_test():
-  if not shutil.which("node") or not shutil.which("openssl"):
-    sys.exit(2)
-  out = {}
-  for lbl in ("v074", "v075", "seq"):
-    with tempfile.TemporaryDirectory(prefix=f"bx_h2_{lbl}_") as td:
-      srv, port, lf = start_server(td, 25)
-      cj = Path(td) / "c.js"; cj.write_text(NODE_CLIENT_JS)
-      try:
-        cli = json.loads(subprocess.check_output(["node", str(cj), str(port), lbl], text=True, timeout=15).strip())
-      finally:
-        srv.terminate(); srv.wait(timeout=5)
-      v = verify_log(json.loads(lf.read_text()), cli["results"], 8)
-      v["wall_ms"] = cli["wall_ms"]; out[lbl] = v
-  assert not out["v074"]["reached_cap"] and out["v074"]["max_concurrent_streams"] == 2 and out["v074"]["total_subresources"] == 2, out["v074"]
-  v75 = out["v075"]
-  assert v75["reached_cap"] and v75["max_concurrent_streams"] == 8 and v75["total_subresources"] == 16 and v75["duplicate_requests"] == 0, v75
-  assert v75["priority_no_inversion"] and v75["cookie_parity"] and v75["sec_fetch_site_parity"] and v75["font_cors_parity"] and v75["bodies_byte_identical"], v75
-  assert v75["wall_ms"] < out["seq"]["wall_ms"], (v75["wall_ms"], out["seq"]["wall_ms"])
-  print("H2_MUX_FIXTURE_SELFTEST_PASS", json.dumps(out))
+ if not shutil.which("node") or not shutil.which("openssl"):
+  sys.exit(2)
+ out = {}
+ for lbl in ("v074", "v075", "seq"):
+  with tempfile.TemporaryDirectory(prefix=f"bx_h2_{lbl}_") as td:
+   srv, port, lf = start_server(td, 25)
+   cj = Path(td) / "c.js"; cj.write_text(NODE_CLIENT_JS)
+   try:
+    cli = json.loads(subprocess.check_output(["node", str(cj), str(port), lbl], text=True, timeout=15).strip())
+   finally:
+    srv.terminate(); srv.wait(timeout=5)
+   v = verify_log(json.loads(lf.read_text()), cli["results"], 8)
+   v["wall_ms"] = cli["wall_ms"]; out[lbl] = v
+ assert not out["v074"]["reached_cap"] and out["v074"]["max_concurrent_streams"] == 2 and out["v074"]["total_subresources"] == 2, out["v074"]
+ v75 = out["v075"]
+ assert v75["reached_cap"] and v75["max_concurrent_streams"] == 8 and v75["total_subresources"] == 16 and v75["duplicate_requests"] == 0, v75
+ assert v75["priority_no_inversion"] and v75["cookie_parity"] and v75["sec_fetch_site_parity"] and v75["font_cors_parity"] and v75["bodies_byte_identical"], v75
+ assert v75["wall_ms"] < out["seq"]["wall_ms"], (v75["wall_ms"], out["seq"]["wall_ms"])
+ print("H2_MUX_FIXTURE_SELFTEST_PASS", json.dumps(out))
 def run_live(bin_path):
-  with tempfile.TemporaryDirectory(prefix="bx_h2_live_") as td:
-    srv, port, lf = start_server(td, 25)
-    try:
-      env = {**os.environ, "BLOODX_TLS_INSECURE_LOCALHOST": "1", "BLOODX_NET_TRACE": "1"}
-      t0 = time.monotonic()
-      proc = subprocess.run([bin_path, "fetch", f"https://127.0.0.1:{port}/index.html", "--dump", "text"],
-                                  env=env, capture_output=True, text=True, timeout=30)
-      wall = int((time.monotonic() - t0) * 1000)
-      if proc.returncode != 0:
-        raise RuntimeError(f"bloodx rc={proc.returncode}: {proc.stderr[:300]}")
-    finally:
-      srv.terminate(); srv.wait(timeout=5)
-    v = verify_log(json.loads(lf.read_text()), None, 8)
-    v["wall_ms"] = wall
-    v["trace_h2_mux_values"] = sorted(set(int(m) for m in re.findall(r"h2_mux=(\d+)", proc.stderr)))
-  with tempfile.TemporaryDirectory(prefix="bx_h2_seq_") as td2:
-    srv2, port2, _ = start_server(td2, 25)
-    cj = Path(td2) / "c.js"; cj.write_text(NODE_CLIENT_JS)
-    try:
-      v["sequential_baseline_ms"] = json.loads(subprocess.check_output(["node", str(cj), str(port2), "seq"], text=True, timeout=15).strip())["wall_ms"]
-    finally:
-      srv2.terminate(); srv2.wait(timeout=5)
-  assert v["reached_cap"] and v["total_subresources"] == 16 and v["duplicate_requests"] == 0, v
-  assert v["priority_no_inversion"] and v["cookie_parity"] and v["sec_fetch_site_parity"] and v["font_cors_parity"] and v["bodies_byte_identical"], v
-  assert 8 in v["trace_h2_mux_values"] and v["wall_ms"] < v["sequential_baseline_ms"], v
-  print("H2_MUX_FIXTURE_LIVE_PASS", json.dumps(v))
+ with tempfile.TemporaryDirectory(prefix="bx_h2_live_") as td:
+  srv, port, lf = start_server(td, 25)
+  try:
+   env = {**os.environ, "BLOODX_TLS_INSECURE_LOCALHOST": "1", "BLOODX_NET_TRACE": "1"}
+   t0 = time.monotonic()
+   proc = subprocess.run([bin_path, "fetch", f"https://127.0.0.1:{port}/index.html", "--dump", "text"],
+                 env=env, capture_output=True, text=True, timeout=30)
+   wall = int((time.monotonic() - t0) * 1000)
+   if proc.returncode != 0:
+    raise RuntimeError(f"bloodx rc={proc.returncode}: {proc.stderr[:300]}")
+  finally:
+   srv.terminate(); srv.wait(timeout=5)
+  v = verify_log(json.loads(lf.read_text()), None, 8)
+  v["wall_ms"] = wall
+  v["trace_h2_mux_values"] = sorted(set(int(m) for m in re.findall(r"h2_mux=(\d+)", proc.stderr)))
+ with tempfile.TemporaryDirectory(prefix="bx_h2_seq_") as td2:
+  srv2, port2, _ = start_server(td2, 25)
+  cj = Path(td2) / "c.js"; cj.write_text(NODE_CLIENT_JS)
+  try:
+   v["sequential_baseline_ms"] = json.loads(subprocess.check_output(["node", str(cj), str(port2), "seq"], text=True, timeout=15).strip())["wall_ms"]
+  finally:
+   srv2.terminate(); srv2.wait(timeout=5)
+ assert v["reached_cap"] and v["total_subresources"] == 16 and v["duplicate_requests"] == 0, v
+ assert v["priority_no_inversion"] and v["cookie_parity"] and v["sec_fetch_site_parity"] and v["font_cors_parity"] and v["bodies_byte_identical"], v
+ assert 8 in v["trace_h2_mux_values"] and v["wall_ms"] < v["sequential_baseline_ms"], v
+ print("H2_MUX_FIXTURE_LIVE_PASS", json.dumps(v))
 def main():
-  ap = argparse.ArgumentParser()
-  ap.add_argument("--self-test", action="store_true")
-  ap.add_argument("--bin", default="")
-  a = ap.parse_args()
-  if a.self_test: run_self_test()
-  elif a.bin: run_live(a.bin)
-  else: ap.error("specify --self-test or --bin")
+ ap = argparse.ArgumentParser()
+ ap.add_argument("--self-test", action="store_true")
+ ap.add_argument("--bin", default="")
+ a = ap.parse_args()
+ if a.self_test: run_self_test()
+ elif a.bin: run_live(a.bin)
+ else: ap.error("specify --self-test or --bin")
 if __name__ == "__main__":
-  main()
+ main()

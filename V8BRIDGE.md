@@ -1,7 +1,6 @@
-# BloodX `v8bridge` Architecture
+# BloodX `v8bridge`
+Embeds `v8-blood` (`4ea6687dbed81d2da41e94b1e7ba8101ec476811`, BSD-3-Clause, vendored via `sh scripts/vendor_v8_blood.sh`) so `engine/` stays `caps: []`.
+Owns `v8.Rt`/`std.Unsafe`, watchdog, CoW `fork()` Maglev isolation (`--jitless` default), sealed `web_bootstrap.blood`, and 14 `v8bridge_tests.blood` unit tests.
 
-`v8bridge` embeds `v8-blood` (`4ea6687dbed81d2da41e94b1e7ba8101ec476811`, BSD-3-Clause, vendored via `sh scripts/vendor_v8_blood.sh`, omitted from ZIP) in-process so `engine/` stays `caps: []`.
-
-- **Boundary:** `v8bridge/` owns `v8.Rt`/`std.Unsafe`, GC rooting, pthread watchdog, CoW `fork()`/`waitpid()` Maglev trap isolation, and sealed `web_bootstrap.blood` (host hooks `__bx_sha256_hex`/`__bx_now_ms`/`__bx_boot_cfg` deleted from `globalThis`).
-- **Modes:** `--jitless` (`js_jit: "off"`, default, zero RWX) or opt-in `--js-jit=maglev` (strict `W^X`, CoW fork-isolated with automatic `--jitless` fallback).
-- **APIs & Tests:** `v8_create_isolate`/`v8_eval_script_budgeted`/`v8_drain_loop_budgeted`; sealed `navigator`/`screen`/`Intl`/`crypto.subtle`, `document.cookie` sync, HTML5 form submission, `fetch`/`XHR`/`sendBeacon`, `DedicatedWorkerGlobalScope`, Canvas/WebGL, Observers, Shadow DOM, `iframe`; 14 `v8bridge_tests.blood` unit tests.
+## Native CDP & Debugger Scope (v0.85.0)
+`v8-blood` runs `--jitless` by default and exposes `Runtime.evaluate` / `Runtime.callFunctionOn` / DOM query helpers to `controller/devtools.blood` when `--remote-debugging-port` is enabled. Live V8 Inspector pause/step/call-frame debugging is not exposed in `v8-blood`, so `Debugger.pause`/`step*`/`evaluateOnCallFrame` return honest CDP error `-32000` (see `DEVTOOLS_PARITY.md`).

@@ -2,7 +2,7 @@
 # BloodX Release Builder & Packager (Linux x86_64)
 set -eu
 
-VERSION="${1:-0.82.0}"
+VERSION="${1:-0.91.0}"
 ARCH="$(uname -m)"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 OUT_DIR="${OUT_DIR:-./dist}"

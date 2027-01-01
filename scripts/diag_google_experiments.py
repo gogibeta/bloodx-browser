@@ -22,32 +22,24 @@ import sys
 import tempfile
 import threading
 import time
-
 BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "bin", "bloodx"))
-
-
 def start_local_server(html_body: bytes):
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html_body)))
-            self.end_headers()
-            self.wfile.write(html_body)
-
-        def log_message(self, *a):
-            pass
-
-    class Srv(socketserver.ThreadingTCPServer):
-        allow_reuse_address = True
-        daemon_threads = True
-
-    srv = Srv(("127.0.0.1", 0), H)
-    port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, port
-
-
+  class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+      self.send_response(200)
+      self.send_header("Content-Type", "text/html; charset=utf-8")
+      self.send_header("Content-Length", str(len(html_body)))
+      self.end_headers()
+      self.wfile.write(html_body)
+    def log_message(self, *a):
+      pass
+  class Srv(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+  srv = Srv(("127.0.0.1", 0), H)
+  port = srv.server_address[1]
+  threading.Thread(target=srv.serve_forever, daemon=True).start()
+  return srv, port
 E7_HTML = b"""<!doctype html><html><head><title>E7 Surface Probe</title></head><body><pre id="out">wait</pre><script>
 (() => {
   const safe = (fn) => { try { return fn(); } catch (e) { return "ERR:" + String(e); } };
@@ -97,8 +89,6 @@ E7_HTML = b"""<!doctype html><html><head><title>E7 Surface Probe</title></head><
   document.getElementById("out").textContent = JSON.stringify(res, null, 2);
 })();
 </script></body></html>"""
-
-
 E8_HTML = b"""<!doctype html><html><head><title>E8 Timing Probe</title></head><body><pre id="out">wait</pre><script>
 (() => {
   const N = 1000;
@@ -161,102 +151,89 @@ E8_HTML = b"""<!doctype html><html><head><title>E8 Timing Probe</title></head><b
   })));
 })();
 </script></body></html>"""
-
-
 def run_own_page(html_body: bytes, honest_ua: bool = False):
-    srv, port = start_local_server(html_body)
-    td = tempfile.mkdtemp(prefix="bloodx_diag_")
-    try:
-        env = {"PATH": "/usr/bin:/bin", "HOME": td}
-        if honest_ua:
-            env["BLOODX_HONEST_UA"] = "1"
-        r = subprocess.run(
-            [BIN, "fetch", f"http://127.0.0.1:{port}/", "--text"],
-            env=env, capture_output=True, text=True, timeout=20,
-        )
-        m = re.search(r"\{.*\}", r.stdout, re.S)
-        if not m:
-            raise RuntimeError(f"failed to parse JSON from output: {r.stdout[:400]!r} stderr={r.stderr[:200]!r}")
-        return json.loads(m.group(0))
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        shutil.rmtree(td, ignore_errors=True)
-
-
-def parse_wire_metrics(stderr_text: str):
-    out = {}
-    for key in ("status", "hops", "js_hops", "subresources", "html_subres", "drain_reqs", "sg_ss_len", "sg_ss_gen_ms", "sg_ss_age_ms", "elapsed_ms"):
-        m = re.search(rf"{key}=(\d+)", stderr_text)
-        if m:
-            out[key] = int(m.group(1))
-    m_ck = re.search(r"cookies_sent=\[([^\]]*)\]", stderr_text)
-    if m_ck:
-        out["cookies_sent"] = [c for c in m_ck.group(1).split(",") if c]
-    return out
-
-
-def run_google_attempt(query: str, arm: str, profile_dir: str, honest_ua: bool = False, ref_cmd: str = ""):
-    env = {"PATH": "/usr/bin:/bin", "HOME": profile_dir, "BLOODX_NET_TRACE": "1"}
+  srv, port = start_local_server(html_body)
+  td = tempfile.mkdtemp(prefix="bloodx_diag_")
+  try:
+    env = {"PATH": "/usr/bin:/bin", "HOME": td}
     if honest_ua:
-        env["BLOODX_HONEST_UA"] = "1"
-    url = f"https://www.google.com/search?q={query}"
-    t0 = time.time()
-    if arm == "ref" and ref_cmd:
-        cmd = ref_cmd.replace("{URL}", url)
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=45)
-        txt = r.stdout
-        verdict = "sorry" if ("/sorry" in txt or "unusual traffic" in txt.lower()) else ("serp" if len(txt) > 3000 else "other")
-        return {"arm": "ref", "query": query, "bytes": len(txt), "elapsed_ms": int((time.time() - t0) * 1000), "verdict": verdict}
-    r = subprocess.run([BIN, "fetch", url, "--text"], env=env, capture_output=True, text=True, timeout=45)
+      env["BLOODX_HONEST_UA"] = "1"
+    r = subprocess.run(
+      [BIN, "fetch", f"http://127.0.0.1:{port}/", "--text"],
+      env=env, capture_output=True, text=True, timeout=20,
+    )
+    m = re.search(r"\{.*\}", r.stdout, re.S)
+    if not m:
+      raise RuntimeError(f"failed to parse JSON from output: {r.stdout[:400]!r} stderr={r.stderr[:200]!r}")
+    return json.loads(m.group(0))
+  finally:
+    srv.shutdown()
+    srv.server_close()
+    shutil.rmtree(td, ignore_errors=True)
+def parse_wire_metrics(stderr_text: str):
+  out = {}
+  for key in ("status", "hops", "js_hops", "subresources", "html_subres", "drain_reqs", "sg_ss_len", "sg_ss_gen_ms", "sg_ss_age_ms", "elapsed_ms"):
+    m = re.search(rf"{key}=(\d+)", stderr_text)
+    if m:
+      out[key] = int(m.group(1))
+  m_ck = re.search(r"cookies_sent=\[([^\]]*)\]", stderr_text)
+  if m_ck:
+    out["cookies_sent"] = [c for c in m_ck.group(1).split(",") if c]
+  return out
+def run_google_attempt(query: str, arm: str, profile_dir: str, honest_ua: bool = False, ref_cmd: str = ""):
+  env = {"PATH": "/usr/bin:/bin", "HOME": profile_dir, "BLOODX_NET_TRACE": "1"}
+  if honest_ua:
+    env["BLOODX_HONEST_UA"] = "1"
+  url = f"https://www.google.com/search?q={query}"
+  t0 = time.time()
+  if arm == "ref" and ref_cmd:
+    cmd = ref_cmd.replace("{URL}", url)
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=45)
     txt = r.stdout
-    verdict = "sorry" if ("/sorry" in r.stderr or "unusual traffic" in txt.lower()) else ("serp" if len(txt) > 3000 else "other")
-    metrics = parse_wire_metrics(r.stderr)
-    return {"arm": arm, "query": query, "bytes": len(txt), "verdict": verdict, **metrics}
-
-
+    verdict = "sorry" if ("/sorry" in txt or "unusual traffic" in txt.lower()) else ("serp" if len(txt) > 3000 else "other")
+    return {"arm": "ref", "query": query, "bytes": len(txt), "elapsed_ms": int((time.time() - t0) * 1000), "verdict": verdict}
+  r = subprocess.run([BIN, "fetch", url, "--text"], env=env, capture_output=True, text=True, timeout=45)
+  txt = r.stdout
+  verdict = "sorry" if ("/sorry" in r.stderr or "unusual traffic" in txt.lower()) else ("serp" if len(txt) > 3000 else "other")
+  metrics = parse_wire_metrics(r.stderr)
+  return {"arm": arm, "query": query, "bytes": len(txt), "verdict": verdict, **metrics}
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--exp", choices=["e1", "e3", "e7", "e8"], required=True)
-    ap.add_argument("--n", type=int, default=4, help="Attempts per arm for E1/E3")
-    ap.add_argument("--interval-s", type=float, default=60.0, help="Spacing between queries in seconds")
-    ap.add_argument("--ref-cmd", default="", help="Reference engine command template with {URL} for E1")
-    ap.add_argument("--honest-ua", action="store_true", help="Run E7 with BLOODX_HONEST_UA=1")
-    ap.add_argument("--out", default="", help="Optional path to write JSON report")
-    args = ap.parse_args()
-
-    if args.exp == "e7":
-        res = run_own_page(E7_HTML, honest_ua=args.honest_ua)
-    elif args.exp == "e8":
-        res = run_own_page(E8_HTML)
-    elif args.exp in ("e1", "e3"):
-        queries = ["rust+programming+language", "linux+kernel+release", "weather+san+diego", "sqlite+fts5+docs", "python+asyncio+tutorial", "http2+hpack+rfc"]
-        # ABBA interleaved schedule
-        pattern = ["A", "B", "B", "A"]
-        rows = []
-        for idx in range(args.n * 2):
-            slot = pattern[idx % 4]
-            q = queries[idx % len(queries)]
-            td = tempfile.mkdtemp(prefix=f"bx_{args.exp}_{idx}_")
-            try:
-                if args.exp == "e1":
-                    row = run_google_attempt(q, "bloodx" if slot == "A" else "ref", td, ref_cmd=args.ref_cmd)
-                else:
-                    row = run_google_attempt(q, "chrome_ua" if slot == "A" else "honest_ua", td, honest_ua=(slot == "B"))
-                rows.append(row)
-                print(json.dumps(row), flush=True)
-                if idx + 1 < args.n * 2 and args.interval_s > 0:
-                    time.sleep(args.interval_s)
-            finally:
-                shutil.rmtree(td, ignore_errors=True)
-        res = {"experiment": args.exp, "rows": rows}
-
-    txt = json.dumps(res, indent=2)
-    if args.out:
-        with open(args.out, "w") as f:
-            f.write(txt + "\n")
-    print(txt)
-
-
+  ap = argparse.ArgumentParser()
+  ap.add_argument("--exp", choices=["e1", "e3", "e7", "e8"], required=True)
+  ap.add_argument("--n", type=int, default=4, help="Attempts per arm for E1/E3")
+  ap.add_argument("--interval-s", type=float, default=60.0, help="Spacing between queries in seconds")
+  ap.add_argument("--ref-cmd", default="", help="Reference engine command template with {URL} for E1")
+  ap.add_argument("--honest-ua", action="store_true", help="Run E7 with BLOODX_HONEST_UA=1")
+  ap.add_argument("--out", default="", help="Optional path to write JSON report")
+  args = ap.parse_args()
+  if args.exp == "e7":
+    res = run_own_page(E7_HTML, honest_ua=args.honest_ua)
+  elif args.exp == "e8":
+    res = run_own_page(E8_HTML)
+  elif args.exp in ("e1", "e3"):
+    queries = ["rust+programming+language", "linux+kernel+release", "weather+san+diego", "sqlite+fts5+docs", "python+asyncio+tutorial", "http2+hpack+rfc"]
+    pattern = ["A", "B", "B", "A"]
+    rows = []
+    for idx in range(args.n * 2):
+      slot = pattern[idx % 4]
+      q = queries[idx % len(queries)]
+      td = tempfile.mkdtemp(prefix=f"bx_{args.exp}_{idx}_")
+      try:
+        if args.exp == "e1":
+          row = run_google_attempt(q, "bloodx" if slot == "A" else "ref", td, ref_cmd=args.ref_cmd)
+        else:
+          row = run_google_attempt(q, "chrome_ua" if slot == "A" else "honest_ua", td, honest_ua=(slot == "B"))
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+        if idx + 1 < args.n * 2 and args.interval_s > 0:
+          time.sleep(args.interval_s)
+      finally:
+        shutil.rmtree(td, ignore_errors=True)
+    res = {"experiment": args.exp, "rows": rows}
+  txt = json.dumps(res, indent=2)
+  if args.out:
+    with open(args.out, "w") as f:
+      f.write(txt + "\n")
+  print(txt)
 if __name__ == "__main__":
-    main()
+  main()

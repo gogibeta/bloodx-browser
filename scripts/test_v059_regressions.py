@@ -3,11 +3,11 @@ _V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib")
 import http.server, json, os, re, subprocess, tempfile, threading
 B = "./bin/bloodx"
 TH = {
-  "loops": (120000, 180000, 3000, 15000), "arrays": (40000, 60000, 8000, 20000),
-  "objects": (35000, 55000, 4000, 15000), "strings": (30000, 45000, 15000, 25000),
-  "regex": (20000, 35000, 12000, 20000), "json": (10000, 20000, 8000, 18000),
-  "pipelines": (10000, 20000, 5000, 12000), "dom": (35000, 75000, 20000, 45000),
-  "react": (40000, 70000, 18000, 65000),
+ "loops": (120000, 180000, 3000, 15000), "arrays": (40000, 60000, 8000, 20000),
+ "objects": (35000, 55000, 4000, 15000), "strings": (30000, 45000, 15000, 25000),
+ "regex": (20000, 35000, 12000, 20000), "json": (10000, 20000, 8000, 18000),
+ "pipelines": (10000, 20000, 5000, 12000), "dom": (35000, 75000, 20000, 45000),
+ "react": (40000, 70000, 18000, 65000),
 }
 JS = r"""function runBench(){
 const R=7;function b(f){const t=[];let s=0;for(let r=0;r<R;r++){const sd=(r*2654435761+1013904223)>>>0,t0=performance.now();s=(s+f(sd,r))|0;t.push((performance.now()-t0)*1e3);}const w=t.slice(1).sort((a,b)=>a-b);return{med:Math.round(w[w.length>>1]),p95:Math.round(w[w.length-1]),sink:s};}
@@ -26,60 +26,60 @@ function mnt(v){if(typeof v==="string")return document.createTextNode(v);const e
 o.react=b(sd=>{const rt=document.getElementById("rr");rt.textContent="";const rs=[];for(let i=0;i<50;i++){const k=(sd+i*13)&255;rs.push(h("li",{key:k,className:"r"+(k&3)},h("span",{className:"l"},"I"+k),h("span",{className:"v"},String(k))));}rt.appendChild(mnt(h("ul",{className:"u"},...rs)));const ls=rt.querySelectorAll("li");let s=ls.length;for(let i=0;i<ls.length;i+=2){ls[i].setAttribute("class","r a");ls[i].firstChild.textContent="U"+((sd+i)&255);s=(s+ls[i].firstChild.textContent.length)|0;}return s;});
 return o;}"""
 def serve(routes):
-  class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-      ct, body = routes.get(self.path, ("text/html", b""))
-      self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(body)
-    def log_message(self, *a): pass
-  s = http.server.HTTPServer(("127.0.0.1", 0), H)
-  threading.Thread(target=s.serve_forever, daemon=True).start()
-  return s, s.server_address[1]
+ class H(http.server.BaseHTTPRequestHandler):
+  def do_GET(self):
+   ct, body = routes.get(self.path, ("text/html", b""))
+   self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(body)
+  def log_message(self, *a): pass
+ s = http.server.HTTPServer(("127.0.0.1", 0), H)
+ threading.Thread(target=s.serve_forever, daemon=True).start()
+ return s, s.server_address[1]
 def main():
-  d0 = json.loads(subprocess.check_output([B, "doctor"], text=True))
-  assert d0["version"] == _V and d0["js_jit"] == "off" and d0["js_jit_wx"] is True and d0["mcp_tools"] == 83
-  with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-    json.dump({"js_jit": "maglev"}, tf); cfg = tf.name
-  try:
-    assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg], text=True))["js_jit"] == "maglev"
-    env = dict(os.environ, BLOODX_JS_JIT="off")
-    assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg], text=True, env=env))["js_jit"] == "off"
-    assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg, "--js-jit=maglev"], text=True, env=env))["js_jit"] == "maglev"
-  finally: os.unlink(cfg)
-  ms = [
-    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}},
-    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"switch_engine","arguments":{"mode":"native","js_jit":"maglev"}}},
-    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"switch_engine","arguments":{"js_jit":"off"}}},
-  ]
-  r = subprocess.run([B, "mcp"], input="\n".join(json.dumps(m) for m in ms)+"\n", capture_output=True, text=True, timeout=15)
-  assert 'js_jit\\":\\"maglev' in r.stdout and 'js_jit\\":\\"off' in r.stdout
-  html = (r'<!doctype html><html><head><title>v059</title><script>window.__L=[];function rec(s){__L.push(s+":"+document.readyState);}'
-    r'rec("hi");document.addEventListener("readystatechange",()=>rec("rsc"));document.addEventListener("DOMContentLoaded",()=>rec("dcl"));'
-    r'window.addEventListener("load",()=>rec("load"));window.addEventListener("pageshow",e=>rec("ps:"+!!(e&&e.persisted)));</script>'
-    r'<script defer src="/d.js"></script></head><body><div id="o"></div><script>setTimeout(()=>{'
-    r'const fr=document.createElement("iframe");fr.setAttribute("sandbox","allow-scripts");document.body.appendChild(fr);'
-    r'let sb="NONE";try{fr.contentWindow.document.cookie="a=1";}catch(e){sb=e.name;}'
-    r'const n0=performance.getEntriesByType("navigation")[0],sc=structuredClone({x:1,y:[2,3]});'
-    r'document.getElementById("o").textContent="P="+JSON.stringify({L:__L,tag:Object.prototype.toString.call(document),'
-    r'inst:document instanceof Document&&document instanceof HTMLDocument,le:Object.keys(document).indexOf("__listeners")>=0,'
-    r'ct:document.contentType,tl:typeof document.timeline.currentTime,ua:navigator.userActivation,cb:typeof navigator.clipboard.readText,'
-    r'sc:sc.x===1&&sc.y[1]===3,re:typeof reportError,proto:n0.nextHopProtocol,sec:n0.secureConnectionStart,sb});},10);</script></body></html>').encode()
-  srv, pt = serve({"/": ("text/html", html), "/d.js": ("application/javascript", b'rec("def");')})
-  try: out = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text"], text=True, timeout=15)
-  finally: srv.shutdown()
-  p = json.loads(out[out.index("P=")+2:])
-  assert p["L"] == ["hi:loading","rsc:interactive","def:interactive","dcl:interactive","rsc:complete","load:complete","ps:false:complete"], p
-  assert p["tag"] == "[object HTMLDocument]" and p["inst"] and not p["le"] and p["ct"] == "text/html" and p["tl"] == "number"
-  assert p["cb"] == "function" and p["sc"] and p["re"] == "function" and p["ua"] == {"hasBeenActive":False,"isActive":False}
-  assert p["proto"] == "http/1.1" and p["sec"] == 0 and p["sb"] == "SecurityError", p
-  bh = f"<!doctype html><html><body><div id=br></div><div id=rr></div><div id=o></div><script>{JS}\ndocument.getElementById('o').textContent='B='+JSON.stringify(runBench());</script></body></html>".encode()
-  srv, pt = serve({"/": ("text/html", bh)})
-  try:
-    oj = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text"], text=True, timeout=30)
-    om = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text", "--js-jit=maglev"], text=True, timeout=30)
-  finally: srv.shutdown()
-  bj, bm = json.loads(re.search(r"B=(\{.*\})", oj).group(1)), json.loads(re.search(r"B=(\{.*\})", om).group(1))
-  for k, (jm, jp, mm, mp) in TH.items():
-    assert bj[k]["sink"] == bm[k]["sink"] and bj[k]["med"] <= jm and bj[k]["p95"] <= jp and bm[k]["med"] <= mm and bm[k]["p95"] <= mp, (k, bj[k], bm[k])
-  assert bm["loops"]["med"] * 5 <= bj["loops"]["med"]
-  print("ALL current REGRESSIONS PASSED")
+ d0 = json.loads(subprocess.check_output([B, "doctor"], text=True))
+ assert d0["version"] == _V and d0["js_jit"] == "off" and d0["js_jit_wx"] is True and d0["mcp_tools"] >= 83
+ with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+  json.dump({"js_jit": "maglev"}, tf); cfg = tf.name
+ try:
+  assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg], text=True))["js_jit"] == "maglev"
+  env = dict(os.environ, BLOODX_JS_JIT="off")
+  assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg], text=True, env=env))["js_jit"] == "off"
+  assert json.loads(subprocess.check_output([B, "doctor", "--config", cfg, "--js-jit=maglev"], text=True, env=env))["js_jit"] == "maglev"
+ finally: os.unlink(cfg)
+ ms = [
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}},
+  {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"switch_engine","arguments":{"mode":"native","js_jit":"maglev"}}},
+  {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"switch_engine","arguments":{"js_jit":"off"}}},
+ ]
+ r = subprocess.run([B, "mcp"], input="\n".join(json.dumps(m) for m in ms)+"\n", capture_output=True, text=True, timeout=15)
+ assert 'js_jit\\":\\"maglev' in r.stdout and 'js_jit\\":\\"off' in r.stdout
+ html = (r'<!doctype html><html><head><title>v059</title><script>window.__L=[];function rec(s){__L.push(s+":"+document.readyState);}'
+  r'rec("hi");document.addEventListener("readystatechange",()=>rec("rsc"));document.addEventListener("DOMContentLoaded",()=>rec("dcl"));'
+  r'window.addEventListener("load",()=>rec("load"));window.addEventListener("pageshow",e=>rec("ps:"+!!(e&&e.persisted)));</script>'
+  r'<script defer src="/d.js"></script></head><body><div id="o"></div><script>setTimeout(()=>{'
+  r'const fr=document.createElement("iframe");fr.setAttribute("sandbox","allow-scripts");document.body.appendChild(fr);'
+  r'let sb="NONE";try{fr.contentWindow.document.cookie="a=1";}catch(e){sb=e.name;}'
+  r'const n0=performance.getEntriesByType("navigation")[0],sc=structuredClone({x:1,y:[2,3]});'
+  r'document.getElementById("o").textContent="P="+JSON.stringify({L:__L,tag:Object.prototype.toString.call(document),'
+  r'inst:document instanceof Document&&document instanceof HTMLDocument,le:Object.keys(document).indexOf("__listeners")>=0,'
+  r'ct:document.contentType,tl:typeof document.timeline.currentTime,ua:navigator.userActivation,cb:typeof navigator.clipboard.readText,'
+  r'sc:sc.x===1&&sc.y[1]===3,re:typeof reportError,proto:n0.nextHopProtocol,sec:n0.secureConnectionStart,sb});},10);</script></body></html>').encode()
+ srv, pt = serve({"/": ("text/html", html), "/d.js": ("application/javascript", b'rec("def");')})
+ try: out = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text"], text=True, timeout=15)
+ finally: srv.shutdown()
+ p = json.loads(out[out.index("P=")+2:])
+ assert p["L"] == ["hi:loading","rsc:interactive","def:interactive","dcl:interactive","rsc:complete","load:complete","ps:false:complete"], p
+ assert p["tag"] == "[object HTMLDocument]" and p["inst"] and not p["le"] and p["ct"] == "text/html" and p["tl"] == "number"
+ assert p["cb"] == "function" and p["sc"] and p["re"] == "function" and p["ua"] == {"hasBeenActive":False,"isActive":False}
+ assert p["proto"] == "http/1.1" and p["sec"] == 0 and p["sb"] == "SecurityError", p
+ bh = f"<!doctype html><html><body><div id=br></div><div id=rr></div><div id=o></div><script>{JS}\ndocument.getElementById('o').textContent='B='+JSON.stringify(runBench());</script></body></html>".encode()
+ srv, pt = serve({"/": ("text/html", bh)})
+ try:
+  oj = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text"], text=True, timeout=30)
+  om = subprocess.check_output([B, "fetch", f"http://127.0.0.1:{pt}/", "--dump", "text", "--js-jit=maglev"], text=True, timeout=30)
+ finally: srv.shutdown()
+ bj, bm = json.loads(re.search(r"B=(\{.*\})", oj).group(1)), json.loads(re.search(r"B=(\{.*\})", om).group(1))
+ for k, (jm, jp, mm, mp) in TH.items():
+  assert bj[k]["sink"] == bm[k]["sink"] and bj[k]["med"] <= jm and bj[k]["p95"] <= jp and bm[k]["med"] <= mm and bm[k]["p95"] <= mp, (k, bj[k], bm[k])
+ assert bm["loops"]["med"] * 5 <= bj["loops"]["med"]
+ print("ALL current REGRESSIONS PASSED")
 if __name__ == "__main__": main()

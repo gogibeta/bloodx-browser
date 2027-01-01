@@ -7,6 +7,12 @@ pub struct UrlParts {
     pub path: str,
     pub host_header: str,
 }
+pub fn strip_utf8_bom(s: str) -> str {
+    if s.len() >= 3 && s.byte(0) == 239 && s.byte(1) == 187 && s.byte(2) == 191 {
+        return s[3..s.len()].clone()
+    }
+    s.clone()
+}
 pub fn strip_url_fragment(url: str) -> str {
     let n = url.len()
     if n == 0 { return "" }
@@ -366,10 +372,15 @@ pub fn extract_js_lite(html: str, lower: str) -> JsLite {
     }
     let noscript_raw = extract_between(html, lower, "<noscript", "</noscript>")
     let refresh_content = quoted_attr_near(html, lower, "http-equiv=\"refresh\"", "content")
-    let refresh_url = if refresh_content.contains("url=") {
+    let refresh_url = if ascii_lower(refresh_content).contains("url=") {
         let uidx = try { ascii_lower(refresh_content).find("url=")? } catch { _ => refresh_content.len() }
         if uidx + 4 < refresh_content.len() {
-            refresh_content[uidx + 4..refresh_content.len()].trim()
+            let ru = refresh_content[uidx + 4..refresh_content.len()].trim()
+            let ru_clean = if ru.len() >= 2 && ((ru.starts_with("'") && ru.ends_with("'")) || (ru.starts_with("\"") && ru.ends_with("\""))) {
+                ru[1..ru.len() - 1].trim()
+            } else { ru }
+            let ru_low = ascii_lower(ru_clean)
+            if ru_clean.is_empty() || ru_low.starts_with("javascript:") || ru_low.starts_with("data:") || ru_low.starts_with("vbscript:") { "" } else { ru_clean }
         } else {
             ""
         }

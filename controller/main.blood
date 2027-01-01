@@ -1,4 +1,33 @@
 namespace controller
+fn parse_named_port_flag(args: Vec<str>, flag: str) -> (bool, u16) {
+    let prefix = "$flag="
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        if args[i] == flag && i + 1 < args.len() {
+            let v = try { std.num.parse_u64(args[i + 1])? } catch { _ => 0 }
+            if v > 0 && v <= 65535 { return (true, v.to_u16()) }
+        } else if args[i].starts_with(prefix) {
+            let raw = args[i][prefix.len()..args[i].len()].clone()
+            let v = try { std.num.parse_u64(raw)? } catch { _ => 0 }
+            if v > 0 && v <= 65535 { return (true, v.to_u16()) }
+        }
+        continue(i + 1)
+    }
+    (false, 0)
+}
+fn parse_named_str_flag(args: Vec<str>, flag: str, default_val: str) -> str {
+    let prefix = "$flag="
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        if args[i] == flag && i + 1 < args.len() {
+            return args[i + 1].clone()
+        } else if args[i].starts_with(prefix) {
+            return args[i][prefix.len()..args[i].len()].clone()
+        }
+        continue(i + 1)
+    }
+    default_val.clone()
+}
 fn parse_port_flag(args: Vec<str>, default_port: u16) -> (bool, u16) {
     loop (i: u64 = 1) {
         if i >= args.len() { break }
@@ -51,6 +80,43 @@ pub fn main() fails { std.sys.IoError } {
             return
         }
         let cmd = args[0]
+        let (has_cdp_port, cdp_port) = parse_named_port_flag(args, "--remote-debugging-port")
+        let (has_wd_port, wd_port) = parse_named_port_flag(args, "--webdriver-port")
+        let cdp_addr = parse_named_str_flag(args, "--remote-debugging-address", "127.0.0.1")
+        let cdp_tok_cli = parse_named_str_flag(args, "--remote-debugging-token", "")
+        let cdp_tok = if !cdp_tok_cli.is_empty() { cdp_tok_cli } else { match std.sys.Env.var("BLOODX_CDP_TOKEN") { .Some(v) => v, .None => "" } }
+        if has_cdp_port || cmd == "devtools" || cmd == "cdp" {
+            let p_use: u16 = if has_cdp_port { cdp_port } else {
+                let (_hp, dp) = parse_port_flag(args, 9222)
+                dp
+            }
+            run_devtools_server(cdp_addr, p_use, cdp_tok, args, "native-cdp")?
+            return
+        }
+        if has_wd_port || cmd == "webdriver" {
+            let p_use: u16 = if has_wd_port { wd_port } else {
+                let (_hp, wp) = parse_port_flag(args, 4444)
+                wp
+            }
+            run_devtools_server(cdp_addr, p_use, cdp_tok, args, "native-webdriver-bidi")?
+            return
+        }
+        if cmd == "pdf" && args.len() >= 2 {
+            let s = session_new()
+            apply_cli_freeze_flags(mut s, args)
+            let url = args[1]
+            let _ = run_one_shot_nav(mut s, url)
+            let out_p = parse_named_str_flag(args, "-o", parse_named_str_flag(args, "--output", "out.pdf"))
+            let pr = parse_named_str_flag(args, "--page-ranges", "")
+            let land = false
+            for a in args { if a == "--landscape" { land = true } }
+            let pdf_args = "{\"output_path\":${json_quote(out_p)},\"pageRanges\":${json_quote(pr)},\"landscape\":${if land { "true" } else { "false" }}}"
+            let res = dispatch_native_tool(mut s, "save_pdf", pdf_args)
+            let line = "$res\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+            if res.contains("\"ok\":false") { v8bridge.v8_child_exit(1) }
+            return
+        }
         if cmd == "mcp" {
             let (has_port, port) = parse_port_flag(args, 8765)
             if has_port {
@@ -66,6 +132,8 @@ pub fn main() fails { std.sys.IoError } {
             apply_cli_freeze_flags(mut s, args)
             let url = args[1]
             let dump_fmt = engine.ascii_lower(parse_str_flag(args, "--dump", "markdown"))
+            s.text_only_fetch = dump_fmt != "html"
+            if engine.ascii_lower(url).starts_with("https://") { s.text_only_fetch = false }
             let nav_out = run_one_shot_nav(mut s, url)
             let out = if dump_fmt == "json" {
                 nav_out
@@ -119,10 +187,10 @@ pub fn main() fails { std.sys.IoError } {
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.82.0 (83 MCP tools, 100% pure-Blood native engine)\n"
+            let v = "bloodx 0.91.0 (87 MCP tools, 100% pure-Blood native engine + opt-in native CDP/WebDriver/BiDi/PDF)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.82.0 — usage: mcp [--port N] [--js-jit=off|maglev] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.91.0 — usage: mcp [--port N] [--js-jit=off|maglev] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | pdf <url> [-o FILE] | devtools [--remote-debugging-port N] [--remote-debugging-address ADDR] [--remote-debugging-token TOK] | webdriver [--webdriver-port N] | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
       }

@@ -89,3 +89,12 @@ python3 scripts/test_v079_regressions.py
 python3 scripts/test_v080_regressions.py
 python3 scripts/test_v081_regressions.py
 python3 scripts/test_v082_regressions.py
+python3 scripts/test_v083_regressions.py
+python3 scripts/test_v084_regressions.py
+python3 scripts/test_v085_regressions.py
+python3 scripts/test_v086_regressions.py
+python3 scripts/test_v087_regressions.py
+python3 scripts/test_v088_regressions.py
+python3 scripts/test_v089_regressions.py
+python3 scripts/test_v090_regressions.py
+python3 scripts/test_v091_regressions.py

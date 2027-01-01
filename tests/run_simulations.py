@@ -118,7 +118,6 @@ def build_seeded_html(seed: int, category: str) -> tuple[int, dict, str, str]:
         body = f"<html><head><title>Landed {seed}</title></head><body><h1>Redirect Target {seed}</h1><p>{pick(35)}</p></body></html>"
         return 200, {}, body, "None"
 
-    # Default fallback
     return 200, {}, f"<html><head><title>Default {seed}</title></head><body><p>{pick(30)}</p></body></html>", "None"
 
 
@@ -305,9 +304,6 @@ def main():
             "detail": detail[:180],
         })
 
-    # =========================================================================
-    # TRACK A: 400 diverse seeded native HTTP/HTML/UTF-8/SPA/Challenge runs
-    # =========================================================================
     print("Running Track A (400 native seeded simulations)...")
     categories = [
         "article_rich", "utf8_multibyte", "spa_next_data", "spa_nuxt_data",
@@ -350,9 +346,6 @@ def main():
         except Exception as e:
             record("A_native_sim", cat, seed, False, ms, str(e))
 
-    # =========================================================================
-    # TRACK B: 200 runs — All 14 new MoliPanda-parity tools (stdio + HTTP MCP)
-    # =========================================================================
     print("Running Track B (200 MoliPanda parity tool + HTTP multi-session runs)...")
     cookie_file = os.path.join(tempfile.gettempdir(), f"bx_sim_cookies_{os.getpid()}.json")
     for i in range(100):
@@ -412,7 +405,6 @@ def main():
 
     mcp.close()
 
-    # HTTP Multi-Session MCP + Headed Live-View Server (100 runs)
     http_port = pick_free_port()
     srv_proc = subprocess.Popen(
         [BIN, "serve", "--port", str(http_port)],
@@ -422,7 +414,6 @@ def main():
     time.sleep(0.35)
     try:
         base_http = f"http://127.0.0.1:{http_port}"
-        # Create two distinct MCP sessions and verify isolation
         sids = []
         for idx in range(2):
             t0 = time.perf_counter()
@@ -467,13 +458,11 @@ def main():
                 res_txt = json.loads(body)["result"]["content"][0]["text"]
                 record("B_http_mcp", "http_tool_call", seed, st == 200 and json.loads(res_txt).get("ok") is True, ms, sid)
 
-        # Verify session_list + DELETE /mcp
         for idx, sid in enumerate(sids):
             t0 = time.perf_counter()
             st, _, body = http_req(f"{base_http}/mcp", method="DELETE", headers={"Mcp-Session-Id": sid})
             ms = (time.perf_counter() - t0) * 1000.0
             record("B_http_mcp", "http_delete_session", 25900 + idx, st == 200 and json.loads(body).get("ok") is True, ms, sid)
-        # Verify headed_info on HTTP server
         t0 = time.perf_counter()
         st, _, body = http_req(
             f"{base_http}/mcp", method="POST",
@@ -488,9 +477,6 @@ def main():
         srv_proc.terminate()
         srv_proc.wait(timeout=5)
 
-    # =========================================================================
-    # TRACK C: 50 CLI command runs (fetch, agent, integrate, doctor, bench, identity)
-    # =========================================================================
     print("Running Track C (50 CLI command runs)...")
     cli_cases = [
         ("fetch_md", [BIN, "fetch", f"http://127.0.0.1:{fixture_port}/sim/article_rich/30001", "--dump", "markdown"], lambda o: "Article 30001" in o),
@@ -512,19 +498,10 @@ def main():
         ok = res.returncode == 0 and check(res.stdout)
         record("C_cli", cat, 30000 + i, ok, ms, f"rc={res.returncode} len={len(res.stdout)}")
 
-    # =========================================================================
-    # TRACK D: 100 Native Full-Engine Verification Runs (100% pure-Blood native!)
-    #   - Real Native HTTPS/TLS fetch (pure Blood http.Client + tls)
-    #   - Real Native PNG screenshot rendering & zlib/IHDR validation
-    #   - Real Native Cookie Jar (set, get, save, clear, load, export_storage_state)
-    #   - Real Native JS Micro-VM (vars, dialogs auto-dismiss, scroll, document.cookie, hydration)
-    #   - Real Native Live Interaction (click+follow, type, fill, check, scroll, drag, tabs, network_log)
-    # =========================================================================
     print("Running Track D (100 native full-engine verification runs — 100% pure-Blood native)...")
     import struct, zlib
     nat_mcp = McpStdioClient(env={"BLOODX_MODE": "native"})
     try:
-        # D1: Real Native HTTPS/TLS fetches (5 runs, 100% pure-Blood native)
         for idx, https_url in enumerate([
             "https://example.com",
             "https://example.com/",
@@ -537,7 +514,6 @@ def main():
             ok = j.get("ok") is True and j.get("path") == "native" and j.get("status") == 200 and j.get("text_len", 0) > 50
             record("D_native_full", "native_https_tls", 40000 + idx, ok, ms, f"url={https_url} status={j.get('status')} len={j.get('text_len')}")
 
-        # D2: Real Native PNG Screenshot Rendering + Full PNG/IHDR/IDAT/zlib decode check (15 runs)
         for i in range(15):
             seed = 40100 + i
             u = f"http://127.0.0.1:{fixture_port}/sim/article_rich/{seed}"
@@ -550,7 +526,6 @@ def main():
                 raw_png = base64.b64decode(j["data"])
                 if raw_png[:8] == b"\x89PNG\r\n\x1a\n" and raw_png[12:16] == b"IHDR":
                     w, h = struct.unpack(">II", raw_png[16:24])
-                    # Locate IDAT chunk and verify zlib decompression succeeds!
                     idat_pos = raw_png.find(b"IDAT")
                     idat_len = struct.unpack(">I", raw_png[idat_pos-4:idat_pos])[0]
                     zdata = raw_png[idat_pos+4:idat_pos+4+idat_len]
@@ -559,7 +534,6 @@ def main():
                     detail = f"{w}x{h} png_bytes={len(raw_png)} raw={len(decomp)}"
             record("D_native_full", "native_png_screenshot", seed, png_ok, ms, detail)
 
-        # D3: Real Native Cookie Jar round-trip + persistence (20 runs)
         for i in range(20):
             seed = 40200 + i
             _, _ = nat_mcp.call_tool("clear_cookies", {})
@@ -575,7 +549,6 @@ def main():
             )
             record("D_native_full", "native_cookie_jar", seed, ok, ms1 + ms2 + ms3)
 
-        # D4: Real Native JS Micro-VM (vars, alert/confirm auto-dismiss, scroll, document.cookie, localStorage) (25 runs)
         for i in range(25):
             seed = 40300 + i
             _, _ = nat_mcp.call_tool("clear_devtools", {})
@@ -594,7 +567,6 @@ def main():
             )
             record("D_native_full", "native_js_dialogs_scroll", seed, ok, ms1 + ms2 + ms3)
 
-        # D5: Real Native Live Interaction (click+follow link, type, fill, check, drag, tabs, network_log) (35 runs)
         for i in range(35):
             seed = 40400 + i
             u = f"http://127.0.0.1:{fixture_port}/sim/table_and_forms/{seed}"
@@ -620,9 +592,6 @@ def main():
     finally:
         nat_mcp.close()
 
-    # =========================================================================
-    # TRACK E: 500 Native Micro-VM, Extraction, Diff, Router & Identity Stress Runs
-    # =========================================================================
     print("Running Track E (500 native stress & micro-VM simulations)...")
     mcp2 = McpStdioClient(env={"BLOODX_MODE": "native"})
     for i in range(500):
@@ -653,13 +622,11 @@ def main():
     mcp2.close()
     srv.shutdown()
 
-    # Save raw JSONL evidence
     jsonl_path = os.path.join(EVIDENCE_DIR, "simulation_runs.jsonl")
     with open(jsonl_path, "w") as f:
         for r in runs:
             f.write(json.dumps(r) + "\n")
 
-    # Compute summary distributions
     total = len(runs)
     passed = sum(1 for r in runs if r["ok"])
     failed = total - passed

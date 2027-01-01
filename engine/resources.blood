@@ -1,0 +1,797 @@
+namespace engine
+
+pub struct CapturedResource {
+    pub url: str,
+    pub rtype: str,
+    pub mime: str,
+    pub status: u64,
+    pub size_bytes: u64,
+    pub body: str,
+    pub is_base64: bool,
+    pub initiator: str,
+    pub timing_ms: i64,
+    pub cached: bool,
+    pub from_sw: bool,
+    pub headers_redacted: str,
+    pub method: str,
+    pub post_data: str,
+    pub server_ip: str,
+}
+
+pub struct ZipStoreEntry {
+    pub path: str,
+    pub data: Vec<u8>,
+}
+
+pub struct RewriteStats {
+    pub rewritten: u64,
+    pub skipped: u64,
+    pub external: u64,
+}
+
+fn res_json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    out.push_byte(34)
+    let b = std.bytes.of_str(s)
+    loop (i: u64 = 0) {
+        if i >= b.len() { break }
+        let c = b[i]
+        if c == 34 { out.push_str("\\\"") }
+        else if c == 92 { out.push_str("\\\\") }
+        else if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else if c < 32 { out.push_str("\\u0020") }
+        else { out.push_byte(c) }
+        continue(i + 1)
+    }
+    out.push_byte(34)
+    try { out.to_str()? } catch { _ => "\"\"" }
+}
+
+pub fn sha256_hex_bytes(data: [u8]) -> str {
+    let d = std.crypto.sha256(data)
+    let dv: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= 32 { break }
+        dv.push(d[i])
+        continue(i + 1)
+    }
+    bytes_to_hex(dv.view_of())
+}
+
+pub fn sha256_hex_str(s: str) -> str {
+    sha256_hex_bytes(std.bytes.of_str(s).view_of())
+}
+
+// 1) Classify resource into the 12 standard categories
+pub fn classify_resource_type(url: str, mime: str, dest_hint: str) -> str {
+    let u = ascii_lower(url.trim())
+    let m = ascii_lower(mime.trim())
+    let d = ascii_lower(dest_hint.trim())
+    if d == "document" || d == "stylesheet" || d == "script" || d == "image" || d == "font" || d == "media" || d == "xhr" || d == "fetch" || d == "websocket" || d == "wasm" || d == "json" || d == "sourcemap" {
+        return d
+    }
+    if u.starts_with("ws://") || u.starts_with("wss://") { return "websocket" }
+    let q = try { u.find("?")? } catch { _ => u.len() }
+    let path = u[0..q].clone()
+    if path.ends_with(".map") || m.contains("sourcemap") { return "sourcemap" }
+    if path.ends_with(".wasm") || m.contains("wasm") { return "wasm" }
+    if path.ends_with(".css") || m.contains("text/css") { return "stylesheet" }
+    if path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs") || m.contains("javascript") || m.contains("ecmascript") { return "script" }
+    if path.ends_with(".json") || m.contains("application/json") || m.contains("+json") { return "json" }
+    if path.ends_with(".png") || path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".gif") || path.ends_with(".webp") || path.ends_with(".svg") || path.ends_with(".ico") || path.ends_with(".avif") || m.starts_with("image/") { return "image" }
+    if path.ends_with(".woff") || path.ends_with(".woff2") || path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".eot") || m.starts_with("font/") || m.contains("font") { return "font" }
+    if path.ends_with(".mp4") || path.ends_with(".webm") || path.ends_with(".mp3") || path.ends_with(".ogg") || path.ends_with(".m3u8") || m.starts_with("video/") || m.starts_with("audio/") { return "media" }
+    if m.contains("text/html") || m.contains("xhtml") || path.ends_with(".html") || path.ends_with(".htm") { return "document" }
+    "other"
+}
+
+pub fn list_resources_json(items: Vec<CapturedResource>, type_filter: str, url_pattern: str, offset: u64, limit: u64) -> str {
+    let tf = ascii_lower(type_filter.trim())
+    let up = url_pattern.trim()
+    let seen: Vec<str> = []
+    let matched: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= items.len() { break }
+        let it = items[i]
+        let dup = false
+        loop (si: u64 = 0) {
+            if si >= seen.len() { break }
+            if seen[si] == it.url { dup = true; break }
+            continue(si + 1)
+        }
+        if dup { continue(i + 1) }
+        seen.push(it.url.clone())
+        if !tf.is_empty() && tf != "all" && it.rtype != tf { continue(i + 1) }
+        if !up.is_empty() {
+            let ok_m = if up.contains("*") { wildcard_match(up, it.url) } else { it.url.contains(up) }
+            if !ok_m { continue(i + 1) }
+        }
+        let row = "{\"url\":${res_json_quote(it.url)},\"type\":${res_json_quote(it.rtype)},\"mime\":${res_json_quote(it.mime)},\"status\":${std.text.show(it.status)},\"size\":${std.text.show(it.size_bytes)},\"initiator\":${res_json_quote(it.initiator)},\"timing_ms\":${std.text.show(it.timing_ms)},\"cached\":${if it.cached { "true" } else { "false" }},\"from_service_worker\":${if it.from_sw { "true" } else { "false" }}}"
+        matched.push(row)
+        continue(i + 1)
+    }
+    let total = matched.len()
+    let lim = if limit == 0 { 100 } else { limit }
+    let page: Vec<str> = []
+    loop (pi: u64 = offset) {
+        if pi >= total || page.len() >= lim { break }
+        page.push(matched[pi].clone())
+        continue(pi + 1)
+    }
+    "{\"ok\":true,\"total\":${std.text.show(total)},\"offset\":${std.text.show(offset)},\"limit\":${std.text.show(lim)},\"resources\":[${std.text.join(page, ",")}]}"
+}
+
+// 2) Path-traversal / Zip-slip guard + URL -> safe relative local path
+pub fn sanitize_rel_path(raw: str) -> str {
+    let norm = raw.replace("\\", "/")
+    let segs = norm.split("/")
+    let clean: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= segs.len() { break }
+        let s = segs[i].trim()
+        if s.is_empty() || s == "." || s == ".." { continue(i + 1) }
+        let b = std.bytes.of_str(s)
+        let out = std.bytes.Bytes.with_capacity(b.len())
+        loop (bi: u64 = 0) {
+            if bi >= b.len() { break }
+            let c = b[bi]
+            if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46 {
+                out.push_byte(c)
+            } else {
+                out.push_byte(95)
+            }
+            continue(bi + 1)
+        }
+        let seg_s = try { out.to_str()? } catch { _ => "_" }
+        if !seg_s.is_empty() && seg_s != "." && seg_s != ".." {
+            clean.push(seg_s)
+        }
+        continue(i + 1)
+    }
+    if clean.is_empty() { return "index.html" }
+    std.text.join(clean, "/")
+}
+
+fn ext_for_mime(mime: str) -> str {
+    let m = ascii_lower(mime)
+    if m.contains("html") { return ".html" }
+    if m.contains("css") { return ".css" }
+    if m.contains("javascript") || m.contains("ecmascript") { return ".js" }
+    if m.contains("json") { return ".json" }
+    if m.contains("png") { return ".png" }
+    if m.contains("jpeg") || m.contains("jpg") { return ".jpg" }
+    if m.contains("webp") { return ".webp" }
+    if m.contains("svg") { return ".svg" }
+    if m.contains("woff2") { return ".woff2" }
+    if m.contains("woff") { return ".woff" }
+    if m.contains("wasm") { return ".wasm" }
+    ".bin"
+}
+
+pub fn url_to_local_path(url: str, mime: str, existing: Vec<str>, idx: u64) -> str {
+    let u = url.trim()
+    let candidate = if u.starts_with("data:") {
+        "_inline/data_${std.text.show(idx)}${ext_for_mime(mime)}"
+    } else if u.starts_with("blob:") {
+        "_inline/blob_${std.text.show(idx)}${ext_for_mime(mime)}"
+    } else {
+        let p = parse_url(u)
+        let host = if p.host.is_empty() { "local" } else { p.host }
+        let qpos = try { p.path.find("?")? } catch { _ => p.path.len() }
+        let ppart = p.path[0..qpos].clone()
+        let qpart = if qpos + 1 < p.path.len() { p.path[qpos + 1..p.path.len()].clone() } else { "" }
+        let rel = if ppart.is_empty() || ppart == "/" {
+            "$host/index.html"
+        } else if ppart.ends_with("/") {
+            "$host${ppart}index.html"
+        } else {
+            "$host$ppart"
+        }
+        let safe = sanitize_rel_path(rel)
+        if !qpart.is_empty() {
+            let qh = sha256_12(qpart)
+            let dot = try { safe.rfind(".")? } catch { _ => safe.len() }
+            let slash = try { safe.rfind("/")? } catch { _ => 0 }
+            if dot < safe.len() && dot > slash {
+                "${safe[0..dot]}__q_${qh}${safe[dot..safe.len()]}"
+            } else {
+                "${safe}__q_${qh}${ext_for_mime(mime)}"
+            }
+        } else {
+            safe
+        }
+    }
+    let final_p = sanitize_rel_path(candidate)
+    // Collision dedup naming (_2, _3)
+    loop (n: u64 = 1) {
+        let try_p = if n == 1 {
+            final_p.clone()
+        } else {
+            let dot = try { final_p.rfind(".")? } catch { _ => final_p.len() }
+            let slash = try { final_p.rfind("/")? } catch { _ => 0 }
+            if dot < final_p.len() && dot > slash {
+                "${final_p[0..dot]}_${std.text.show(n)}${final_p[dot..final_p.len()]}"
+            } else {
+                "${final_p}_${std.text.show(n)}"
+            }
+        }
+        let taken = false
+        loop (ei: u64 = 0) {
+            if ei >= existing.len() { break }
+            if existing[ei] == try_p { taken = true; break }
+            continue(ei + 1)
+        }
+        if !taken { return try_p }
+        continue(n + 1)
+    }
+    final_p
+}
+
+// 3) Pure-Blood PKZIP STORE writer reusing crc32_ieee from engine/render.blood
+fn push_u16_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+}
+
+pub fn build_store_zip(entries: Vec<ZipStoreEntry>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let cd: Vec<u8> = []
+    let count: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= entries.len() { break }
+        let safe_name = sanitize_rel_path(entries[i].path)
+        let name_b = std.bytes.of_str(safe_name)
+        let data = entries[i].data
+        let crc = crc32_ieee(data.view_of()).to_u64()
+        let off = out.len()
+        // Local file header (PK\x03\x04)
+        push_u32_le(mut out, 0x04034B50)
+        push_u16_le(mut out, 20)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0) // method 0 = STORE
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0x5E21)
+        push_u32_le(mut out, crc)
+        push_u32_le(mut out, data.len())
+        push_u32_le(mut out, data.len())
+        push_u16_le(mut out, name_b.len())
+        push_u16_le(mut out, 0)
+        loop (ni: u64 = 0) { if ni >= name_b.len() { break }; out.push(name_b[ni]); continue(ni + 1) }
+        loop (di: u64 = 0) { if di >= data.len() { break }; out.push(data[di]); continue(di + 1) }
+        // Central directory header (PK\x01\x02)
+        push_u32_le(mut cd, 0x02014B50)
+        push_u16_le(mut cd, (3 << 8) | 20)
+        push_u16_le(mut cd, 20)
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0x5E21)
+        push_u32_le(mut cd, crc)
+        push_u32_le(mut cd, data.len())
+        push_u32_le(mut cd, data.len())
+        push_u16_le(mut cd, name_b.len())
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0)
+        push_u16_le(mut cd, 0)
+        push_u32_le(mut cd, 0x81A40000) // 0644 regular file
+        push_u32_le(mut cd, off)
+        loop (ni: u64 = 0) { if ni >= name_b.len() { break }; cd.push(name_b[ni]); continue(ni + 1) }
+        count = count + 1
+        continue(i + 1)
+    }
+    let cd_off = out.len()
+    loop (ci: u64 = 0) { if ci >= cd.len() { break }; out.push(cd[ci]); continue(ci + 1) }
+    // EOCD (PK\x05\x06)
+    push_u32_le(mut out, 0x06054B50)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, count)
+    push_u16_le(mut out, count)
+    push_u32_le(mut out, cd.len())
+    push_u32_le(mut out, cd_off)
+    push_u16_le(mut out, 0)
+    out
+}
+
+// 4) Deterministic, idempotent beautifier for JSON / CSS / HTML / JS
+fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    let d = if depth > 16 { 16 } else { depth }
+    loop (i: u64 = 0) {
+        if i >= d { break }
+        out.push_str("  ")
+        continue(i + 1)
+    }
+}
+
+pub fn beautify_content(content: str, kind: str) -> str {
+    let k = ascii_lower(kind.trim())
+    let b = std.bytes.of_str(content)
+    if b.len() == 0 || b.len() > 524288 { return content.clone() }
+    if k == "json" {
+        let out = std.bytes.Bytes.with_capacity(b.len() + 64)
+        let depth: u64 = 0
+        let in_str = false
+        let esc = false
+        loop (i: u64 = 0) {
+            if i >= b.len() { break }
+            let c = b[i]
+            if in_str {
+                out.push_byte(c)
+                if esc { esc = false }
+                else if c == 92 { esc = true }
+                else if c == 34 { in_str = false }
+                continue(i + 1)
+            }
+            if c == 32 || c == 9 || c == 10 || c == 13 { continue(i + 1) }
+            if c == 34 {
+                in_str = true
+                out.push_byte(c)
+            } else if c == 123 || c == 91 {
+                out.push_byte(c)
+                depth = depth + 1
+                out.push_byte(10)
+                push_indent(mut out, depth)
+            } else if c == 125 || c == 93 {
+                if depth > 0 { depth = depth - 1 }
+                out.push_byte(10)
+                push_indent(mut out, depth)
+                out.push_byte(c)
+            } else if c == 44 {
+                out.push_byte(c)
+                out.push_byte(10)
+                push_indent(mut out, depth)
+            } else if c == 58 {
+                out.push_str(": ")
+            } else {
+                out.push_byte(c)
+            }
+            continue(i + 1)
+        }
+        return try { out.to_str()? } catch { _ => content.clone() }
+    }
+    if k == "css" || k == "stylesheet" {
+        let out = std.bytes.Bytes.with_capacity(b.len() + 64)
+        let depth: u64 = 0
+        let quote: u8 = 0
+        let at_line_start = true
+        loop (i: u64 = 0) {
+            if i >= b.len() { break }
+            let c = b[i]
+            if quote != 0 {
+                out.push_byte(c)
+                if c == quote { quote = 0 }
+                continue(i + 1)
+            }
+            if c == 34 || c == 39 {
+                if at_line_start { push_indent(mut out, depth); at_line_start = false }
+                quote = c
+                out.push_byte(c)
+            } else if c == 123 {
+                if out.len() > 0 && out.byte(out.len() - 1) == 32 { out.push_str("{\n") } else { out.push_str(" {\n") }
+                depth = depth + 1
+                at_line_start = true
+            } else if c == 125 {
+                if depth > 0 { depth = depth - 1 }
+                if !at_line_start { out.push_byte(10) }
+                push_indent(mut out, depth)
+                out.push_str("}\n")
+                at_line_start = true
+            } else if c == 59 {
+                out.push_str(";\n")
+                at_line_start = true
+            } else if c == 10 || c == 13 || c == 9 {
+                let _ = at_line_start
+            } else if c == 32 {
+                if !at_line_start { out.push_byte(32) }
+            } else {
+                if at_line_start { push_indent(mut out, depth); at_line_start = false }
+                out.push_byte(c)
+            }
+            continue(i + 1)
+        }
+        return try { out.to_str()? } catch { _ => content.clone() }
+    }
+    if k == "html" || k == "document" {
+        let out = std.bytes.Bytes.with_capacity(b.len() + 64)
+        loop (i: u64 = 0) {
+            if i >= b.len() { break }
+            let c = b[i]
+            out.push_byte(c)
+            if c == 62 && i + 1 < b.len() && b[i + 1] == 60 {
+                out.push_byte(10)
+            }
+            continue(i + 1)
+        }
+        return try { out.to_str()? } catch { _ => content.clone() }
+    }
+    if k == "js" || k == "script" {
+        let out = std.bytes.Bytes.with_capacity(b.len() + 64)
+        let depth: u64 = 0
+        let paren: u64 = 0
+        let quote: u8 = 0
+        let esc = false
+        let at_line_start = true
+        loop (i: u64 = 0) {
+            if i >= b.len() { break }
+            let c = b[i]
+            if quote != 0 {
+                out.push_byte(c)
+                if esc { esc = false }
+                else if c == 92 { esc = true }
+                else if c == quote { quote = 0 }
+                continue(i + 1)
+            }
+            if c == 34 || c == 39 || c == 96 {
+                if at_line_start { push_indent(mut out, depth); at_line_start = false }
+                quote = c
+                out.push_byte(c)
+            } else if c == 40 {
+                if at_line_start { push_indent(mut out, depth); at_line_start = false }
+                paren = paren + 1
+                out.push_byte(c)
+            } else if c == 41 {
+                if paren > 0 { paren = paren - 1 }
+                out.push_byte(c)
+            } else if c == 123 && paren == 0 {
+                if out.len() > 0 && out.byte(out.len() - 1) == 32 { out.push_str("{\n") } else { out.push_str(" {\n") }
+                depth = depth + 1
+                at_line_start = true
+            } else if c == 125 && paren == 0 {
+                if depth > 0 { depth = depth - 1 }
+                if !at_line_start { out.push_byte(10) }
+                push_indent(mut out, depth)
+                out.push_str("}\n")
+                at_line_start = true
+            } else if c == 59 && paren == 0 {
+                out.push_str(";\n")
+                at_line_start = true
+            } else if c == 10 || c == 13 || c == 9 {
+                let _ = at_line_start
+            } else if c == 32 {
+                if !at_line_start { out.push_byte(32) }
+            } else {
+                if at_line_start { push_indent(mut out, depth); at_line_start = false }
+                out.push_byte(c)
+            }
+            continue(i + 1)
+        }
+        return try { out.to_str()? } catch { _ => content.clone() }
+    }
+    content.clone()
+}
+
+// 5) Offline Link Rewriter (HTML href/src/srcset, CSS url()/@import, JS import)
+pub fn rel_path_between(from_file: str, to_file: str) -> str {
+    let fparts = from_file.split("/")
+    let tparts = to_file.split("/")
+    let fdir_len = if fparts.len() > 0 { fparts.len() - 1 } else { 0 }
+    let common: u64 = 0
+    loop () {
+        if common >= fdir_len || common >= tparts.len() { break }
+        if fparts[common] != tparts[common] { break }
+        common = common + 1
+        continue
+    }
+    let out: Vec<str> = []
+    loop (u: u64 = common) {
+        if u >= fdir_len { break }
+        out.push("..")
+        continue(u + 1)
+    }
+    loop (d: u64 = common) {
+        if d >= tparts.len() { break }
+        out.push(tparts[d].clone())
+        continue(d + 1)
+    }
+    if out.is_empty() { return "./" }
+    std.text.join(out, "/")
+}
+
+fn is_skippable_ref(raw: str) -> bool {
+    let l = ascii_lower(raw.trim())
+    l.is_empty() || l.starts_with("#") || l.starts_with("data:") || l.starts_with("blob:") || l.starts_with("mailto:") || l.starts_with("javascript:") || l.starts_with("tel:")
+}
+
+fn lookup_mapped_local(abs_url: str, urls: Vec<str>, locals: Vec<str>) -> str {
+    loop (i: u64 = 0) {
+        if i >= urls.len() || i >= locals.len() { break }
+        if urls[i] == abs_url { return locals[i].clone() }
+        continue(i + 1)
+    }
+    ""
+}
+
+pub fn rewrite_links(
+    content: str,
+    kind: str,
+    page_url: str,
+    base_href: str,
+    from_local: str,
+    urls: Vec<str>,
+    locals: Vec<str>,
+) -> (str, RewriteStats) {
+    let eff_base = if !base_href.trim().is_empty() { resolve_url(page_url, base_href.trim()) } else { page_url }
+    let k = ascii_lower(kind.trim())
+    let stats = RewriteStats { rewritten: 0, skipped: 0, external: 0 }
+    let work = content.clone()
+
+    if k == "html" || k == "document" {
+        let attrs: Vec<str> = ["href=\"", "src=\"", "href='", "src='"]
+        loop (ai: u64 = 0) {
+            if ai >= attrs.len() { break }
+            let pat = attrs[ai]
+            let qch = if pat.ends_with("\"") { "\"" } else { "'" }
+            let out = std.bytes.Bytes.with_capacity(work.len() + 64)
+            let pos: u64 = 0
+            loop () {
+                if pos >= work.len() { break }
+                let idx = try { work[pos..work.len()].find(pat)? } catch { _ => work.len() }
+                if idx >= work.len() {
+                    out.push_str(work[pos..work.len()])
+                    break
+                }
+                let val_start = pos + idx + pat.len()
+                out.push_str(work[pos..val_start])
+                let val_end_rel = try { work[val_start..work.len()].find(qch)? } catch { _ => work.len() }
+                if val_end_rel >= work.len() {
+                    out.push_str(work[val_start..work.len()])
+                    break
+                }
+                let raw_ref = work[val_start..val_start + val_end_rel].clone()
+                if is_skippable_ref(raw_ref) {
+                    stats.skipped = stats.skipped + 1
+                    out.push_str(raw_ref)
+                } else {
+                    let abs_u = resolve_url(eff_base, raw_ref)
+                    let mapped = lookup_mapped_local(abs_u, urls, locals)
+                    if !mapped.is_empty() {
+                        stats.rewritten = stats.rewritten + 1
+                        out.push_str(rel_path_between(from_local, mapped))
+                    } else {
+                        stats.external = stats.external + 1
+                        out.push_str(raw_ref)
+                    }
+                }
+                out.push_str(qch)
+                pos = val_start + val_end_rel + 1
+                continue
+            }
+            work = try { out.to_str()? } catch { _ => work }
+            continue(ai + 1)
+        }
+        return (work, stats)
+    }
+    if k == "css" || k == "stylesheet" {
+        let out = std.bytes.Bytes.with_capacity(work.len() + 64)
+        let pos: u64 = 0
+        loop () {
+            if pos >= work.len() { break }
+            let idx = try { work[pos..work.len()].find("url(")? } catch { _ => work.len() }
+            if idx >= work.len() {
+                out.push_str(work[pos..work.len()])
+                break
+            }
+            let val_start = pos + idx + 4
+            out.push_str(work[pos..val_start])
+            let end_rel = try { work[val_start..work.len()].find(")")? } catch { _ => work.len() }
+            if end_rel >= work.len() {
+                out.push_str(work[val_start..work.len()])
+                break
+            }
+            let inner = work[val_start..val_start + end_rel].trim().replace("\"", "").replace("'", "")
+            if is_skippable_ref(inner) {
+                stats.skipped = stats.skipped + 1
+                out.push_str(work[val_start..val_start + end_rel])
+            } else {
+                let abs_u = resolve_url(eff_base, inner)
+                let mapped = lookup_mapped_local(abs_u, urls, locals)
+                if !mapped.is_empty() {
+                    stats.rewritten = stats.rewritten + 1
+                    out.push_str("\"${rel_path_between(from_local, mapped)}\"")
+                } else {
+                    stats.external = stats.external + 1
+                    out.push_str(work[val_start..val_start + end_rel])
+                }
+            }
+            out.push_str(")")
+            pos = val_start + end_rel + 1
+            continue
+        }
+        work = try { out.to_str()? } catch { _ => work }
+        return (work, stats)
+    }
+    (work, stats)
+}
+
+// 6) Sourcemap discovery, validation & sourcesContent extraction
+pub fn extract_sourcemap_url(body: str, header_val: str) -> str {
+    let h = header_val.trim()
+    if !h.is_empty() { return h }
+    let markers: Vec<str> = ["//# sourceMappingURL=", "/*# sourceMappingURL=", "//@ sourceMappingURL="]
+    loop (mi: u64 = 0) {
+        if mi >= markers.len() { break }
+        let mk = markers[mi]
+        let pos = try { body.rfind(mk)? } catch { _ => body.len() }
+        if pos < body.len() {
+            let tail = body[pos + mk.len()..body.len()].clone()
+            let nl = try { tail.find("\n")? } catch { _ => tail.len() }
+            let line = tail[0..nl].trim()
+            let end_c = try { line.find("*/")? } catch { _ => line.len() }
+            return line[0..end_c].trim().clone()
+        }
+        continue(mi + 1)
+    }
+    ""
+}
+
+pub fn parse_sourcemap_sources(map_json: str) -> (bool, Vec<str>, Vec<str>) {
+    let trimmed = map_json.trim()
+    if !trimmed.starts_with("{") || !trimmed.contains("\"version\"") || !trimmed.contains("\"sources\"") {
+        return (false, [], [])
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(trimmed))
+    let ver = try { cur.field("version")?.as_i64()? } catch { _ => 0 }
+    if ver != 3 { return (false, [], []) }
+    let srcs: Vec<str> = []
+    let contents: Vec<str> = []
+    let s_cur = try { cur.field("sources")? } catch { _ => return (false, [], []) }
+    loop (i: u64 = 0) {
+        if i >= 64 { break }
+        let sv = try { s_cur.index(i)?.as_str()? } catch { _ => break }
+        if !sv.is_empty() { srcs.push(sanitize_rel_path(sv)) }
+        continue(i + 1)
+    }
+    let has_sc = try { let _ = cur.field("sourcesContent")?; true } catch { _ => false }
+    if has_sc {
+        let sc_cur = try { cur.field("sourcesContent")? } catch { _ => return (true, srcs, contents) }
+        loop (i: u64 = 0) {
+            if i >= 64 { break }
+            let cv = try { sc_cur.index(i)?.as_str()? } catch { _ => break }
+            contents.push(cv)
+            continue(i + 1)
+        }
+    }
+    (true, srcs, contents)
+}
+
+// 7) Header redaction + HAR 1.2 export (real measured timings, -1 when unknown — NEVER fabricated)
+pub fn redact_headers_json(raw_headers: Vec<str>) -> str {
+    let items: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= raw_headers.len() { break }
+        let line = raw_headers[i].trim()
+        let col = try { line.find(":")? } catch { _ => line.len() }
+        if col < line.len() {
+            let k = line[0..col].trim()
+            let kl = ascii_lower(k)
+            let v = if kl == "authorization" || kl == "cookie" || kl == "set-cookie" || kl == "proxy-authorization" || kl == "x-api-key" {
+                "[REDACTED]"
+            } else {
+                line[col + 1..line.len()].trim()
+            }
+            items.push("{\"name\":${res_json_quote(k)},\"value\":${res_json_quote(v)}}")
+        }
+        continue(i + 1)
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+fn parse_query_params_json(url: str) -> str {
+    let q = try { url.find("?")? } catch { _ => url.len() }
+    if q + 1 >= url.len() { return "[]" }
+    let qs = url[q + 1..url.len()].clone()
+    let parts = qs.split("&")
+    let out: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let p = parts[i]
+        if !p.is_empty() {
+            let eq = try { p.find("=")? } catch { _ => p.len() }
+            let k = p[0..eq].clone()
+            let v = if eq + 1 <= p.len() { p[eq + 1..p.len()].clone() } else { "" }
+            out.push("{\"name\":${res_json_quote(k)},\"value\":${res_json_quote(v)}}")
+        }
+        continue(i + 1)
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn res_pad2(n: i64) -> str {
+    if n < 10 { "0${std.text.show(n)}" } else { std.text.show(n) }
+}
+pub fn epoch_sec_to_iso8601(sec: i64) -> str {
+    if sec <= 0 { return "1970-01-01T00:00:00.000Z" }
+    let z = (sec / 86400) + 719468
+    let rem = sec % 86400
+    let hh = rem / 3600
+    let mm = (rem % 3600) / 60
+    let ss = rem % 60
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y0 = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = if m <= 2 { y0 + 1 } else { y0 }
+    "${std.text.show(y)}-${res_pad2(m)}-${res_pad2(d)}T${res_pad2(hh)}:${res_pad2(mm)}:${res_pad2(ss)}.000Z"
+}
+pub fn build_har_1_2(page_url: str, page_title: str, items: Vec<CapturedResource>, include_bodies: bool) -> str {
+    build_har_1_2_at(page_url, page_title, items, include_bodies, "1970-01-01T00:00:00.000Z")
+}
+pub fn build_har_1_2_at(page_url: str, page_title: str, items: Vec<CapturedResource>, include_bodies: bool, started_iso: str) -> str {
+    let ts = if started_iso.is_empty() { "1970-01-01T00:00:00.000Z" } else { started_iso }
+    let entries: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= items.len() { break }
+        let it = items[i]
+        let meth = if it.method.is_empty() { "GET" } else { it.method }
+        let wait_ms = if it.timing_ms >= 0 { it.timing_ms } else { -1 }
+        let total_ms = if it.timing_ms >= 0 { it.timing_ms } else { 0 }
+        let hdrs = if it.headers_redacted.starts_with("[") { it.headers_redacted } else { "[]" }
+        let body_text = if include_bodies { it.body } else { "" }
+        let enc_field = if include_bodies && it.is_base64 { ",\"encoding\":\"base64\"" } else { "" }
+        let post_field = if !it.post_data.is_empty() { ",\"postData\":{\"mimeType\":\"application/x-www-form-urlencoded\",\"text\":${res_json_quote(it.post_data)}}" } else { "" }
+        let ip_field = if !it.server_ip.is_empty() { ",\"serverIPAddress\":${res_json_quote(it.server_ip)}" } else { "" }
+        let entry = "{\"pageref\":\"page_1\",\"startedDateTime\":${res_json_quote(ts)},\"time\":${std.text.show(total_ms)},\"request\":{\"method\":${res_json_quote(meth)},\"url\":${res_json_quote(it.url)},\"httpVersion\":\"HTTP/2\",\"cookies\":[],\"headers\":[],\"queryString\":${parse_query_params_json(it.url)}$post_field,\"headersSize\":-1,\"bodySize\":${std.text.show(it.post_data.len())}},\"response\":{\"status\":${std.text.show(it.status)},\"statusText\":\"\",\"httpVersion\":\"HTTP/2\",\"cookies\":[],\"headers\":$hdrs,\"content\":{\"size\":${std.text.show(it.size_bytes)},\"compression\":0,\"mimeType\":${res_json_quote(it.mime)},\"text\":${res_json_quote(body_text)}$enc_field},\"redirectURL\":\"\",\"headersSize\":-1,\"bodySize\":${std.text.show(it.size_bytes)}},\"cache\":{},\"timings\":{\"blocked\":-1,\"dns\":-1,\"connect\":-1,\"ssl\":-1,\"send\":-1,\"wait\":${std.text.show(wait_ms)},\"receive\":-1}$ip_field,\"connection\":\"\"}"
+        entries.push(entry)
+        continue(i + 1)
+    }
+    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"BloodX\",\"version\":\"0.91.0\"},\"pages\":[{\"startedDateTime\":${res_json_quote(ts)},\"id\":\"page_1\",\"title\":${res_json_quote(page_title)},\"pageTimings\":{\"onContentLoad\":-1,\"onLoad\":-1}}],\"entries\":[${std.text.join(entries, ",")}]}}"
+}
+
+test "resources v0.86: classify, zip-slip guard, store zip, beautify idempotence, link rewrite, sourcemap, HAR 1.2" {
+    assert classify_resource_type("https://ex.com/app.js.map", "", "") == "sourcemap"
+    assert classify_resource_type("https://ex.com/a.wasm", "", "") == "wasm"
+    assert classify_resource_type("wss://ex.com/ws", "", "") == "websocket"
+    assert sanitize_rel_path("../../etc/passwd") == "etc/passwd"
+    assert !sanitize_rel_path("..\\..\\win\\sys").contains("..")
+    let p1 = url_to_local_path("https://example.com/app.js?v=1", "application/javascript", [], 0)
+    assert p1.starts_with("example.com/app__q_") && p1.ends_with(".js")
+    let p2 = url_to_local_path("https://example.com/app.js?v=1", "application/javascript", [p1.clone()], 1)
+    assert p2 != p1 && p2.contains("_2.js")
+    // STORE ZIP magic PK\x03\x04
+    let zb = build_store_zip([ZipStoreEntry { path: "index.html", data: [60, 104, 49, 62] }])
+    assert zb.len() > 60 && zb[0] == 80 && zb[1] == 75 && zb[2] == 3 && zb[3] == 4
+    // Beautify idempotence
+    let j1 = beautify_content("{\"a\":1,\"b\":[2,3]}", "json")
+    assert j1 == beautify_content(j1, "json")
+    let c1 = beautify_content("body{color:red;margin:0}", "css")
+    assert c1 == beautify_content(c1, "css")
+    let h1 = beautify_content("<div><p>hi</p></div>", "html")
+    assert h1 == beautify_content(h1, "html")
+    // Link rewrite + base href + skippable refs
+    let (rw, st) = rewrite_links(
+        "<a href=\"#top\">t</a><a href=\"mailto:a@b\">m</a><link href=\"/s.css\"><img src=\"https://ext.com/x.png\">",
+        "html", "https://example.com/dir/page.html", "", "example.com/dir/page.html",
+        ["https://example.com/s.css"], ["example.com/s.css"]
+    )
+    assert st.rewritten == 1 && st.skipped == 2 && st.external == 1 && rw.contains("../s.css")
+    // Sourcemap discovery + parse + invalid non-fatal
+    assert extract_sourcemap_url("var x=1;\n//# sourceMappingURL=app.js.map\n", "") == "app.js.map"
+    let (ok_m, srcs, cnts) = parse_sourcemap_sources("{\"version\":3,\"sources\":[\"../src/a.js\"],\"sourcesContent\":[\"const a=1;\"]}")
+    assert ok_m && srcs.len() == 1 && srcs[0] == "src/a.js" && cnts.len() == 1
+    let (bad_m, _, _) = parse_sourcemap_sources("not json")
+    assert !bad_m
+    // HAR 1.2 + redaction + unknown -1 timings
+    let rh = redact_headers_json(["Authorization: Bearer secret", "Content-Type: text/html", "Set-Cookie: sid=123"])
+    assert rh.contains("[REDACTED]") && !rh.contains("secret") && !rh.contains("sid=123")
+    let har = build_har_1_2("https://example.com/", "Ex", [CapturedResource {
+        url: "https://example.com/", rtype: "document", mime: "text/html", status: 200,
+        size_bytes: 12, body: "<h1>Hi</h1>", is_base64: false, initiator: "navigation",
+        timing_ms: 42, cached: false, from_sw: false, headers_redacted: rh,
+        method: "GET", post_data: "", server_ip: ""
+    }], true)
+    assert har.contains("\"version\":\"1.2\"") && har.contains("\"wait\":42") && har.contains("\"dns\":-1")
+}

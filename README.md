@@ -24,7 +24,7 @@ gzip/DEFLATE, HTML5 DOM, JS engine (closures, Promise, async/await, ES modules, 
 rasterization, composited PNG screenshots, RFC 6265 cookie jar, and live DOM
 interaction), a
 100% pure-Blood native controller (zero external browser), and an MCP
-server with 83 tools over stdio or multi-session HTTP.
+server with 87 tools over stdio or multi-session HTTP.
 
 - **Standalone 100% pure-Blood engine:** ~9.8 MB Linux x86-64 binary, ~4.5 MB idle memory (`PSS`), zero external browser required for HTTPS/HTTP2/gzip fetching, V8-in-Blood JS execution, extraction, native WebGL/PNG screenshots, cookies, or interaction.
 - **Fast native execution:** `35/1/4` class across the 40-site suite on `moli-1` (v0.82.0 live, zero environment variables: jitless median 326/313 ms raw with gnu.org/ProductHunt flake proven on both versions same-hour, spot `35/1/4` median 372 ms, Maglev median 286 ms); `bench9 dom` 1,700/1,700 µs jitless/Maglev; `bench33` 31/33 jitless / 32/33 Maglev sink-equal; Wiki20 20/20 (`44.9 MB` final PSS on `moli-1`); local extraction of 12,000 rows in 4 ms on `moli-1`.
@@ -133,7 +133,7 @@ Or add stdio MCP manually:
 
 ### Tools
 
-83 tools, grouped by job:
+87 tools, grouped by job:
 
 **Navigation** — `goto`, `smart_goto`, `back`, `forward`, `reload`,
 `tabs`, `new_tab`, `close_tab`, `switch_tab`, `set_tab_freeze_policy`, `freeze_tab`, `unfreeze_tab`, `pin_tab`, `unpin_tab`, `switch_engine`, `wait`,
@@ -266,15 +266,15 @@ Measured on Linux x86-64 (100% pure-Blood native engine):
 
 | Metric | Value |
 | --- | --- |
-| Binary | 9,890,200 B (~9.9 MB, v0.82.0 `moli-1` release) |
-| Idle RAM (PSS) | 4,636–4,752 KB jitless / 4,639–4,795 KB Maglev (~4.7 MB, `moli-1` v0.82.0) zero-env `doctor`; 4 ms 12k-row `bench`; Wiki20 49.4/49.1 MB tab20, 44.89/44.05 MB final (`moli-1` v0.82.0); 40-site suite-end ~22.2–22.4 MB (`moli-1` v0.82.0); 100 tabs 10.69 MB PSS, 6 resident / 94 frozen (lightpanda-1 v0.82.0) |
+| Binary | 10,398,104 B (~10.4 MB, v0.91.0 `moli-1` release) |
+| Idle RAM (PSS) | 4,437–4,666 KB jitless / 4,606–4,785 KB Maglev (~4.6 MB, `moli-1` v0.91.0) zero-env `doctor`; Wiki20 20/20, ~61 MB final PSS (`moli-1` v0.91.0); 40-site suite ~22.6–23.1 MB; 100 tabs 10.53 MB PSS, 6 resident / 94 frozen (lightpanda-1 v0.91.0) |
 | MCP tools | 83 (100% pure-Blood native, zero CDP) |
-| Native 40-site suite (`moli-1` v0.82.0 live, zero env vars) | Like-for-like `35/1/4` class; jitless raw `34/1/5` median `326/313 ms` (gnu.org flake, proven on v0.81 same hour), spot rerun `35/1/4` median `372 ms`; opt-in Maglev raw `33/1/6` median `286 ms` (gnu.org + ProductHunt flake, both versions same hour) |
-| Google Search (`moli-1` v0.82.0 live) | Jitless form `2/3` + Enter SERP, same-profile repeat `3/4` SERP; Maglev direct `1/3` SERP; direct jitless `0/3`, warm `0/1` both modes vs stock Moli `6/6` SERP interleaved same IP — stable fresh 3/3 not met |
-| CreepJS (`moli-1` v0.82.0 live) | **36,824–36,828 chars** both modes (`0/0/0`) |
+| Native 40-site suite (`moli-1` v0.91.0 live, zero env vars) | `35/1/4` native=40 ×3; jitless median `453/382 ms`, Maglev median `356 ms`, p95 ~5.1 s |
+| Google Search (`moli-1` v0.91.0 live) | Fresh direct/form/warm `0` both modes; Maglev same-profile repeat `4/4` SERP, jitless repeat `0/4`; stock Moli `6/6` SERP interleaved same IP — stable fresh 3/3 not met |
+| CreepJS (`moli-1` v0.91.0 live) | **36,937–36,939 chars** both modes (`0/0/0`) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) + 1-RTT 2–8-stream pooled H2 multiplexing |
 | DOM & Selector Performance (`moli-1` v0.82.0 live) | `bench9 dom` `1,700/1,700 µs` jitless/Maglev; `bench33` `31/33` jitless / `32/33` Maglev sink-equal (`S3/R3` timeouts) |
-| Tests (v0.82.0 live) | `83/83` Blood unit + `976/976` integration + 83/83 MCP + 10/10 agentic + headless/headed + static 127 + `v0.15–v0.82` (`67` files) regression suites (0 failed) |
+| Tests (v0.91.0 live) | `86/86` Blood unit + `976/976` integration + 87/87 MCP + 10/10 agentic + headless/headed + static 133 + regressions `76/76` (moli-1), vendor `77/77` (obscura-1/cloakbrowser-1) |
 
 ## Current limits
 
@@ -351,7 +351,7 @@ BloodX defaults to `--jitless` (`js_jit: "off"`) to minimize JIT attack surface 
 
 - **Precedence**: `CLI (--js-jit=maglev|off | --no-js-jit) > env (BLOODX_JS_JIT=maglev|off, alias BLOODX_V8_JIT=1) > config ({"js_jit":"maglev"}) > default (off)`.
 - **Crash Isolation & Fork-Probe Budget Credit (v0.62.0)**: When `--js-jit=maglev` is enabled, each page/eval probes Maglev in a CoW `fork()`/`waitpid()` child. If `v8-blood` Maglev hits an internal compiler trap (e.g., YouTube dynamic bundles), the parent process never crashes, automatically falls back to `--jitless` for that page/context, leaves other tabs unaffected, and surfaces `js_jit_fallbacks` + `last_jit_fallback` in `doctor`/`health`.
-- **MCP**: `switch_engine` accepts optional `{"js_jit":"maglev"|"off"}` (83 tools unchanged); `doctor` and `health` report `js_jit`, `js_jit_wx: true`, `js_jit_fallbacks`, and `last_jit_fallback`.
+- **MCP**: `switch_engine` accepts optional `{"js_jit":"maglev"|"off"}` (87 tools); `doctor` and `health` report `js_jit`, `js_jit_wx: true`, `js_jit_fallbacks`, and `last_jit_fallback`.
 - **Example**: `bloodx fetch https://example.com --js-jit=maglev` or `BLOODX_JS_JIT=maglev bloodx mcp`.
 
 Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_regressions.py`, µs):
@@ -370,7 +370,7 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 
 ## Installer & WSL2 Notes
 
-- **Installer flags**: `sh install.sh --version` prints the installer version (`0.82.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
+- **Installer flags**: `sh install.sh --version` prints the installer version (`0.91.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
 - **WSL2 MCP stdio**: On Windows via WSL2, point your Windows MCP host at `wsl.exe -e /home/<user>/.local/bin/bloodx mcp` (or run `bloodx mcp-http --port 3123` inside WSL2 and connect over `http://127.0.0.1:3123/mcp`).
 
 ## Testing
@@ -387,6 +387,7 @@ MIT
 
 ## Recent Releases (v0.61–v0.82)
 
+- **v0.91.0**: Native CDP/WebDriver/BiDi/PDF/resources/HAR/emulation (87 MCP tools), bootstrap rawtext fix, 2-CDN-host capture; suite `35/1/4`, CreepJS `0/0/0`, lanes A 33/0/0, B 35/13/2, C 21/7/10 zero functional FAILs.
 - **v0.82.0**: Unified `fire_pagehide_and_flush` (visibilitychange+pagehide dispatch, event-loop drain, beacon flush) on navigation/js_hop/form/click paths, unconditional `flush_pending_beacons`, opt-in `BLOODX_WARMUP=1` full-navigation warmup (default off); all 67 shipped regression suites green, closed-issue lanes A 33/0/0, B 32/10/8, C 21/7/10 (zero functional FAILs), jitless Google form 2/3+Enter SERP and same-profile repeat 3/4 SERP.
 - **v0.81.0**: Cookie `Expires`/`Max-Age` epoch pruning (RFC 6265 §5.3, 2027 rollover), beacon drain bound raised to 8 requests/2200 ms with `flush_pending_beacons` on navigation; all 66 shipped regression suites green, closed-issue lanes A 33/0/0, B 32/10/8, C 21/7/10 (zero functional FAILs), jitless Google same-profile repeat 2/4 SERP.
 - **v0.80.0**: Tests/guards-only respin chain (v0.77–v0.80) on the v0.76 product: boundary-safe UTF-8 slice audit (Wikipedia TLS-article crash fixed), version-agnostic derived-count regression guards, and a py_compile+AST meta-guard rejecting stray f-string/conversion artifacts; all 65 shipped regression suites green, closed-issue lanes A 33/0/0, B 32/10/8, C 21/7/10 (zero functional FAILs).

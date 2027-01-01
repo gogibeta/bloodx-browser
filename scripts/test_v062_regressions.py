@@ -16,94 +16,94 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin" / "bloodx"
 def clean_env(extra=None):
-  env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODX_")}
-  if extra:
-    env.update(extra)
-  return env
+ env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODX_")}
+ if extra:
+  env.update(extra)
+ return env
 def decode_png_rgb_samples(b64_data):
-  raw = base64.b64decode(b64_data)
-  assert raw[:8] == b"\x89PNG\r\n\x1a\n", "invalid PNG header"
-  pos = 8
-  w = h = 0
-  idat = bytearray()
-  while pos < len(raw):
-    ln = struct.unpack(">I", raw[pos:pos + 4])[0]
-    ct = raw[pos + 4:pos + 8]
-    data = raw[pos + 8:pos + 8 + ln]
-    if ct == b"IHDR":
-      w, h = struct.unpack(">II", data[:8])
-    elif ct == b"IDAT":
-      idat.extend(data)
-    pos += 12 + ln
-  dec = zlib.decompress(bytes(idat))
-  stride = 1 + w * 3
-  pixels = []
-  for y in range(0, h, max(1, h // 20)):
-    row = dec[y * stride + 1:y * stride + 1 + w * 3]
-    for x in range(0, w, max(1, w // 20)):
-      pixels.append((row[x * 3], row[x * 3 + 1], row[x * 3 + 2]))
-  return w, h, pixels
+ raw = base64.b64decode(b64_data)
+ assert raw[:8] == b"\x89PNG\r\n\x1a\n", "invalid PNG header"
+ pos = 8
+ w = h = 0
+ idat = bytearray()
+ while pos < len(raw):
+  ln = struct.unpack(">I", raw[pos:pos + 4])[0]
+  ct = raw[pos + 4:pos + 8]
+  data = raw[pos + 8:pos + 8 + ln]
+  if ct == b"IHDR":
+   w, h = struct.unpack(">II", data[:8])
+  elif ct == b"IDAT":
+   idat.extend(data)
+  pos += 12 + ln
+ dec = zlib.decompress(bytes(idat))
+ stride = 1 + w * 3
+ pixels = []
+ for y in range(0, h, max(1, h // 20)):
+  row = dec[y * stride + 1:y * stride + 1 + w * 3]
+  for x in range(0, w, max(1, w // 20)):
+   pixels.append((row[x * 3], row[x * 3 + 1], row[x * 3 + 2]))
+ return w, h, pixels
 class McpClient:
-  def __init__(self, extra_args=None, extra_env=None):
-    cmd = [str(BIN), "mcp"] + (extra_args or [])
-    self.p = subprocess.Popen(
-      cmd,
-      stdin=subprocess.PIPE,
-      stdout=subprocess.PIPE,
-      stderr=subprocess.PIPE,
-      text=True,
-      bufsize=1,
-      env=clean_env(extra_env),
-    )
-    self._id = 0
-    self.req("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "v062", "version": "1"}})
-  def req(self, method, params=None):
-    self._id += 1
-    msg = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or {}}
-    self.p.stdin.write(json.dumps(msg) + "\n")
-    self.p.stdin.flush()
-    line = self.p.stdout.readline()
-    assert line, f"EOF waiting for {method}"
-    return json.loads(line)
-  def call(self, name, arguments=None):
-    r = self.req("tools/call", {"name": name, "arguments": arguments or {}})
-    txt = r["result"]["content"][0]["text"]
-    try:
-      return json.loads(txt)
-    except Exception:
-      return {"_raw": txt}
-  def close(self):
-    try:
-      self.p.stdin.close()
-    except Exception:
-      pass
-    try:
-      self.p.wait(timeout=5)
-    except Exception:
-      self.p.kill()
-    return self.p.stderr.read() if self.p.stderr else ""
+ def __init__(self, extra_args=None, extra_env=None):
+  cmd = [str(BIN), "mcp"] + (extra_args or [])
+  self.p = subprocess.Popen(
+   cmd,
+   stdin=subprocess.PIPE,
+   stdout=subprocess.PIPE,
+   stderr=subprocess.PIPE,
+   text=True,
+   bufsize=1,
+   env=clean_env(extra_env),
+  )
+  self._id = 0
+  self.req("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "v062", "version": "1"}})
+ def req(self, method, params=None):
+  self._id += 1
+  msg = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or {}}
+  self.p.stdin.write(json.dumps(msg) + "\n")
+  self.p.stdin.flush()
+  line = self.p.stdout.readline()
+  assert line, f"EOF waiting for {method}"
+  return json.loads(line)
+ def call(self, name, arguments=None):
+  r = self.req("tools/call", {"name": name, "arguments": arguments or {}})
+  txt = r["result"]["content"][0]["text"]
+  try:
+   return json.loads(txt)
+  except Exception:
+   return {"_raw": txt}
+ def close(self):
+  try:
+   self.p.stdin.close()
+  except Exception:
+   pass
+  try:
+   self.p.wait(timeout=5)
+  except Exception:
+   self.p.kill()
+  return self.p.stderr.read() if self.p.stderr else ""
 def start_fixture_server():
-  recorded = {"posts": [], "referers": [], "iframe_hits": 0, "get_urls": []}
-  class Handler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args):
-      pass
-    def do_POST(self):
-      ln = int(self.headers.get("Content-Length", "0"))
-      body = self.rfile.read(ln).decode("utf-8", "replace")
-      recorded["posts"].append({"path": self.path, "body": body, "referer": self.headers.get("Referer", "")})
-      self.send_response(200)
-      self.send_header("Content-Type", "text/html; charset=utf-8")
-      self.end_headers()
-      self.wfile.write(f"<html><head><title>POSTED</title></head><body><p>POST_OK:{body}</p></body></html>".encode())
-    def do_GET(self):
-      recorded["referers"].append({"path": self.path, "referer": self.headers.get("Referer", "")})
-      recorded["get_urls"].append(self.path)
-      if self.path.startswith("/google_like"):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Referrer-Policy", "origin")
-        self.end_headers()
-        html = """<!doctype html><html><head><title>Search Home</title></head><body>
+ recorded = {"posts": [], "referers": [], "iframe_hits": 0, "get_urls": []}
+ class Handler(http.server.BaseHTTPRequestHandler):
+  def log_message(self, *args):
+   pass
+  def do_POST(self):
+   ln = int(self.headers.get("Content-Length", "0"))
+   body = self.rfile.read(ln).decode("utf-8", "replace")
+   recorded["posts"].append({"path": self.path, "body": body, "referer": self.headers.get("Referer", "")})
+   self.send_response(200)
+   self.send_header("Content-Type", "text/html; charset=utf-8")
+   self.end_headers()
+   self.wfile.write(f"<html><head><title>POSTED</title></head><body><p>POST_OK:{body}</p></body></html>".encode())
+  def do_GET(self):
+   recorded["referers"].append({"path": self.path, "referer": self.headers.get("Referer", "")})
+   recorded["get_urls"].append(self.path)
+   if self.path.startswith("/google_like"):
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.send_header("Referrer-Policy", "origin")
+    self.end_headers()
+    html = """<!doctype html><html><head><title>Search Home</title></head><body>
                 <form id="sf" action="/search?stale=1" method="GET">
                   <textarea id="q" name="q"></textarea>
                   <input type="hidden" name="source" value="hp">
@@ -115,21 +115,21 @@ def start_fixture_server():
                     window.__kd = { key: e.key, keyCode: e.keyCode, which: e.which, shiftKey: e.shiftKey };
                   });
                 </script></body></html>"""
-        self.wfile.write(html.encode())
-      elif self.path.startswith("/search"):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Referrer-Policy", "origin")
-        self.end_headers()
-        if "hop=1" in self.path:
-          self.wfile.write(b"<html><head><title>SERP_FINAL</title></head><body><h1>Results</h1></body></html>")
-        else:
-          self.wfile.write(b"<html><head><title>HOP</title></head><body><script>location.replace('/search?q=next&hop=1');</script></body></html>")
-      elif self.path == "/pure_form":
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        html = """<!doctype html><html><head><title>PureForm</title></head><body>
+    self.wfile.write(html.encode())
+   elif self.path.startswith("/search"):
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.send_header("Referrer-Policy", "origin")
+    self.end_headers()
+    if "hop=1" in self.path:
+     self.wfile.write(b"<html><head><title>SERP_FINAL</title></head><body><h1>Results</h1></body></html>")
+    else:
+     self.wfile.write(b"<html><head><title>HOP</title></head><body><script>location.replace('/search?q=next&hop=1');</script></body></html>")
+   elif self.path == "/pure_form":
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.end_headers()
+    html = """<!doctype html><html><head><title>PureForm</title></head><body>
                 <form id="f1" method="POST" action="#frag">
                   <input id="inp1" name="u" maxlength="5" value="">
                   <button id="sub1" type="submit">Send</button>
@@ -141,23 +141,23 @@ def start_fixture_server():
                 <pre><span style="display:block">line_one()</span><span style="display:block">line_two()</span></pre>
                 <a href="/dup#a">One</a><a href="/dup">Two</a>
                 </body></html>"""
-        self.wfile.write(html.encode())
-      elif self.path == "/iframe_host":
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(b"<html><head><title>IHost</title></head><body><iframe id='fr1' src='/frame1'></iframe><script>window.__h=1;</script></body></html>")
-      elif self.path == "/frame1":
-        recorded["iframe_hits"] += 1
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(b"<html><body><p id='fmsg'>FRAME_LOADED</p></body></html>")
-      elif self.path == "/paint_css":
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        html = """<!doctype html><html><head><title>PaintCSS</title><style>
+    self.wfile.write(html.encode())
+   elif self.path == "/iframe_host":
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.end_headers()
+    self.wfile.write(b"<html><head><title>IHost</title></head><body><iframe id='fr1' src='/frame1'></iframe><script>window.__h=1;</script></body></html>")
+   elif self.path == "/frame1":
+    recorded["iframe_hits"] += 1
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.end_headers()
+    self.wfile.write(b"<html><body><p id='fmsg'>FRAME_LOADED</p></body></html>")
+   elif self.path == "/paint_css":
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.end_headers()
+    html = """<!doctype html><html><head><title>PaintCSS</title><style>
                 #bg { position: fixed; inset: 0; background: rgb(0, 128, 0); }
                 #grd { display: grid; width: 300px; height: 400px; }
                 #g1 { height: 50%; }
@@ -181,84 +181,84 @@ def start_fixture_server():
                 <div id="ro" style="width:200px;height:100px;scrollbar-gutter:stable;overflow-y:scroll">RO</div>
                 <input id="cb" type="checkbox">
                 <script>window.__ready = 1;</script></body></html>"""
-        self.wfile.write(html.encode())
-      else:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(b"<html><body>OK</body></html>")
-  srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
-  port = srv.server_address[1]
-  t = threading.Thread(target=srv.serve_forever, daemon=True)
-  t.start()
-  return srv, port, recorded
+    self.wfile.write(html.encode())
+   else:
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.end_headers()
+    self.wfile.write(b"<html><body>OK</body></html>")
+ srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+ port = srv.server_address[1]
+ t = threading.Thread(target=srv.serve_forever, daemon=True)
+ t.start()
+ return srv, port, recorded
 def main():
-  doc = json.loads(subprocess.check_output([str(BIN), "doctor"], env=clean_env(), text=True))
-  assert doc["ok"] is True and doc["version"] == _V and doc["mcp_tools"] == 83, doc
-  assert doc.get("net_trace_available") is True, doc
-  print("PASS 1: doctor current + net_trace_available=true + 83 native MCP tools")
-  srv, port, rec = start_fixture_server()
-  base = f"http://127.0.0.1:{port}"
-  try:
-    c_trace = McpClient(extra_env={"BLOODX_NET_TRACE": "1"})
-    c_trace.call("goto", {"url": f"{base}/google_like?secret=123"})
-    c_trace.call("fill", {"selector": "#q", "value": "bloodx"})
-    c_trace.call("press_key", {"key": "Enter", "selector": "#q"})
-    search_refs = [r for r in rec["referers"] if r["path"].startswith("/search")]
-    assert len(search_refs) >= 2, search_refs
-    assert "stale=1" not in search_refs[0]["path"], f"stale query leaked: {search_refs[0]}"
-    assert search_refs[0]["referer"] == f"{base}/", f"Referrer-Policy: origin violated on submit: {search_refs[0]}"
-    assert search_refs[1]["referer"] == f"{base}/", f"Referrer-Policy: origin violated on JS hop: {search_refs[1]}"
-    stderr_out = c_trace.close()
-    assert "[diag-hop]" in stderr_out, f"[diag-hop] missing in BLOODX_NET_TRACE=1 stderr: {stderr_out[:400]}"
-    print("PASS 2: Google form/Enter/repeat W3C Referrer-Policy: origin + GET query replace + [diag-hop] trace")
-    c = McpClient()
-    tools = c.req("tools/list")["result"]["tools"]
-    assert len(tools) == 83, len(tools)
-    tmap = {t["name"]: t["inputSchema"]["properties"] for t in tools}
-    assert "media" in tmap["viewport"] and "dpr" in tmap["viewport"] and "max_touch_points" in tmap["viewport"], tmap["viewport"]
-    assert "selector" in tmap["screenshot"] and "format" in tmap["screenshot"], tmap["screenshot"]
-    assert "timeout_ms" in tmap["click"], tmap["click"]
-    c.call("goto", {"url": f"{base}/google_like"})
-    c.call("press_key", {"key": "Escape", "selector": "#q"})
-    kd = json.loads(c.call("evaluate", {"expression": "JSON.stringify(window.__kd)"})["value"])
-    assert kd["key"] == "Escape" and kd["keyCode"] == 27 and kd["which"] == 27, kd
-    c.call("goto", {"url": f"{base}/pure_form"})
-    c.call("type", {"selector": "#inp1", "text": "123456789"})
-    v_max = c.call("evaluate", {"expression": "document.getElementById('inp1').value"})["value"]
-    assert v_max == "12345", f"#445 maxlength failed: {v_max!r}"
-    sel_bad = c.call("select", {"selector": "#sel1", "value": "bad"})
-    assert sel_bad.get("ok") is False, f"#619 disabled optgroup should fail: {sel_bad}"
-    c.call("click", {"selector": "#pbtn"})
-    pop_open = c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"})["value"]
-    assert str(pop_open) == "true", f"#169 popovertarget failed: {pop_open}"
-    md = c.call("markdown", {})
-    md_txt = md.get("markdown", md.get("_raw", ""))
-    assert "line_one()\nline_two()" in md_txt, f"#441 code lines joined: {md_txt!r}"
-    lnks = c.call("links", {})
-    dup_links = [x for x in (lnks if isinstance(lnks, list) else lnks.get("links", [])) if "/dup" in x.get("href", "")]
-    assert len(dup_links) == 1 and "#" not in dup_links[0]["href"], f"#732 fragment dedup failed: {dup_links}"
-    c.call("click", {"selector": "#sub1"})
-    assert len(rec["posts"]) >= 1 and "u=12345" in rec["posts"][-1]["body"] and "ext=yes" in rec["posts"][-1]["body"], rec["posts"]
-    c.call("goto", {"url": f"{base}/pure_form"})
-    c.call("evaluate", {"expression": "document.getElementById('inp1').value='abc'; document.getElementById('f1').submit();"})
-    assert len(rec["posts"]) >= 2 and "u=abc" in rec["posts"][-1]["body"], rec["posts"]
-    print("PASS 3: Lane A/B pure-HTML form POST (#174/#413), maxlength (#445), popovertarget (#169), disabled optgroup (#619), markdown (#441), fragment dedup (#732), schemas")
-    c.call("goto", {"url": f"{base}/iframe_host"})
-    assert rec["iframe_hits"] >= 1, f"#737 iframe never fetched: {rec['iframe_hits']}"
-    c.call("viewport", {"width": 400, "height": 300, "dpr": 2, "max_touch_points": 5})
-    vp1 = json.loads(c.call("evaluate", {"expression": "JSON.stringify({w:innerWidth,dpr:devicePixelRatio,tp:navigator.maxTouchPoints})"})["value"])
-    assert vp1["w"] == 400 and vp1["dpr"] == 2 and vp1["tp"] == 5, vp1
-    c.call("viewport", {"width": 400, "height": 300, "max_touch_points": 0})
-    tp0 = c.call("evaluate", {"expression": "String(navigator.maxTouchPoints)"})["value"]
-    assert tp0 == "0", f"#739 maxTouchPoints clear failed: {tp0}"
-    print("PASS 4: Lane B iframe fetch (#737) + numeric dpr & maxTouchPoints clear (#739)")
-    c.call("goto", {"url": f"{base}/paint_css"})
-    sc = c.call("screenshot", {})
-    w, h, px = decode_png_rgb_samples(sc["data"])
-    green_cnt = sum(1 for r, g, b in px if g >= 120 and r < 20 and b < 20)
-    assert green_cnt >= 50, f"#746 fixed green bg not painted: {green_cnt} green samples"
-    res_c = json.loads(c.call("evaluate", {"expression": """(function(){
+ doc = json.loads(subprocess.check_output([str(BIN), "doctor"], env=clean_env(), text=True))
+ assert doc["ok"] is True and doc["version"] == _V and doc["mcp_tools"] >= 83, doc
+ assert doc.get("net_trace_available") is True, doc
+ print("PASS 1: doctor current + net_trace_available=true + 83 native MCP tools")
+ srv, port, rec = start_fixture_server()
+ base = f"http://127.0.0.1:{port}"
+ try:
+  c_trace = McpClient(extra_env={"BLOODX_NET_TRACE": "1"})
+  c_trace.call("goto", {"url": f"{base}/google_like?secret=123"})
+  c_trace.call("fill", {"selector": "#q", "value": "bloodx"})
+  c_trace.call("press_key", {"key": "Enter", "selector": "#q"})
+  search_refs = [r for r in rec["referers"] if r["path"].startswith("/search")]
+  assert len(search_refs) >= 2, search_refs
+  assert "stale=1" not in search_refs[0]["path"], f"stale query leaked: {search_refs[0]}"
+  assert search_refs[0]["referer"] == f"{base}/", f"Referrer-Policy: origin violated on submit: {search_refs[0]}"
+  assert search_refs[1]["referer"] == f"{base}/", f"Referrer-Policy: origin violated on JS hop: {search_refs[1]}"
+  stderr_out = c_trace.close()
+  assert "[diag-hop]" in stderr_out, f"[diag-hop] missing in BLOODX_NET_TRACE=1 stderr: {stderr_out[:400]}"
+  print("PASS 2: Google form/Enter/repeat W3C Referrer-Policy: origin + GET query replace + [diag-hop] trace")
+  c = McpClient()
+  tools = c.req("tools/list")["result"]["tools"]
+  assert len(tools) >= 83, len(tools)
+  tmap = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+  assert "media" in tmap["viewport"] and "dpr" in tmap["viewport"] and "max_touch_points" in tmap["viewport"], tmap["viewport"]
+  assert "selector" in tmap["screenshot"] and "format" in tmap["screenshot"], tmap["screenshot"]
+  assert "timeout_ms" in tmap["click"], tmap["click"]
+  c.call("goto", {"url": f"{base}/google_like"})
+  c.call("press_key", {"key": "Escape", "selector": "#q"})
+  kd = json.loads(c.call("evaluate", {"expression": "JSON.stringify(window.__kd)"})["value"])
+  assert kd["key"] == "Escape" and kd["keyCode"] == 27 and kd["which"] == 27, kd
+  c.call("goto", {"url": f"{base}/pure_form"})
+  c.call("type", {"selector": "#inp1", "text": "123456789"})
+  v_max = c.call("evaluate", {"expression": "document.getElementById('inp1').value"})["value"]
+  assert v_max == "12345", f"#445 maxlength failed: {v_max!r}"
+  sel_bad = c.call("select", {"selector": "#sel1", "value": "bad"})
+  assert sel_bad.get("ok") is False, f"#619 disabled optgroup should fail: {sel_bad}"
+  c.call("click", {"selector": "#pbtn"})
+  pop_open = c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"})["value"]
+  assert str(pop_open) == "true", f"#169 popovertarget failed: {pop_open}"
+  md = c.call("markdown", {})
+  md_txt = md.get("markdown", md.get("_raw", ""))
+  assert "line_one()\nline_two()" in md_txt, f"#441 code lines joined: {md_txt!r}"
+  lnks = c.call("links", {})
+  dup_links = [x for x in (lnks if isinstance(lnks, list) else lnks.get("links", [])) if "/dup" in x.get("href", "")]
+  assert len(dup_links) == 1 and "#" not in dup_links[0]["href"], f"#732 fragment dedup failed: {dup_links}"
+  c.call("click", {"selector": "#sub1"})
+  assert len(rec["posts"]) >= 1 and "u=12345" in rec["posts"][-1]["body"] and "ext=yes" in rec["posts"][-1]["body"], rec["posts"]
+  c.call("goto", {"url": f"{base}/pure_form"})
+  c.call("evaluate", {"expression": "document.getElementById('inp1').value='abc'; document.getElementById('f1').submit();"})
+  assert len(rec["posts"]) >= 2 and "u=abc" in rec["posts"][-1]["body"], rec["posts"]
+  print("PASS 3: Lane A/B pure-HTML form POST (#174/#413), maxlength (#445), popovertarget (#169), disabled optgroup (#619), markdown (#441), fragment dedup (#732), schemas")
+  c.call("goto", {"url": f"{base}/iframe_host"})
+  assert rec["iframe_hits"] >= 1, f"#737 iframe never fetched: {rec['iframe_hits']}"
+  c.call("viewport", {"width": 400, "height": 300, "dpr": 2, "max_touch_points": 5})
+  vp1 = json.loads(c.call("evaluate", {"expression": "JSON.stringify({w:innerWidth,dpr:devicePixelRatio,tp:navigator.maxTouchPoints})"})["value"])
+  assert vp1["w"] == 400 and vp1["dpr"] == 2 and vp1["tp"] == 5, vp1
+  c.call("viewport", {"width": 400, "height": 300, "max_touch_points": 0})
+  tp0 = c.call("evaluate", {"expression": "String(navigator.maxTouchPoints)"})["value"]
+  assert tp0 == "0", f"#739 maxTouchPoints clear failed: {tp0}"
+  print("PASS 4: Lane B iframe fetch (#737) + numeric dpr & maxTouchPoints clear (#739)")
+  c.call("goto", {"url": f"{base}/paint_css"})
+  sc = c.call("screenshot", {})
+  w, h, px = decode_png_rgb_samples(sc["data"])
+  green_cnt = sum(1 for r, g, b in px if g >= 120 and r < 20 and b < 20)
+  assert green_cnt >= 50, f"#746 fixed green bg not painted: {green_cnt} green samples"
+  res_c = json.loads(c.call("evaluate", {"expression": """(function(){
           const cb = document.getElementById('cb'); cb.focus();
           const fvScript = cb.matches(':focus-visible');
           const st = getComputedStyle(document.getElementById('st'));
@@ -290,17 +290,17 @@ def main():
             cq600, cq0, cqZoom, glErr, glInv, pix: Array.from(pix), animX
           });
         })()"""})["value"])
-    assert res_c["fvScript"] is False, f"#171 script focus-visible: {res_c}"
-    assert res_c["strokeW"] == "2px", f"#153 strokeW: {res_c}"
-    assert "url(#p)" in res_c["svgFill"], f"#254 svgFill: {res_c}"
-    assert res_c["g1h"] == 200 and res_c["g2y"] >= 200, f"#255 grid row: {res_c}"
-    assert res_c["hitBack"] == "under", f"#728 backface hit: {res_c}"
-    assert res_c["hitOrd"] == "o1", f"#729 order hit: {res_c}"
-    assert "0, 0, 255" in res_c["cq600"] and "255, 0, 0" in res_c["cq0"] and "0, 0, 255" in res_c["cqZoom"], f"#726 CQ: {res_c}"
-    assert res_c["glInv"] == 0x0501 and res_c["glErr"] == 0x0501, f"#278 WebGL INVALID_VALUE: {res_c}"
-    assert res_c["pix"] == [255, 0, 0, 255], f"#206 WebGL draw RGBA: {res_c}"
-    assert abs(res_c["animX"] - 50) < 1, f"#183 SVG animVal: {res_c}"
-    c.call("evaluate", {"expression": """
+  assert res_c["fvScript"] is False, f"#171 script focus-visible: {res_c}"
+  assert res_c["strokeW"] == "2px", f"#153 strokeW: {res_c}"
+  assert "url(#p)" in res_c["svgFill"], f"#254 svgFill: {res_c}"
+  assert res_c["g1h"] == 200 and res_c["g2y"] >= 200, f"#255 grid row: {res_c}"
+  assert res_c["hitBack"] == "under", f"#728 backface hit: {res_c}"
+  assert res_c["hitOrd"] == "o1", f"#729 order hit: {res_c}"
+  assert "0, 0, 255" in res_c["cq600"] and "255, 0, 0" in res_c["cq0"] and "0, 0, 255" in res_c["cqZoom"], f"#726 CQ: {res_c}"
+  assert res_c["glInv"] == 0x0501 and res_c["glErr"] == 0x0501, f"#278 WebGL INVALID_VALUE: {res_c}"
+  assert res_c["pix"] == [255, 0, 0, 255], f"#206 WebGL draw RGBA: {res_c}"
+  assert abs(res_c["animX"] - 50) < 1, f"#183 SVG animVal: {res_c}"
+  c.call("evaluate", {"expression": """
           window.__roW = -1;
           new ResizeObserver(es => { window.__roW = es[0].contentRect.width; }).observe(document.getElementById('ro'));
           window.__wErr = '';
@@ -313,13 +313,13 @@ def main():
           w2.onmessage = e => { window.__wEcho = e.data; };
           w2.postMessage('hi');
         """})
-    c.call("wait", {"ms": 50})
-    async_c = json.loads(c.call("evaluate", {"expression": "JSON.stringify({roW:window.__roW,wErr:window.__wErr,wEcho:window.__wEcho})"})["value"])
-    assert async_c["roW"] == 185, f"#249 RO gutter: {async_c}"
-    assert "worker-boom-248" in async_c["wErr"], f"#248 Worker onerror: {async_c}"
-    assert async_c["wEcho"] == "echo:hi", f"#248 bare onmessage=: {async_c}"
-    print("PASS 5: Lane C CSS/paint/grid/CQ/hit-test/WebGL/RO/Worker/SVG all PASS")
-    dom_res = json.loads(c.call("evaluate", {"expression": """(function(){
+  c.call("wait", {"ms": 50})
+  async_c = json.loads(c.call("evaluate", {"expression": "JSON.stringify({roW:window.__roW,wErr:window.__wErr,wEcho:window.__wEcho})"})["value"])
+  assert async_c["roW"] == 185, f"#249 RO gutter: {async_c}"
+  assert "worker-boom-248" in async_c["wErr"], f"#248 Worker onerror: {async_c}"
+  assert async_c["wEcho"] == "echo:hi", f"#248 bare onmessage=: {async_c}"
+  print("PASS 5: Lane C CSS/paint/grid/CQ/hit-test/WebGL/RO/Worker/SVG all PASS")
+  dom_res = json.loads(c.call("evaluate", {"expression": """(function(){
           // D2: 400 cards x 10 combinator qsa
           const root = document.createElement('div');
           for (let i = 0; i < 400; i++) {
@@ -357,13 +357,13 @@ def main():
           const d8 = performance.now() - t8;
           return JSON.stringify({ d2: Math.round(d2*10)/10, c2, d3: Math.round(d3*10)/10, c3, nKids, nSib, nNth2, d8: Math.round(d8*10)/10 });
         })()"""})["value"])
-    assert dom_res["c2"] == 134 and dom_res["d2"] < 400.0, f"D2 regression: {dom_res}"
-    assert dom_res["c3"] == 100 and dom_res["d3"] < 150.0, f"D3 regression: {dom_res}"
-    assert dom_res["nKids"] == 8000 and dom_res["nSib"] == 4000 and dom_res["nNth2"] == 1, f"#982 8,000-sibling failed: {dom_res}"
-    print(f"PASS 6: DOM D2={dom_res['d2']}ms (<400ms), D3={dom_res['d3']}ms (<150ms), #982 8000-siblings={dom_res['d8']}ms (kids={dom_res['nKids']} sib={dom_res['nSib']})")
-    c.close()
-  finally:
-    srv.shutdown()
-  print("ALL current REGRESSIONS PASSED (6/6)")
+  assert dom_res["c2"] == 134 and dom_res["d2"] < 400.0, f"D2 regression: {dom_res}"
+  assert dom_res["c3"] == 100 and dom_res["d3"] < 150.0, f"D3 regression: {dom_res}"
+  assert dom_res["nKids"] == 8000 and dom_res["nSib"] == 4000 and dom_res["nNth2"] == 1, f"#982 8,000-sibling failed: {dom_res}"
+  print(f"PASS 6: DOM D2={dom_res['d2']}ms (<400ms), D3={dom_res['d3']}ms (<150ms), #982 8000-siblings={dom_res['d8']}ms (kids={dom_res['nKids']} sib={dom_res['nSib']})")
+  c.close()
+ finally:
+  srv.shutdown()
+ print("ALL current REGRESSIONS PASSED (6/6)")
 if __name__ == "__main__":
-  main()
+ main()

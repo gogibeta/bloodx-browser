@@ -10,37 +10,37 @@ import threading
 import time
 BIN = os.path.abspath("bin/bloodx")
 def run_html(html, extra_env=None):
-  class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-      body = html.encode("utf-8")
-      self.send_response(200)
-      self.send_header("Content-Type", "text/html; charset=utf-8")
-      self.send_header("Content-Length", str(len(body)))
-      self.end_headers()
-      self.wfile.write(body)
-    def log_message(self, *a):
-      pass
-  srv = socketserver.TCPServer(("127.0.0.1", 0), H)
-  port = srv.server_address[1]
-  t = threading.Thread(target=srv.serve_forever, daemon=True)
-  t.start()
-  try:
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp"}
-    if extra_env:
-      env.update(extra_env)
-    r = subprocess.run(
-      [BIN, "fetch", f"http://127.0.0.1:{port}/", "--text"],
-      env=env,
-      capture_output=True,
-      text=True,
-      timeout=15,
-    )
-    return r.returncode, r.stdout, r.stderr
-  finally:
-    srv.shutdown()
-    srv.server_close()
+ class H(http.server.BaseHTTPRequestHandler):
+  def do_GET(self):
+   body = html.encode("utf-8")
+   self.send_response(200)
+   self.send_header("Content-Type", "text/html; charset=utf-8")
+   self.send_header("Content-Length", str(len(body)))
+   self.end_headers()
+   self.wfile.write(body)
+  def log_message(self, *a):
+   pass
+ srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+ port = srv.server_address[1]
+ t = threading.Thread(target=srv.serve_forever, daemon=True)
+ t.start()
+ try:
+  env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp"}
+  if extra_env:
+   env.update(extra_env)
+  r = subprocess.run(
+   [BIN, "fetch", f"http://127.0.0.1:{port}/", "--text"],
+   env=env,
+   capture_output=True,
+   text=True,
+   timeout=15,
+  )
+  return r.returncode, r.stdout, r.stderr
+ finally:
+  srv.shutdown()
+  srv.server_close()
 def test_1_disconnected_iframe_null_and_connected_realm():
-  html = """<!doctype html><html><body><div id="out"></div><script>
+ html = """<!doctype html><html><body><div id="out"></div><script>
 const det = document.createElement("iframe");
 det.srcdoc = "test";
 const detWinNull = det.contentWindow === null;
@@ -50,10 +50,10 @@ const connWinOk = det.contentWindow !== null && det.contentWindow.self === det.c
 const connRealmOk = det.contentWindow.HTMLElement !== HTMLElement;
 document.getElementById("out").textContent = "IFR:" + [detWinNull, detDocNull, connWinOk, connRealmOk].join(",");
 </script></body></html>"""
-  rc, out, err = run_html(html)
-  assert rc == 0 and "IFR:true,true,true,true" in out, f"rc={rc} out={out!r} err={err!r}"
+ rc, out, err = run_html(html)
+ assert rc == 0 and "IFR:true,true,true,true" in out, f"rc={rc} out={out!r} err={err!r}"
 def test_2_polymer_template_attr_clone_and_style_strip():
-  html = """<!doctype html><html><body><div id="host"></div><div id="out"></div><script>
+ html = """<!doctype html><html><body><div id="host"></div><div id="out"></div><script>
 const tpl = document.createElement("template");
 tpl.innerHTML = '<style>css-build:shady{color:red}</style><div class$="[[cls]]" title="a > b"><tp-yt-app-drawer id="guide">GUIDE_OK</tp-yt-app-drawer></div>';
 const cloned = tpl.cloneNode(true);
@@ -65,11 +65,11 @@ const div = host.querySelector("div");
 const ok = !!g && g.id === "guide" && div && div.getAttribute("class$") === "[[cls]]" && div.getAttribute("title") === "a > b";
 document.getElementById("out").textContent = "TPL:" + ok;
 </script></body></html>"""
-  rc, out, err = run_html(html)
-  assert rc == 0 and "TPL:true" in out and "GUIDE_OK" in out, f"rc={rc} out={out!r}"
-  assert "css-build:shady" not in out, f"style leaked into text: {out!r}"
+ rc, out, err = run_html(html)
+ assert rc == 0 and "TPL:true" in out and "GUIDE_OK" in out, f"rc={rc} out={out!r}"
+ assert "css-build:shady" not in out, f"style leaked into text: {out!r}"
 def test_3_insertbefore_fragment_connect_and_ids():
-  html = """<!doctype html><html><body><div id="box"><span id="anchor">A</span></div><div id="out"></div><script>
+ html = """<!doctype html><html><body><div id="box"><span id="anchor">A</span></div><div id="out"></div><script>
 let connected = 0;
 class XItem extends HTMLElement { connectedCallback() { connected++; } }
 customElements.define("x-item", XItem);
@@ -82,33 +82,33 @@ box.insertBefore(frag, document.getElementById("anchor"));
 const ok = connected === 1 && document.getElementById("ins1") === el;
 document.getElementById("out").textContent = "INS:" + ok;
 </script></body></html>"""
-  rc, out, err = run_html(html)
-  assert rc == 0 and "INS:true" in out, f"rc={rc} out={out!r} err={err!r}"
+ rc, out, err = run_html(html)
+ assert rc == 0 and "INS:true" in out, f"rc={rc} out={out!r} err={err!r}"
 def test_4_version_0260_and_drain_exit_telemetry():
-  r = subprocess.run(
-    [BIN, "doctor"],
-    env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"},
-    capture_output=True,
-    text=True,
-    timeout=10,
-  )
-  assert r.returncode == 0 and json.loads(r.stdout).get("version") == _V, r.stdout
-  rc, out, err = run_html("<!doctype html><html><body><script>document.title='ok';</script><p>hi</p></body></html>", {"BLOODX_JS_TRACE": "1"})
-  assert rc == 0 and "drain-exit reason=" in err and "deferred_dropped=" in err, f"err={err!r}"
+ r = subprocess.run(
+  [BIN, "doctor"],
+  env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"},
+  capture_output=True,
+  text=True,
+  timeout=10,
+ )
+ assert r.returncode == 0 and json.loads(r.stdout).get("version") == _V, r.stdout
+ rc, out, err = run_html("<!doctype html><html><body><script>document.title='ok';</script><p>hi</p></body></html>", {"BLOODX_JS_TRACE": "1"})
+ assert rc == 0 and "drain-exit reason=" in err and "deferred_dropped=" in err, f"err={err!r}"
 def main():
-  tests = [
-    ("v026_1_disconnected_iframe_null_and_connected_realm", test_1_disconnected_iframe_null_and_connected_realm),
-    ("v026_2_polymer_template_attr_clone_and_style_strip", test_2_polymer_template_attr_clone_and_style_strip),
-    ("v026_3_insertbefore_fragment_connect_and_ids", test_3_insertbefore_fragment_connect_and_ids),
-    ("v026_4_version_0260_and_drain_exit_telemetry", test_4_version_0260_and_drain_exit_telemetry),
-  ]
-  passed = 0
-  for name, fn in tests:
-    t0 = time.monotonic()
-    fn()
-    dt = int((time.monotonic() - t0) * 1000)
-    print(f"PASS {name} ({dt}ms)")
-    passed += 1
-  print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
+ tests = [
+  ("v026_1_disconnected_iframe_null_and_connected_realm", test_1_disconnected_iframe_null_and_connected_realm),
+  ("v026_2_polymer_template_attr_clone_and_style_strip", test_2_polymer_template_attr_clone_and_style_strip),
+  ("v026_3_insertbefore_fragment_connect_and_ids", test_3_insertbefore_fragment_connect_and_ids),
+  ("v026_4_version_0260_and_drain_exit_telemetry", test_4_version_0260_and_drain_exit_telemetry),
+ ]
+ passed = 0
+ for name, fn in tests:
+  t0 = time.monotonic()
+  fn()
+  dt = int((time.monotonic() - t0) * 1000)
+  print(f"PASS {name} ({dt}ms)")
+  passed += 1
+ print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, 0 FAIL ===")
 if __name__ == "__main__":
-  main()
+ main()

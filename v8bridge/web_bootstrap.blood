@@ -49,11 +49,40 @@ rafCount: 0,
 logs: [],
 moduleCache: Object.create(null),
 modulePromises: Object.create(null),
-importMap: Object.create(null),
+importMap: { imports: Object.create(null), scopes: Object.create(null) },
+resolveImport(specifier, baseUrl) {
+const raw = String(specifier || "");
+const base = String(baseUrl || location.href || "https://localhost/");
+const map = __state.importMap || { imports: {}, scopes: {} };
+const tryTbl = (tbl, key) => {
+if (!tbl) return null;
+if (Object.prototype.hasOwnProperty.call(tbl, key) && typeof tbl[key] === "string") return tbl[key];
+let bestK = "";
+for (const k of Object.keys(tbl)) {
+if (k.endsWith("/") && key.startsWith(k) && k.length > bestK.length) bestK = k;
+}
+if (bestK && typeof tbl[bestK] === "string") return tbl[bestK] + key.slice(bestK.length);
+return null;
+};
+if (map.scopes) {
+const scopeKeys = Object.keys(map.scopes).sort((a, b) => b.length - a.length);
+for (const sk of scopeKeys) {
+const absSk = __parseUrl(sk, location.href).href;
+if (base === absSk || (absSk.endsWith("/") && base.startsWith(absSk))) {
+const hit = tryTbl(map.scopes[sk], raw);
+if (hit) return __parseUrl(hit, location.href).href;
+}
+}
+}
+const impHit = tryTbl(map.imports, raw);
+if (impHit) return __parseUrl(impHit, location.href).href;
+if (typeof map[raw] === "string") return __parseUrl(map[raw], location.href).href;
+if (/^(?:https?:|data:|blob:|\\/|\\.\\/|\\.\\.\\/)/.test(raw)) return __parseUrl(raw, base).href;
+return null;
+},
 queueImport(specifier, baseUrl) {
-let spec = String(specifier || "");
-if (__state.importMap && __state.importMap[spec]) spec = __state.importMap[spec];
-const href = __parseUrl(spec, baseUrl || location.href).href;
+const href = __state.resolveImport(specifier, baseUrl || location.href);
+if (!href) return Promise.reject(new TypeError("Failed to resolve module specifier '" + String(specifier || "") + "'"));
 if (__state.moduleCache[href]) return Promise.resolve(__state.moduleCache[href]);
 if (__state.modulePromises[href]) return __state.modulePromises[href];
 const id = __state.nextHttpId++;
@@ -326,6 +355,10 @@ const isSb = ifr.hasAttribute && ifr.hasAttribute("sandbox");
 const sbToks = isSb ? String(ifr.getAttribute("sandbox") || "").toLowerCase().split(/\\s+/) : [];
 const allowSameOrigin = !isSb || sbToks.indexOf("allow-same-origin") >= 0;
 const allowSc = !isSb || sbToks.indexOf("allow-scripts") >= 0;
+const allowForms = !isSb || sbToks.indexOf("allow-forms") >= 0;
+const allowModals = !isSb || sbToks.indexOf("allow-modals") >= 0;
+const allowPopups = !isSb || sbToks.indexOf("allow-popups") >= 0;
+const allowTopNav = !isSb || sbToks.indexOf("allow-top-navigation") >= 0;
 const idoc = ifr.contentDocument;
 if (idoc && idoc.body) {
 const bm = /<body[^>]*>([\\s\\S]*?)<\\/body>/i.exec(html);
@@ -357,16 +390,30 @@ document.cookie = v;
 },
 configurable: true
 });
-if (typeof globalThis.__bx_preload_src === "string" && globalThis.__bx_preload_src) {
-try { new Function("window", "document", "parent", "top", globalThis.__bx_preload_src)(iw, frameDoc, parentProxy, parentProxy); } catch (_) {}
+if (!allowModals) {
+iw.alert = () => {}; iw.confirm = () => false; iw.prompt = () => null;
+} else {
+iw.alert = w.alert; iw.confirm = w.confirm; iw.prompt = w.prompt;
 }
-const scRe = /<script[^>]*>([\\s\\S]*?)<\\/script>/gi;
+if (!allowPopups) iw.open = () => null;
+if (!allowTopNav) {
+Object.defineProperty(parentProxy, "location", { get() { return { href: "" }; }, set() { throw new DOMException("Blocked top navigation in sandboxed frame", "SecurityError"); }, configurable: true });
+}
+if (!allowForms && idoc && idoc.body) {
+const frms = idoc.body.querySelectorAll ? idoc.body.querySelectorAll("form") : [];
+for (let fi = 0; fi < frms.length; fi++) { frms[fi]._sandboxNoForms = true; frms[fi].submit = () => {}; frms[fi].requestSubmit = () => {}; }
+}
+const fAlert = iw.alert, fConfirm = iw.confirm, fPrompt = iw.prompt;
+if (typeof globalThis.__bx_preload_src === "string" && globalThis.__bx_preload_src) {
+try { new Function("window", "document", "parent", "top", "alert", "confirm", "prompt", globalThis.__bx_preload_src)(iw, frameDoc, parentProxy, parentProxy, fAlert, fConfirm, fPrompt); } catch (_) {}
+}
+const scRe = /\\x3cscript[^>]*>([\\s\\S]*?)\\x3c\\/script>/gi;
 let sm;
 while ((sm = scRe.exec(html)) !== null) {
 if (sm[1] && sm[1].trim()) {
 try {
-const fn = new Function("window", "document", "parent", "top", sm[1]);
-fn(iw, frameDoc, parentProxy, parentProxy);
+const fn = new Function("window", "document", "parent", "top", "alert", "confirm", "prompt", sm[1]);
+fn(iw, frameDoc, parentProxy, parentProxy, fAlert, fConfirm, fPrompt);
 } catch (_) {}
 }
 }
@@ -910,6 +957,26 @@ else if (pn === "only-child") { if (ek.length !== 1) return false; }
 else if (pn === "nth-child") { if (!__testAnB(ps.ab, idx0 + 1)) return false; }
 else if (pn === "nth-last-child") { if (!__testAnB(ps.ab, ek.length - idx0)) return false; }
 }
+} else if (pn === "valid") {
+if (!el.validity || !el.validity.valid) return false;
+} else if (pn === "invalid") {
+if (!el.validity || el.validity.valid) return false;
+} else if (pn === "placeholder-shown") {
+const ph = el._attrs && el._attrs.placeholder;
+if (!ph || String(el.value || "") !== "") return false;
+} else if (pn === "indeterminate") {
+if (!el.indeterminate) return false;
+} else if (pn === "disabled") {
+if (!__isFormControlDisabled(el)) return false;
+} else if (pn === "enabled") {
+const ftag = el.tagName;
+if (!(ftag === "INPUT" || ftag === "BUTTON" || ftag === "SELECT" || ftag === "TEXTAREA" || ftag === "OPTGROUP" || ftag === "OPTION" || ftag === "FIELDSET") || __isFormControlDisabled(el)) return false;
+} else if (pn === "checked") {
+if (!el.checked && !el.selected) return false;
+} else if (pn === "required") {
+if (!(el.required || (el._attrs && "required" in el._attrs))) return false;
+} else if (pn === "optional") {
+if (el.required || (el._attrs && "required" in el._attrs)) return false;
 } else if (pn === "not") {
 if (ps.subPred && ps.subPred(el)) return false;
 } else if (pn === "is" || pn === "where") {
@@ -1061,7 +1128,7 @@ this._clientH = null;
 this._mediaStartMs = 0;
 this._mediaPausedAt = 0;
 this.scrollWidth = this.width;
-this.scrollHeight = this.height;
+this._scrollH = 0;
 this.scrollTop = 0;
 this.scrollLeft = 0;
 this._sheet = null;
@@ -1219,7 +1286,25 @@ if (__mutationObservers.length > 0) __notifyMutation(this, { type: "attributes",
 if (this._bxUpgraded) __fireAttrChanged(this, key, oldV, null);
 }
 }
-get innerHTML() { return this._innerHTML || this.textContent; }
+get innerHTML() {
+if (this._innerHTML) return this._innerHTML;
+if (!this.childNodes || !this.childNodes.length) return this._text || "";
+const ser = (n) => {
+if (!n) return "";
+if (n.nodeType === 3) return String(n.data != null ? n.data : (n.textContent || ""));
+if (n.nodeType === 8) return "<" + "!--" + String(n.data || "") + "--" + ">";
+if (n.nodeType === 1) {
+const tg = String(n.tagName || "div").toLowerCase();
+let at = "";
+if (n._attrs) { for (const k of Object.keys(n._attrs)) at += " " + k + '="' + String(n._attrs[k]).replace(/"/g, "&quot;") + '"'; }
+if (__voidTags.has(String(n.tagName || "").toUpperCase())) return "<" + tg + at + ">";
+const body = n._innerHTML || ((n.childNodes && n.childNodes.length) ? n.childNodes.map(ser).join("") : (n._text || ""));
+return "<" + tg + at + ">" + body + "</" + tg + ">";
+}
+return "";
+};
+return this.childNodes.map(ser).join("");
+}
 set innerHTML(v) {
 const s = String(v == null ? "" : v);
 this._innerHTML = s;
@@ -1248,7 +1333,13 @@ this._parsedInnerHTML = true;
 }
 get innerText() { return this.textContent; }
 set innerText(v) { this.textContent = v; }
-get outerHTML() { return this._innerHTML ? ("<" + this.tagName.toLowerCase() + (this.id ? ' id="' + this.id + '"' : "") + ">" + this._innerHTML + "</" + this.tagName.toLowerCase() + ">") : this.textContent; }
+get outerHTML() {
+const tg = String(this.tagName || "div").toLowerCase();
+let at = "";
+if (this._attrs) { for (const k of Object.keys(this._attrs)) at += " " + k + '="' + String(this._attrs[k]).replace(/"/g, "&quot;") + '"'; }
+if (__voidTags.has(String(this.tagName || "").toUpperCase())) return "<" + tg + at + ">";
+return "<" + tg + at + ">" + this.innerHTML + "</" + tg + ">";
+}
 append(...nodes) {
 for (const n of nodes) this.appendChild(typeof n === "string" ? document.createTextNode(n) : n);
 if (this.id || this.tagName === "BODY") {
@@ -1503,8 +1594,169 @@ t = accY;
 }
 }
 }
+let posV = (so && so.position) ? String(so.position).toLowerCase() : "";
+if (!posV && st) { const pm = /(?:^|;)\\s*position\\s*:\\s*([^;]+)/i.exec(st); if (pm) posV = pm[1].trim().toLowerCase(); }
+if (!posV) posV = String(shVal("position") || "").toLowerCase();
+const isFixed = posV === "fixed";
+const isAbs = posV === "absolute";
+if (!stp && !isFixed && !isAbs && (!tr || tr === "none") && t === 0 && this.parentNode && this.parentNode.tagName === "BODY") {
+let accY = 0;
+for (const sib of (this.parentNode.childNodes || [])) {
+if (sib === this) break;
+if (sib.nodeType === 1) {
+const sSt = String((sib._attrs && sib._attrs.style) || "");
+const hm = /(?:^|;)\\s*height\\s*:\\s*([0-9.]+)px/i.exec(sSt);
+if (hm) accY += parseFloat(hm[1]) || 0;
+}
+}
+if (accY > 0) t = accY;
+}
+const __sy = Number(__state.scrollY || 0);
+if (__sy !== 0 && !isFixed && tg !== "HTML" && tg !== "BODY") {
+t = t - __sy;
+}
 return { x: l, y: t, left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
 }
+_bxFlowRect() {
+const prevSy = __state.scrollY;
+__state.scrollY = 0;
+const r = this.getBoundingClientRect();
+__state.scrollY = prevSy;
+return r;
+}
+get offsetTop() {
+const r = this.getBoundingClientRect();
+const so = this._style;
+const st = String((this._attrs && this._attrs.style) || "").toLowerCase();
+const isFixed = (so && String(so.position || "").toLowerCase() === "fixed") || st.includes("position:fixed") || st.includes("position: fixed");
+return Math.round(isFixed ? r.top : (r.top + Number(__state.scrollY || 0)));
+}
+get offsetLeft() { return Math.round(this.getBoundingClientRect().left || 0); }
+get scrollHeight() {
+if (this.tagName === "HTML" || this.tagName === "BODY") {
+const vh = Number(__cfg.innerH || 963);
+let maxB = vh;
+const root = document.body || this;
+let acc = 0;
+for (const ch of (root.childNodes || [])) {
+if (ch.nodeType === 1) {
+const cTag = ch.tagName;
+if (cTag === "SCRIPT" || cTag === "STYLE" || cTag === "META" || cTag === "LINK") continue;
+const cr = ch._bxFlowRect ? ch._bxFlowRect() : ch.getBoundingClientRect();
+const bot = Math.max(cr.bottom || 0, acc + (cr.height || 0));
+acc += (cr.height || 0);
+if (bot > maxB) maxB = Math.round(bot);
+}
+}
+return Math.max(maxB, Math.round(acc));
+}
+return Math.round(this._scrollH || this.getBoundingClientRect().height || 0);
+}
+set scrollHeight(v) { this._scrollH = Number(v) || 0; }
+get poster() {
+if (this.tagName !== "VIDEO") return undefined;
+const raw = (this._attrs && this._attrs.poster) || "";
+return raw ? __parseUrl(raw, location.href).href : "";
+}
+set poster(v) {
+if (this.tagName !== "VIDEO") return;
+this.setAttribute("poster", String(v == null ? "" : v));
+}
+get value() {
+const tg = this.tagName;
+if (tg === "INPUT" || tg === "TEXTAREA" || tg === "SELECT" || tg === "OPTION" || tg === "BUTTON") {
+if (tg === "INPUT" && String((this._attrs && this._attrs.type) || "").toLowerCase() === "number" && this._badInput) return "";
+if (this._val !== undefined) return String(this._val);
+if (tg === "SELECT") {
+const opts = this.querySelectorAll ? this.querySelectorAll("option") : [];
+let first = "";
+let hasFirst = false;
+for (let i = 0; i < opts.length; i++) {
+if (__isOptionDisabled(opts[i])) continue;
+const ov = (opts[i]._attrs && opts[i]._attrs.value != null) ? String(opts[i]._attrs.value) : String(opts[i].textContent || "").trim();
+if (!hasFirst) { first = ov; hasFirst = true; }
+if (opts[i].selected || (opts[i]._attrs && "selected" in opts[i]._attrs)) return ov;
+}
+return first;
+}
+return (this._attrs && this._attrs.value != null) ? String(this._attrs.value) : "";
+}
+return this._val;
+}
+set value(v) {
+const raw = v == null ? "" : String(v);
+const tg = this.tagName;
+if (tg === "INPUT" && String((this._attrs && this._attrs.type) || "").toLowerCase() === "number") {
+this._rawValue = raw;
+if (raw === "") { this._badInput = false; this._val = ""; return; }
+if (/^[+-]?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?$$/.test(raw.trim())) {
+this._badInput = false; this._val = raw.trim();
+} else {
+this._badInput = true; this._val = "";
+}
+return;
+}
+this._badInput = false;
+this._val = raw;
+if (tg === "SELECT" && this.querySelectorAll) {
+const opts = this.querySelectorAll("option");
+for (let i = 0; i < opts.length; i++) {
+const ov = (opts[i]._attrs && opts[i]._attrs.value != null) ? String(opts[i]._attrs.value) : String(opts[i].textContent || "").trim();
+opts[i].selected = (ov === raw);
+}
+}
+}
+get willValidate() {
+const tg = this.tagName;
+if (tg !== "INPUT" && tg !== "SELECT" && tg !== "TEXTAREA") return false;
+if (__isFormControlDisabled(this)) return false;
+const ty = String((this._attrs && this._attrs.type) || "text").toLowerCase();
+if (tg === "INPUT" && (ty === "hidden" || ty === "reset" || ty === "button")) return false;
+return true;
+}
+setCustomValidity(msg) { this._customValidity = String(msg == null ? "" : msg); }
+get validity() {
+const tg = this.tagName;
+if (tg !== "INPUT" && tg !== "SELECT" && tg !== "TEXTAREA") return undefined;
+const ty = String((this._attrs && this._attrs.type) || "text").toLowerCase();
+const val = String(this.value || "");
+const req = Boolean(this.required || (this._attrs && "required" in this._attrs));
+const badInput = Boolean(this._badInput);
+const valueMissing = !badInput && req && ((ty === "checkbox" || ty === "radio") ? !this.checked : val === "");
+const typeMismatch = !badInput && val !== "" && ((ty === "email" && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$$/.test(val)) || (ty === "url" && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/.+/.test(val)));
+let patternMismatch = false;
+if (!badInput && val !== "" && this._attrs && this._attrs.pattern) {
+try { patternMismatch = !(new RegExp("^(?:" + this._attrs.pattern + ")$$")).test(val); } catch (_) {}
+}
+let rangeUnderflow = false, rangeOverflow = false;
+if (!badInput && ty === "number" && val !== "") {
+const nv = parseFloat(val);
+if (this._attrs && this._attrs.min != null && this._attrs.min !== "") { const mn = parseFloat(this._attrs.min); if (isFinite(mn) && nv < mn) rangeUnderflow = true; }
+if (this._attrs && this._attrs.max != null && this._attrs.max !== "") { const mx = parseFloat(this._attrs.max); if (isFinite(mx) && nv > mx) rangeOverflow = true; }
+}
+const customError = Boolean(this._customValidity);
+const valid = !(valueMissing || typeMismatch || patternMismatch || rangeUnderflow || rangeOverflow || badInput || customError);
+return { valueMissing, typeMismatch, patternMismatch, tooLong: false, tooShort: false, rangeUnderflow, rangeOverflow, stepMismatch: false, badInput, customError, valid };
+}
+get validationMessage() {
+const v = this.validity;
+if (!v || v.valid) return "";
+if (v.customError) return this._customValidity;
+if (v.badInput) return "Please enter a number.";
+if (v.valueMissing) return "Please fill out this field.";
+if (v.typeMismatch) return "Please enter a valid " + String((this._attrs && this._attrs.type) || "value") + ".";
+if (v.patternMismatch) return "Please match the requested format.";
+if (v.rangeUnderflow) return "Value must be greater than or equal to min.";
+if (v.rangeOverflow) return "Value must be less than or equal to max.";
+return "Invalid value.";
+}
+checkValidity() {
+const v = this.validity;
+if (!v) return true;
+if (!v.valid) { __fire(this, "invalid", Event, { bubbles: false, cancelable: true }); return false; }
+return true;
+}
+reportValidity() { return this.checkValidity(); }
 getClientRects() { return [this.getBoundingClientRect()]; }
 canPlayType(t) { return /mp4|webm|ogg|mpeg|wav|aac/.test(String(t)) ? "probably" : ""; }
 get offsetWidth() { if (this._offsetW > 0) return this._offsetW; return Math.round(this.getBoundingClientRect().width || 0); }
@@ -1798,11 +2050,14 @@ return this.querySelectorAll("option").filter(o => !__isOptionDisabled(o) && (o.
 get selectedIndex() {
 if (this.tagName !== "SELECT") return -1;
 const opts = this.querySelectorAll("option");
+let firstEnabled = -1;
 for (let i = 0; i < opts.length; i++) {
 const o = opts[i];
+if (__isOptionDisabled(o)) continue;
+if (firstEnabled === -1) firstEnabled = i;
 if (o.selected !== undefined ? Boolean(o.selected) : Boolean(o._attrs && "selected" in o._attrs)) return i;
 }
-return -1;
+return this.multiple ? -1 : firstEnabled;
 }
 set selectedIndex(idx) {
 if (this.tagName !== "SELECT") return;
@@ -1820,6 +2075,7 @@ this.value = "";
 }
 set noValidate(v) { if (v) this.setAttribute("novalidate", ""); else this.removeAttribute("novalidate"); }
 _doFormSubmit(submitter) {
+if (this._sandboxNoForms) return;
 const built = __buildFormSubmission(this, submitter || null);
 if (built.form_post) {
 __state.navUrl = "__FORM_POST__:" + JSON.stringify(built.form_post);
@@ -1948,9 +2204,9 @@ if (srcdoc) {
 const tm = /<title[^>]*>([\\s\\S]*?)<\\/title>/i.exec(srcdoc);
 if (tm) _ititle = tm[1].trim();
 const bm = /<body[^>]*>([\\s\\S]*?)<\\/body>/i.exec(srcdoc);
-ibody.innerHTML = bm ? bm[1] : srcdoc.replace(/<script[\\s\\S]*?<\\/script>/gi, "");
+ibody.innerHTML = bm ? bm[1] : srcdoc.replace(/\\x3cscript[\\s\\S]*?\\x3c\\/script>/gi, "");
 if (allowScripts) {
-const re = /<script[^>]*>([\\s\\S]*?)<\\/script>/gi;
+const re = /\\x3cscript[^>]*>([\\s\\S]*?)\\x3c\\/script>/gi;
 let sm;
 while ((sm = re.exec(srcdoc)) !== null) {
 const code = sm[1];
@@ -2360,7 +2616,7 @@ break;
 if (lt > i) {
 stack[stack.length - 1].appendChild(new Text(s.slice(i, lt)));
 }
-if (s.startsWith("<!--", lt)) {
+if (s.startsWith("<" + "!--", lt)) {
 const end = s.indexOf("-->", lt + 4);
 if (end < 0) {
 stack[stack.length - 1].appendChild(new Comment(s.slice(lt + 4)));
@@ -2441,6 +2697,25 @@ el._innerHTML = s.slice(i, endT);
 el._content = __parseHtmlFragment(el._innerHTML);
 i = endT + 11;
 }
+} else if (upTag === "STYLE" || upTag === "SCRIPT") {
+const closeNeedle = upTag === "STYLE" ? ("<" + "/style") : ("<" + "/script");
+const lowS = s.toLowerCase();
+let pos = i, endR = -1, afterR = n;
+while (pos < n) {
+const idx = lowS.indexOf(closeNeedle, pos);
+if (idx < 0) break;
+const chAfter = lowS[idx + closeNeedle.length];
+if (!chAfter || chAfter === ">" || chAfter === " " || chAfter === "\\t" || chAfter === "\\n" || chAfter === "\\r" || chAfter === "/") {
+endR = idx;
+const gtClose = s.indexOf(">", idx + closeNeedle.length);
+afterR = gtClose >= 0 ? gtClose + 1 : n;
+break;
+}
+pos = idx + closeNeedle.length;
+}
+const rawTxt = endR >= 0 ? s.slice(i, endR) : s.slice(i);
+if (rawTxt) { el._text = rawTxt; el.appendChild(new Text(rawTxt)); }
+i = endR >= 0 ? afterR : n;
 } else {
 stack.push(el);
 }
@@ -2474,7 +2749,7 @@ if (item.src) el._attrs.src = item.src;
 if (item.nonce) el._attrs.nonce = item.nonce;
 if (item.type) { el._attrs.type = item.type; el.type = item.type; }
 if (item.name) { el._attrs.name = item.name; el.name = item.name; }
-if (item.value != null) { el._attrs.value = String(item.value); el.value = String(item.value); }
+if (item.value != null && (tUpper !== "SELECT" || String(item.value) !== "")) { el._attrs.value = String(item.value); el.value = String(item.value); }
 else if (tUpper === "TEXTAREA" && item.text) { el.value = String(item.text); }
 if (item.placeholder) el._attrs.placeholder = item.placeholder;
 if (item.role) el._attrs.role = item.role;
@@ -2716,7 +2991,15 @@ status: "loaded",
 onloading: null, onloadingdone: null, onloadingerror: null,
 get size() { return 8 + added.size; },
 check(f) { return matchFont(f); },
-load(f) { return Promise.resolve(matchFont(f) ? [new FontFace(String(f || "sans-serif"), "")] : []); },
+load(f) {
+const q = String(f || "");
+const famM = /['"]([^'"]+)['"]|\\b([A-Za-z][A-Za-z0-9_-]*)$$/.exec(q.trim());
+const fam = (famM ? (famM[1] || famM[2] || "") : "").toLowerCase();
+if (added.has(fam) || linuxFonts.has(fam)) return Promise.resolve([new FontFace(fam || "sans-serif", "")]);
+const pend = __state.fontPromises && __state.fontPromises[fam];
+if (pend) return pend.then(ff => [ff]);
+return Promise.resolve([]);
+},
 has(ff) { return !!(ff && (added.has(String(ff.family || "").toLowerCase()) || linuxFonts.has(String(ff.family || "").toLowerCase()))); },
 add(ff) { if (ff && ff.family) added.add(String(ff.family).toLowerCase()); return this; },
 delete(ff) { return !!(ff && added.delete(String(ff.family || "").toLowerCase())); },
@@ -2735,8 +3018,16 @@ Object.defineProperties(document, {
 URL: { get() { return __locParsed.href; }, enumerable: true, configurable: true },
 documentURI: { get() { return __locParsed.href; }, enumerable: true, configurable: true },
 cookie: {
-get() { return __cookieJarStr; },
+get() {
+if (__locParsed.protocol === "data:" || __locParsed.origin === "null" || __state.opaqueOrigin) {
+throw new DOMException("Failed to read the 'cookie' property from 'Document': Access is denied for this document.", "SecurityError");
+}
+return __cookieJarStr;
+},
 set(v) {
+if (__locParsed.protocol === "data:" || __locParsed.origin === "null" || __state.opaqueOrigin) {
+throw new DOMException("Failed to set the 'cookie' property on 'Document': Access is denied for this document.", "SecurityError");
+}
 const s = String(v);
 __state.cookiesWritten.push(s);
 const parts = s.split(";");
@@ -2825,7 +3116,7 @@ item(i) { return this[i] || null; },
 namedItem(t) { for (let i = 0; i < this.length; i++) { if (this[i] && this[i].type === t) return this[i]; } return null; }
 }, null);
 MimeTypeArray.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
-const __navLangs = Object.freeze([__cfg.locale || "en-US", "en"]);
+let __navLangs = Object.freeze([__cfg.locale || "en-US", "en"]);
 const __navPlugins = (() => {
 const m1 = { type: "application/pdf", suffixes: "pdf", description: "Portable Document Format" };
 const m2 = { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format" };
@@ -3173,8 +3464,26 @@ replaceState(s, t, u) { __histState = s; if (u != null) { Object.assign(__locPar
 back() {}, forward() {}, go() {}
 }, null);
 const history = Object.create(History.prototype);
-const tz = __cfg.tz || "America/Los_Angeles";
-const loc = __cfg.locale || "en-US";
+let tz = __cfg.tz || "America/Los_Angeles";
+let loc = __cfg.locale || "en-US";
+Object.defineProperty(globalThis, "__bx_set_emulation_locale_tz", {
+value: function(newLoc, newTz, newTzOff) {
+if (typeof newLoc === "string" && newLoc) {
+__cfg.locale = newLoc;
+loc = newLoc;
+const baseLang = newLoc.split("-")[0];
+__navLangs = Object.freeze(baseLang && baseLang !== newLoc ? [newLoc, baseLang] : [newLoc]);
+}
+if (typeof newTz === "string" && newTz) {
+__cfg.tz = newTz;
+tz = newTz;
+}
+if (typeof newTzOff === "number" && isFinite(newTzOff)) {
+__cfg.tzOffset = newTzOff;
+}
+},
+enumerable: false, configurable: true, writable: true
+});
 const Intl = {
 DateTimeFormat: function(l, opts) {
 const o = opts || {};
@@ -4091,7 +4400,7 @@ if (el && (el._innerHTML || (el.childNodes && el.childNodes.length)) && !seen.ha
 walk(el);
 }
 }
-return out.join(" ").replace(/<style[\\s\\S]*?<\\/style>/gi, " ").replace(/<script[\\s\\S]*?<\\/script>/gi, " ");
+return out.join(" ").replace(/\\x3cstyle[\\s\\S]*?\\x3c\\/style>/gi, " ").replace(/\\x3cscript[\\s\\S]*?\\x3c\\/script>/gi, " ");
 };
 __state.dialogs = [];
 __state.transpileModule = function(src) {
@@ -4455,7 +4764,8 @@ entries.push([nm, val]);
 } else if (ty === "checkbox" || ty === "radio") {
 if (n.checked) entries.push([nm, val || "on"]);
 } else if (tag !== "BUTTON" && ty !== "submit" && ty !== "button" && ty !== "reset" && ty !== "image") {
-entries.push([nm, val]);
+const outV = (nm === "_charset_" && ty === "hidden" && !val) ? String((form._attrs && form._attrs["accept-charset"]) || "UTF-8").split(/[\\s,]+/)[0] : val;
+entries.push([nm, outV]);
 }
 }
 const method = String((submitter && submitter._attrs && submitter._attrs.formmethod) || (form._attrs && form._attrs.method) || "GET").toUpperCase();
@@ -4735,6 +5045,8 @@ dom_changed: __state.domVersion !== beforeVer,
 navigated: location.href !== beforeUrl || Boolean(navUrl),
 nav_url: navUrl,
 noreferrer: (!!actLink && /\\bnoreferrer\\b/i.test(String((actLink._attrs && actLink._attrs.rel) || ""))),
+referrer_policy: (actLink && actLink._attrs && actLink._attrs.referrerpolicy) ? String(actLink._attrs.referrerpolicy).trim().toLowerCase() : "",
+is_form_submit: Boolean(formRes && formRes.submitted),
 form_post: (formRes && formRes.form_post) || null,
 validation_errors: (formRes && formRes.validation_errors) || [],
 dialogs: __state.dialogs.slice(),
@@ -4783,6 +5095,9 @@ dom_changed: true, navigated: false, url: location.href, title: document.title |
 };
 }
 if (action === "select") {
+if (el.tagName !== "SELECT") {
+return { ok: false, error: "NOT_A_SELECT", detail: "element is not a <select>: " + String(el.tagName || ""), value: el.value, matched: false, dom_changed: false };
+}
 const targetVal = String(op.value != null ? op.value : "");
 const allOpts = [];
 const walkOpts = (node, groupDisabled) => {
@@ -4814,11 +5129,13 @@ const isMatch = (ov === targetVal || ol === targetVal);
 c.selected = isMatch;
 if (isMatch) { el.value = ov; matched = true; }
 }
-if (!matched) el.value = targetVal;
+if (!matched) {
+return { ok: false, error: "OPTION_NOT_FOUND", detail: "no matching option for value: " + targetVal, value: el.value, matched: false, dom_changed: false, navigated: false, url: location.href, title: document.title || "" };
+}
 __bumpDomVersion();
 __fire(el, "input", InputEvent);
 __fire(el, "change", Event);
-return { ok: true, action, ref: r.ref, value: el.value, matched, dom_changed: true, navigated: false, url: location.href, title: document.title || "" };
+return { ok: true, action, ref: r.ref, value: el.value, matched: true, dom_changed: true, navigated: false, url: location.href, title: document.title || "" };
 }
 if (action === "check" || action === "uncheck") {
 const next = action === "uncheck" ? false : (op.checked != null ? Boolean(op.checked) : !el.checked);
@@ -4839,6 +5156,38 @@ alert(m) { __state.dialogs.push({ type: "alert", message: String(m == null ? "" 
 confirm(m) { const a = __state.dialogAccept; __state.dialogs.push({ type: "confirm", message: String(m == null ? "" : m), handled: a ? "accept" : "dismiss" }); return a; },
 prompt(m, d) { const a = __state.dialogAccept; const v = a ? (__state.dialogPromptText || String(d == null ? "" : d)) : null; __state.dialogs.push({ type: "prompt", message: String(m == null ? "" : m), handled: a ? "accept" : "dismiss", result: v }); return v; },
 history,
+stop() { __state.stopped = true; __state.timers.length = 0; __state.httpReqs.length = 0; },
+BroadcastChannel: class BroadcastChannel extends EventTarget {
+constructor(name) {
+super(); this.name = String(name || ""); this.onmessage = null; this._closed = false;
+if (!__state.bcChannels) __state.bcChannels = Object.create(null);
+if (!__state.bcChannels[this.name]) __state.bcChannels[this.name] = [];
+__state.bcChannels[this.name].push(this);
+}
+postMessage(data) {
+if (this._closed) throw new DOMException("Channel is closed", "InvalidStateError");
+const list = (__state.bcChannels && __state.bcChannels[this.name]) || [];
+for (const peer of list) {
+if (peer !== this && !peer._closed) {
+const ev = new MessageEvent("message", { data, origin: location.origin });
+setTimeout(() => { if (typeof peer.onmessage === "function") peer.onmessage(ev); peer.dispatchEvent(ev); }, 0);
+}
+}
+}
+close() { this._closed = true; }
+},
+EventSource: class EventSource extends EventTarget {
+constructor(url) { super(); this.url = __parseUrl(url, location.href).href; this.readyState = 0; this.onopen = null; this.onmessage = null; this.onerror = null; }
+close() { this.readyState = 2; }
+},
+WebSocket: class WebSocket extends EventTarget {
+constructor(url, protos) { super(); this.url = String(url || ""); this.readyState = 0; this.protocol = ""; this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null; }
+send(d) { if (this.readyState !== 1) throw new DOMException("WebSocket is not open", "InvalidStateError"); }
+close(code, reason) {
+if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException("Invalid close code", "InvalidAccessError");
+this.readyState = 3;
+}
+},
 localStorage: __makeStorage(), sessionStorage: __makeStorage(),
 innerWidth: __innerW, innerHeight: __innerH,
 outerWidth: __outerW, outerHeight: __outerH,
@@ -4984,10 +5333,15 @@ matchMedia(q) {
 const raw = String(q || "").trim();
 const low = raw.toLowerCase();
 let m = false;
-if (low === "" || low === "all" || low === "screen") m = true;
+const emMed = String(__state.emulatedMedia || "").toLowerCase();
+const emCs = String(__state.emulatedColorScheme || "").toLowerCase();
+if (low === "" || low === "all") m = true;
+else if (low === "screen") m = (emMed === "" || emMed === "screen");
+else if (low === "print") m = (emMed === "print");
 else if (low.includes("pointer: fine") || low.includes("any-pointer: fine")) m = true;
 else if (low.includes("hover: hover") || low.includes("any-hover: hover")) m = true;
-else if (low.includes("prefers-color-scheme: dark")) m = true;
+else if (low.includes("prefers-color-scheme: dark")) m = (emCs === "" ? true : emCs === "dark");
+else if (low.includes("prefers-color-scheme: light")) m = (emCs === "light");
 else if (low.includes("prefers-reduced-motion: no-preference")) m = true;
 else if (low.includes("color-gamut: srgb")) m = true;
 else if (low.includes("display-mode: browser")) m = true;
@@ -5248,7 +5602,7 @@ if (__state.idleLongStreak == null) __state.idleLongStreak = 0;
 };
 __state.drainStep = function() {
 const st = __state;
-const hasNet = st.httpReqs.some(r => r.method !== "__WORKER__" && r.method !== "__IMG__");
+const hasNet = st.httpReqs.some(r => r.method !== "__WORKER__" && r.method !== "__IMG__" && r.method !== "__BEACON_POST__" && r.method !== "__BEACON_GET__");
 const maxDelay = hasNet ? 16 : 50;
 const maxRaf = hasNet ? 2 : 4;
 const pickOne = (maxD, allowRaf) => {
@@ -5513,7 +5867,17 @@ if (pol.indexOf("'unsafe-eval'") < 0 && pol.indexOf("'wasm-unsafe-eval'") < 0) {
 throw new (globalThis.WebAssembly && globalThis.WebAssembly.CompileError || Error)("WebAssembly.compile(): Wasm code generation disallowed by embedder (CSP)");
 }
 };
-if (typeof globalThis.WebAssembly === "object" && globalThis.WebAssembly) {
+if (typeof globalThis.WebAssembly === "undefined" || !globalThis.WebAssembly) {
+class WasmCompileError extends Error { constructor(m) { super(m); this.name = "CompileError"; } }
+globalThis.WebAssembly = {
+CompileError: WasmCompileError,
+Module: function() { __checkWasmCsp(); throw new WasmCompileError("WebAssembly compilation unavailable in jitless mode"); },
+compile() { try { __checkWasmCsp(); } catch (e) { return Promise.reject(e); } return Promise.reject(new WasmCompileError("WebAssembly compilation unavailable in jitless mode")); },
+instantiate() { try { __checkWasmCsp(); } catch (e) { return Promise.reject(e); } return Promise.reject(new WasmCompileError("WebAssembly compilation unavailable in jitless mode")); },
+compileStreaming() { try { __checkWasmCsp(); } catch (e) { return Promise.reject(e); } return Promise.reject(new WasmCompileError("WebAssembly compilation unavailable in jitless mode")); },
+instantiateStreaming() { try { __checkWasmCsp(); } catch (e) { return Promise.reject(e); } return Promise.reject(new WasmCompileError("WebAssembly compilation unavailable in jitless mode")); }
+};
+} else if (typeof globalThis.WebAssembly === "object" && globalThis.WebAssembly) {
 const _wa = globalThis.WebAssembly;
 for (const fnName of ["compile", "instantiate", "compileStreaming", "instantiateStreaming"]) {
 if (typeof _wa[fnName] === "function") {
@@ -5658,12 +6022,12 @@ media = o.media; colorScheme = o.colorScheme; csp = o.csp; refPol = o.refPol;
 lsJson = (o.ls && typeof o.ls === "object") ? JSON.stringify(o.ls) : o.ls;
 idbJson = (o.idb && typeof o.idb === "object") ? JSON.stringify(o.idb) : o.idb;
 sx = o.scrollX || 0; sy = o.scrollY || 0;
-if (Array.isArray(o.initScripts) && o.initScripts.length > 0) globalThis.__bx_preload_src = o.initScripts.join(";");
+if (Array.isArray(o.initScripts) && o.initScripts.length > 0) Object.defineProperty(globalThis, "__bx_preload_src", { value: o.initScripts.join(";"), enumerable: false, configurable: true, writable: true });
 }
 if (vw > 0) { __cfg.innerW = vw; try { w.innerWidth = vw; w.outerWidth = vw; if (document.documentElement) document.documentElement.clientWidth = vw; } catch (_) {} }
 if (vh > 0) { __cfg.innerH = vh; try { w.innerHeight = vh; w.outerHeight = vh; if (document.documentElement) document.documentElement.clientHeight = vh; } catch (_) {} }
 if (dpr && parseFloat(dpr) > 0) { try { Object.defineProperty(w, "devicePixelRatio", { value: parseFloat(dpr), configurable: true, enumerable: true }); } catch (_) {} }
-if (touchPts != null && touchPts !== "" && Number(touchPts) >= 0) { const __tpv = Number(touchPts); try { Object.defineProperty(Object.getPrototypeOf(navigator), "maxTouchPoints", { get() { return __tpv; }, configurable: true, enumerable: true }); } catch (_) {} }
+if (touchPts != null && touchPts !== "" && Number(touchPts) >= 0) { const __tpv = Number(touchPts); try { Object.defineProperty(Object.getPrototypeOf(navigator), "maxTouchPoints", { get() { return __tpv; }, configurable: true, enumerable: true }); if (__tpv > 0) { w.ontouchstart = null; } else { delete w.ontouchstart; } } catch (_) {} }
 if (media != null) __state.emulatedMedia = String(media).toLowerCase();
 if (colorScheme != null) __state.emulatedColorScheme = String(colorScheme).toLowerCase();
 if (csp) __state.csp = String(csp);
@@ -5759,6 +6123,10 @@ const isFixed = (pos === "fixed");
 if (cs && cs.backfaceVisibility === "hidden" && /rotate[XY]\\(\\s*180deg\\s*\\)/i.test(String(cs.transform || ""))) return;
 const r = el.getBoundingClientRect();
 let bx = Math.round(r.left || 0), by = Math.round(r.top || 0), bw = Math.round(r.width || 0), bh = Math.round(r.height || 0);
+if (tg === "VIDEO" && el._posterRgb && bw > 0 && bh > 0) {
+boxes.push({ x: bx, y: by, w: bw, h: bh, r: el._posterRgb[0], g: el._posterRgb[1], b: el._posterRgb[2], fixed: isFixed });
+styled = true;
+}
 if (isFixed) {
 const stL = (st + ";" + String((cs && cs.cssText) || "")).toLowerCase();
 const csInset = cs ? String(cs.inset || "").trim() : "";
@@ -5927,18 +6295,32 @@ globalThis.__bx_dispatch_storage_event(k, cur[k], null, srcUrl);
 for (const [k, v] of [["__bx_apply_v061_cfg", __bx_apply_v061_cfg], ["__bx_export_ls", __bx_export_ls], ["__bx_export_idb", __bx_export_idb], ["__bx_collect_paint", __bx_collect_paint], ["__bx_dispatch_storage_event", __bx_dispatch_storage_event], ["__bx_sync_ls_and_fire", __bx_sync_ls_and_fire]]) { Object.defineProperty(globalThis, k, { value: v, enumerable: false, configurable: true, writable: true }); }
 function __queueImgLoad(img) {
 if (!img || img._bxImgQueued) return;
-const rawSrc = (img._attrs && img._attrs.src) || "";
+for (let __p = img.parentNode; __p; __p = __p.parentNode) { if (__p.tagName === "NOSCRIPT") return; }
+const rawSrc = (img._attrs && (img.tagName === "VIDEO" ? img._attrs.poster : img._attrs.src)) || "";
 if (!rawSrc || rawSrc.startsWith("data:") || rawSrc.startsWith("blob:")) { img.complete = true; return; }
-const hasHandler = !!(img.onload || (img._attrs && (img._attrs.onload || img._attrs.onerror)) || (img._listeners && (img._listeners.load || img._listeners.error)));
-if (!hasHandler) return;
+const isLazy = img._attrs && String(img._attrs.loading || "").toLowerCase() === "lazy";
+if (isLazy) return;
+if (img._isStyleImg && ((img.style && img.style.display === "none") || /display\\s*:\\s*none/i.test(String((img._attrs && img._attrs.style) || "")))) return;
+const __imgAbs = __parseUrl(rawSrc, location.href).href;
+if (location.protocol === "https:" && __imgAbs.startsWith("http:")) { img.complete = true; img.naturalWidth = 0; img.naturalHeight = 0; return; }
+const __hasH = !!(img.onload || img.onerror || (img._attrs && (img._attrs.onload || img._attrs.onerror || img._attrs.referrerpolicy)) || (img._listeners && (img._listeners.load || img._listeners.error)) || (img.tagName === "VIDEO" && img._attrs && img._attrs.poster));
+if (!__hasH) return;
 img._bxImgQueued = true;
 img.complete = false;
 const id = __state.nextHttpId++;
+const refPol = (img._attrs && img._attrs.referrerpolicy) ? String(img._attrs.referrerpolicy).trim().toLowerCase() : "";
 __state.httpResolvers[id] = {
 resolve(res) {
 img.complete = true;
-img.naturalWidth = (res && res.ok) ? 1 : 0;
-img.naturalHeight = (res && res.ok) ? 1 : 0;
+const body = (res && res.body) ? String(res.body) : "";
+let nw = (res && res.ok) ? 1 : 0, nh = (res && res.ok) ? 1 : 0;
+if (body.startsWith("IMG:")) {
+const ps = body.slice(4).split(",");
+if (ps.length >= 2) { nw = parseInt(ps[0], 10) || nw; nh = parseInt(ps[1], 10) || nh; }
+if (ps.length >= 5) { img._posterRgb = [parseInt(ps[2], 10) || 0, parseInt(ps[3], 10) || 0, parseInt(ps[4], 10) || 0]; }
+}
+img.naturalWidth = nw; img.naturalHeight = nh;
+if (img.tagName === "VIDEO" && nw > 0 && nh > 0 && (!img._attrs || (!img._attrs.width && !img._attrs.height))) { img._offsetW = nw; img._offsetH = nh; }
 if (img._attrs && img._attrs.onload && typeof img.onload !== "function") {
 try { new Function(img._attrs.onload).call(img); } catch (_) {}
 }
@@ -5946,15 +6328,85 @@ try { __fire(img, (res && res.ok) ? "load" : "error", Event, { bubbles: false })
 },
 reject() {
 img.complete = true;
+img.naturalWidth = 0; img.naturalHeight = 0;
 try { __fire(img, "error", Event, { bubbles: false }); } catch (_) {}
 }
 };
-__state.httpReqs.push({ id, method: "__IMG__", url: __parseUrl(rawSrc, location.href).href, body: "", contentType: "" });
+__state.httpReqs.push({ id, method: "__IMG__", url: __parseUrl(rawSrc, location.href).href, body: "", contentType: refPol });
 }
+function __parseImportMaps() {
+for (let i = 0; i < __allElements.length; i++) {
+const el = __allElements[i];
+if (el.tagName === "SCRIPT" && el._attrs && String(el._attrs.type || "").trim().toLowerCase() === "importmap") {
+try {
+const obj = JSON.parse(String(el.textContent || "").trim());
+if (obj && typeof obj === "object") {
+if (obj.imports && typeof obj.imports === "object") Object.assign(__state.importMap.imports, obj.imports);
+if (obj.scopes && typeof obj.scopes === "object") {
+for (const sk of Object.keys(obj.scopes)) {
+__state.importMap.scopes[sk] = Object.assign(__state.importMap.scopes[sk] || Object.create(null), obj.scopes[sk]);
+}
+}
+}
+} catch (_) {}
+}
+}
+}
+function __queueFontFaces() {
+__state.fontPromises = Object.create(null);
+const supFmt = new Set(["", "truetype", "opentype", "woff", "woff2"]);
+for (let i = 0; i < __allElements.length; i++) {
+const el = __allElements[i];
+if (el.tagName !== "STYLE") continue;
+const css = String(el.textContent || "");
+const ffRe = /@font-face\\s*\\{([^}]*)\\}/gi;
+let fm;
+while ((fm = ffRe.exec(css)) !== null) {
+const blk = fm[1];
+const famM = /font-family\\s*:\\s*(?:['"]([^'"]+)['"]|([^;\\s}]+))/i.exec(blk);
+const srcM = /url\\(\\s*['"]?([^)'"]+)['"]?\\s*\\)(?:\\s*format\\(\\s*['"]?([^)'"]+)['"]?\\s*\\))?/i.exec(blk);
+if (!famM || !srcM) continue;
+const fam = String(famM[1] || famM[2] || "").trim().toLowerCase();
+const fmt = String(srcM[2] || "").trim().toLowerCase();
+if (!fam || !supFmt.has(fmt)) continue;
+const furl = __parseUrl(srcM[1].trim(), location.href).href;
+const id = __state.nextHttpId++;
+const p = new Promise((resolve, reject) => {
+__state.httpResolvers[id] = {
+resolve(res) {
+if (res && res.ok) {
+const ff = new FontFace(fam, furl); ff.status = "loaded";
+document.fonts.add(ff);
+resolve(ff);
+} else { reject(new DOMException("Font load failed", "NetworkError")); }
+},
+reject() { reject(new DOMException("Font load failed", "NetworkError")); }
+};
+});
+__state.fontPromises[fam] = p;
+__state.httpReqs.push({ id, method: "__FONT__", url: furl, body: "", contentType: fmt });
+}
+}
+}
+__parseImportMaps();
+__queueFontFaces();
 for (let __ii = 0; __ii < __allElements.length; __ii++) {
 const __el0 = __allElements[__ii];
 if (__el0.tagName === "IFRAME") __queueIframeLoad(__el0);
-else if (__el0.tagName === "IMG") __queueImgLoad(__el0);
+else if (__el0.tagName === "IMG" || (__el0.tagName === "VIDEO" && __el0._attrs && __el0._attrs.poster)) __queueImgLoad(__el0);
+}
+// #511 safe <object>/<embed> in removed frame + #837 popup sessionStorage shallow copy
+if (typeof HTMLElement === "function") {
+const _origOpen = globalThis.open;
+globalThis.open = function(u, nm, feat) {
+const w = typeof _origOpen === "function" ? _origOpen.call(globalThis, u, nm, feat) : { closed: false, close() { this.closed = true; } };
+if (w && typeof w === "object" && !w.sessionStorage) {
+const _ss = Object.create(null);
+try { if (globalThis.sessionStorage) { for (let i = 0; i < globalThis.sessionStorage.length; i++) { const k = globalThis.sessionStorage.key(i); if (k != null) _ss[k] = globalThis.sessionStorage.getItem(k); } } } catch (_) {}
+w.sessionStorage = { getItem(k) { return Object.prototype.hasOwnProperty.call(_ss, String(k)) ? _ss[String(k)] : null; }, setItem(k, v) { _ss[String(k)] = String(v); }, removeItem(k) { delete _ss[String(k)]; }, clear() { for (const k of Object.keys(_ss)) delete _ss[k]; }, get length() { return Object.keys(_ss).length; }, key(i) { return Object.keys(_ss)[i] ?? null; } };
+}
+return w;
+};
 }
 __bootDone = true;
 __state.mutated = false;

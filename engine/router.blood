@@ -380,3 +380,26 @@ test "idle-time auto-freeze respects pin and active" {
     set_freeze_policy(mut r, true, 6, 0, 0)
     assert select_idle_evict_tabs(r, t3, 999999).is_empty()
 }
+
+pub fn set_tab_form_state(mut state: RouterState, tab_id: u64, form_state_json: str) {
+    if form_state_json.is_empty() { return }
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            state.tabs[i].form_state_json = form_state_json.clone()
+            return
+        }
+        continue(i + 1)
+    }
+}
+pub fn set_tab_url_title(mut state: RouterState, tab_id: u64, url: str, title: str) {
+    loop (i: u64 = 0) {
+        if i >= state.tabs.len() { break }
+        if state.tabs[i].id == tab_id {
+            state.tabs[i].url = url.clone()
+            state.tabs[i].title = title.clone()
+            return
+        }
+        continue(i + 1)
+    }
+}

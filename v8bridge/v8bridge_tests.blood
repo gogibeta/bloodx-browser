@@ -1,408 +1,404 @@
 namespace v8bridge
 fn test_host_add(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
-    let x = if a.count() > 0 { v8.to_number(iso, a.arg(iso, 0))? } else { v8.smi(0) }
-    let y = if a.count() > 1 { v8.to_number(iso, a.arg(iso, 1))? } else { v8.smi(0) }
-    v8.new_number(iso, v8.number_value(x) + v8.number_value(y))
+  let x = if a.count() > 0 { v8.to_number(iso, a.arg(iso, 0))? } else { v8.smi(0) }
+  let y = if a.count() > 1 { v8.to_number(iso, a.arg(iso, 1))? } else { v8.smi(0) }
+  v8.new_number(iso, v8.number_value(x) + v8.number_value(y))
 }
 fn test_host_getter(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
-    v8.new_string(iso, "bloodx-native-prop")
+  v8.new_string(iso, "bloodx-native-prop")
 }
 test "v8bridge01: isolate jitless default, multi-context isolation, and clean disposal" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let iso = match v8_create_isolate(false) {
-                .Ok(i) => i
-                .Err(_) => { assert false; return }
-            }
-            let ctx1 = v8_new_context(iso)
-            let ctx2 = v8_new_context(iso)
-            let r1 = v8_eval_script(iso, ctx1, "globalThis.secret = 'ctx1'; globalThis.secret", "c1.js")
-            let r2 = v8_eval_script(iso, ctx2, "typeof globalThis.secret", "c2.js")
-            assert r1.ok && r1.value == "ctx1"
-            assert r2.ok && r2.value == "undefined"
-            v8_dispose_isolate(iso)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let iso = match v8_create_isolate(false) {
+        .Ok(i) => i
+        .Err(_) => { assert false; return }
+      }
+      let ctx1 = v8_new_context(iso)
+      let ctx2 = v8_new_context(iso)
+      let r1 = v8_eval_script(iso, ctx1, "globalThis.secret = 'ctx1'; globalThis.secret", "c1.js")
+      let r2 = v8_eval_script(iso, ctx2, "typeof globalThis.secret", "c2.js")
+      assert r1.ok && r1.value == "ctx1"
+      assert r2.ok && r2.value == "undefined"
+      v8_dispose_isolate(iso)
     }
+  }
 }
 test "v8bridge02: native Blood host callback and native getter accessor" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let iso = match v8_create_isolate(false) {
-                .Ok(i) => i
-                .Err(_) => { assert false; return }
-            }
-            let ctx = v8_new_context(iso)
-            let g = v8_context_global(ctx)
-            let e = v8.entry_id()
-            v8_install_host_fn(iso, ctx, g, "hostAdd", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_add(i, a))))
-            v8_install_accessor(iso, ctx, g, "hostTag", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_getter(i, a))), 0)
-            let r = v8_eval_script(iso, ctx, "hostAdd(19, 23) + ':' + hostTag", "host.js")
-            assert r.ok && r.value == "42:bloodx-native-prop"
-            v8_dispose_isolate(iso)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let iso = match v8_create_isolate(false) {
+        .Ok(i) => i
+        .Err(_) => { assert false; return }
+      }
+      let ctx = v8_new_context(iso)
+      let g = v8_context_global(ctx)
+      let e = v8.entry_id()
+      v8_install_host_fn(iso, ctx, g, "hostAdd", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_add(i, a))))
+      v8_install_accessor(iso, ctx, g, "hostTag", v8.Sys.entry(e, |i, a| v8.js(i, try test_host_getter(i, a))), 0)
+      let r = v8_eval_script(iso, ctx, "hostAdd(19, 23) + ':' + hostTag", "host.js")
+      assert r.ok && r.value == "42:bloodx-native-prop"
+      v8_dispose_isolate(iso)
     }
+  }
 }
 test "v8bridge03: Promise microtasks, Symbol, Proxy, and Reflect pass-through" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let iso = match v8_create_isolate(false) {
-                .Ok(i) => i
-                .Err(_) => { assert false; return }
-            }
-            let ctx = v8_new_context(iso)
-            let r1 = v8_eval_script(iso, ctx, "var out = ''; const sym = Symbol('k'); const p = new Proxy({a: 7}, { get(t, k) { return k === sym ? 99 : Reflect.get(t, k) * 2; } }); Promise.resolve(p.a + p[sym]).then(v => { out = String(v); }); 'ok'", "m.js")
-            assert r1.ok
-            let r2 = v8_eval_script(iso, ctx, "out", "m2.js")
-            assert r2.ok && r2.value == "113"
-            v8_dispose_isolate(iso)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let iso = match v8_create_isolate(false) {
+        .Ok(i) => i
+        .Err(_) => { assert false; return }
+      }
+      let ctx = v8_new_context(iso)
+      let r1 = v8_eval_script(iso, ctx, "var out = ''; const sym = Symbol('k'); const p = new Proxy({a: 7}, { get(t, k) { return k === sym ? 99 : Reflect.get(t, k) * 2; } }); Promise.resolve(p.a + p[sym]).then(v => { out = String(v); }); 'ok'", "m.js")
+      assert r1.ok
+      let r2 = v8_eval_script(iso, ctx, "out", "m2.js")
+      assert r2.ok && r2.value == "113"
+      v8_dispose_isolate(iso)
     }
+  }
 }
 test "v8bridge04: Latin-1 binary strings and Uint8Array/ArrayBuffer byte interop" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let iso = match v8_create_isolate(false) {
-                .Ok(i) => i
-                .Err(_) => { assert false; return }
-            }
-            let ctx = v8_new_context(iso)
-            let raw: [u8; 4] = [0x00, 0x7f, 0x80, 0xff]
-            let s = v8_str_from_latin1(iso, raw)
-            let back = v8_str_to_latin1(iso, s)
-            assert back.len() == 4 && back[0] == 0x00 && back[1] == 0x7f && back[2] == 0x80 && back[3] == 0xff
-            match v8_bytes_to_uint8array(iso, raw) {
-                .Some(ta) => {
-                    let b2 = v8_buffer_to_bytes(iso, ta)
-                    assert b2.len() == 4 && b2[0] == 0x00 && b2[3] == 0xff
-                }
-                .None => assert false
-            }
-            v8_dispose_isolate(iso)
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let iso = match v8_create_isolate(false) {
+        .Ok(i) => i
+        .Err(_) => { assert false; return }
+      }
+      let ctx = v8_new_context(iso)
+      let raw: [u8; 4] = [0x00, 0x7f, 0x80, 0xff]
+      let s = v8_str_from_latin1(iso, raw)
+      let back = v8_str_to_latin1(iso, s)
+      assert back.len() == 4 && back[0] == 0x00 && back[1] == 0x7f && back[2] == 0x80 && back[3] == 0xff
+      match v8_bytes_to_uint8array(iso, raw) {
+        .Some(ta) => {
+          let b2 = v8_buffer_to_bytes(iso, ta)
+          assert b2.len() == 4 && b2[0] == 0x00 && b2[3] == 0xff
         }
+        .None => assert false
+      }
+      v8_dispose_isolate(iso)
     }
+  }
 }
 test "v8bridge05: wall-clock watchdog terminates infinite loop cleanly" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let iso = match v8_create_isolate(false) {
-                .Ok(i) => i
-                .Err(_) => { assert false; return }
-            }
-            let ctx = v8_new_context(iso)
-            let r = v8_eval_script_budgeted(iso, ctx, "while (true) {}", "inf.js", 80)
-            assert !r.ok && r.terminated
-            // Isolate remains usable after termination is cleared
-            let r2 = v8_eval_script(iso, ctx, "String(1 + 2)", "after.js")
-            assert r2.ok && r2.value == "3"
-            v8_dispose_isolate(iso)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let iso = match v8_create_isolate(false) {
+        .Ok(i) => i
+        .Err(_) => { assert false; return }
+      }
+      let ctx = v8_new_context(iso)
+      let r = v8_eval_script_budgeted(iso, ctx, "while (true) {}", "inf.js", 80)
+      assert !r.ok && r.terminated
+      let r2 = v8_eval_script(iso, ctx, "String(1 + 2)", "after.js")
+      assert r2.ok && r2.value == "3"
+      v8_dispose_isolate(iso)
     }
+  }
 }
 test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle SHA-256, and DOM patch sync" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let pr = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
-            let doc = engine.parse_html_dom("https://example.test/page", "<html><body><div id=\"out\">Computing...</div></body></html>")
-            let sess = match v8_session_new(doc, pr, "init=1", false, 2000) {
-                .Ok(s) => s
-                .Err(_) => { assert false; return }
-            }
-            let code = """
-                document.cookie = "SG_SS=tok_123; path=/";
-                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-                const el = document.getElementById("out");
-                crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc")).then(buf => {
-                    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-                    el.innerHTML = "FP:" + hex.slice(0, 8) + ":" + tz;
-                });
-                location.replace("/next?ok=1");
-                typeof globalThis.__bx_sha256_hex
-            """
-            let r = v8_session_run_script(mut sess, code, "page.js", false)
-            assert r.ok && r.value == "undefined"
-            v8_session_drain_event_loop(mut sess, true, 4, true)
-            let cookies = v8_session_take_cookies(sess)
-            let nav = v8_session_take_nav_url(sess)
-            let patched = v8_session_sync_to_doc(sess, mut doc)
-            v8_session_dispose(sess)
-            assert cookies.len() == 1 && cookies[0].starts_with("SG_SS=tok_123")
-            assert nav == "https://example.test/next?ok=1"
-            assert patched >= 1
-            // SHA-256("abc") starts with ba7816bf
-            let found = false
-            for nd in doc.nodes { if nd.text.contains("FP:ba7816bf:America/Los_Angeles") { found = true } }
-            assert found
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let pr = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+      let doc = engine.parse_html_dom("https://example.test/page", "<html><body><div id=\"out\">Computing...</div></body></html>")
+      let sess = match v8_session_new(doc, pr, "init=1", false, 2000) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+      }
+      let code = """
+        document.cookie = "SG_SS=tok_123; path=/";
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const el = document.getElementById("out");
+        crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc")).then(buf => {
+          const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+          el.innerHTML = "FP:" + hex.slice(0, 8) + ":" + tz;
+        });
+        location.replace("/next?ok=1");
+        typeof globalThis.__bx_sha256_hex
+      """
+      let r = v8_session_run_script(mut sess, code, "page.js", false)
+      assert r.ok && r.value == "undefined"
+      v8_session_drain_event_loop(mut sess, true, 4, true)
+      let cookies = v8_session_take_cookies(sess)
+      let nav = v8_session_take_nav_url(sess)
+      let patched = v8_session_sync_to_doc(sess, mut doc)
+      v8_session_dispose(sess)
+      assert cookies.len() == 1 && cookies[0].starts_with("SG_SS=tok_123")
+      assert nav == "https://example.test/next?ok=1"
+      assert patched >= 1
+      let found = false
+      for nd in doc.nodes { if nd.text.contains("FP:ba7816bf:America/Los_Angeles") { found = true } }
+      assert found
     }
+  }
 }
 test "v8bridge07_blob_file_formdata_multipart" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let doc = engine.parse_html_dom("https://example.test/", "<html><body><div id=\"out\"></div></body></html>")
-            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
-            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
-                .Ok(s) => s
-                .Err(_) => { assert false; return }
-            }
-            let code = """
-                const b = new Blob(["hello ", "world"], { type: "text/plain" });
-                const f = new File([b, "!"], "note.txt", { type: "text/plain", lastModified: 1700000000000 });
-                const u = URL.createObjectURL(f);
-                const fd = new FormData();
-                fd.append("field1", "val1");
-                fd.append("upload", f);
-                let frText = "";
-                const fr = new FileReader();
-                fr.onload = () => { frText = fr.result; };
-                fr.readAsText(f);
-                fetch("/upload", { method: "POST", body: fd });
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", "/upload-xhr");
-                xhr.send(fd);
-                const okUrl = u.startsWith("blob:");
-                URL.revokeObjectURL(u);
-                JSON.stringify({
-                    bSize: b.size,
-                    fName: f.name,
-                    fSize: f.size,
-                    fType: f.type,
-                    okUrl,
-                    hasUpload: fd.has("upload"),
-                    gotField: fd.get("field1")
-                });
-            """
-            let r = v8_session_run_script(mut sess, code, "t7.js", false)
-            assert r.ok && r.value.contains("\"fName\":\"note.txt\"") && r.value.contains("\"fSize\":12") && r.value.contains("\"okUrl\":true") && r.value.contains("\"hasUpload\":true")
-            v8_session_drain_event_loop(mut sess, false, 8, true)
-            let reqs = v8_session_take_http_reqs(sess)
-            let r_fr = v8_session_run_script(mut sess, "frText", "t7_fr.js", false)
-            v8_session_dispose(sess)
-            assert r_fr.ok && r_fr.value == "hello world!"
-            assert reqs.len() == 2
-            assert reqs[0].content_type.starts_with("multipart/form-data; boundary=----BloodXFormBoundary")
-            assert reqs[0].body.contains("Content-Disposition: form-data; name=\"field1\"\r\n\r\nval1\r\n")
-            assert reqs[0].body.contains("Content-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello world!\r\n")
-            assert reqs[1].content_type.starts_with("multipart/form-data; boundary=")
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let doc = engine.parse_html_dom("https://example.test/", "<html><body><div id=\"out\"></div></body></html>")
+      let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+      let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+      }
+      let code = """
+        const b = new Blob(["hello ", "world"], { type: "text/plain" });
+        const f = new File([b, "!"], "note.txt", { type: "text/plain", lastModified: 1700000000000 });
+        const u = URL.createObjectURL(f);
+        const fd = new FormData();
+        fd.append("field1", "val1");
+        fd.append("upload", f);
+        let frText = "";
+        const fr = new FileReader();
+        fr.onload = () => { frText = fr.result; };
+        fr.readAsText(f);
+        fetch("/upload", { method: "POST", body: fd });
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/upload-xhr");
+        xhr.send(fd);
+        const okUrl = u.startsWith("blob:");
+        URL.revokeObjectURL(u);
+        JSON.stringify({
+          bSize: b.size,
+          fName: f.name,
+          fSize: f.size,
+          fType: f.type,
+          okUrl,
+          hasUpload: fd.has("upload"),
+          gotField: fd.get("field1")
+        });
+      """
+      let r = v8_session_run_script(mut sess, code, "t7.js", false)
+      assert r.ok && r.value.contains("\"fName\":\"note.txt\"") && r.value.contains("\"fSize\":12") && r.value.contains("\"okUrl\":true") && r.value.contains("\"hasUpload\":true")
+      v8_session_drain_event_loop(mut sess, false, 8, true)
+      let reqs = v8_session_take_http_reqs(sess)
+      let r_fr = v8_session_run_script(mut sess, "frText", "t7_fr.js", false)
+      v8_session_dispose(sess)
+      assert r_fr.ok && r_fr.value == "hello world!"
+      assert reqs.len() == 2
+      assert reqs[0].content_type.starts_with("multipart/form-data; boundary=----BloodXFormBoundary")
+      assert reqs[0].body.contains("Content-Disposition: form-data; name=\"field1\"\r\n\r\nval1\r\n")
+      assert reqs[0].body.contains("Content-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello world!\r\n")
+      assert reqs[1].content_type.starts_with("multipart/form-data; boundary=")
     }
+  }
 }
 test "v8bridge08_current_script_parent_and_dynamic_import" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let doc = engine.parse_html_dom("https://crates.test/", "<html><body><div id=\"root\"><script>/*s0*/</script></div></body></html>")
-            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
-            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
-                .Ok(s) => s
-                .Err(_) => { assert false; return }
-            }
-            v8_session_set_current_script(sess, 0)
-            let code = """
-                const cs = document.currentScript;
-                const pe = cs ? cs.parentElement : null;
-                const frag = document.createDocumentFragment();
-                const span = document.createElement("span");
-                span.textContent = "mounted";
-                frag.appendChild(span);
-                pe.insertBefore(frag, cs);
-                import("/_app/immutable/entry/start.js");
-                JSON.stringify({
-                    parentId: pe ? pe.id : "",
-                    connected: cs ? cs.isConnected : false,
-                    sameOwner: cs ? (cs.ownerDocument === document) : false,
-                    stable: document.getElementById("root") === pe
-                });
-            """
-            let r = v8_session_run_script(mut sess, code, "t8.js", false)
-            v8_session_set_current_script(sess, -1)
-            assert r.ok && r.value.contains("\"parentId\":\"root\"") && r.value.contains("\"connected\":true") && r.value.contains("\"sameOwner\":true") && r.value.contains("\"stable\":true")
-            let reqs = v8_session_take_http_reqs(sess)
-            v8_session_dispose(sess)
-            assert reqs.len() == 1 && reqs[0].method == "__MODULE__" && reqs[0].url == "https://crates.test/_app/immutable/entry/start.js"
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let doc = engine.parse_html_dom("https://crates.test/", "<html><body><div id=\"root\"><script>/*s0*/</script></div></body></html>")
+      let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+      let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+      }
+      v8_session_set_current_script(sess, 0)
+      let code = """
+        const cs = document.currentScript;
+        const pe = cs ? cs.parentElement : null;
+        const frag = document.createDocumentFragment();
+        const span = document.createElement("span");
+        span.textContent = "mounted";
+        frag.appendChild(span);
+        pe.insertBefore(frag, cs);
+        import("/_app/immutable/entry/start.js");
+        JSON.stringify({
+          parentId: pe ? pe.id : "",
+          connected: cs ? cs.isConnected : false,
+          sameOwner: cs ? (cs.ownerDocument === document) : false,
+          stable: document.getElementById("root") === pe
+        });
+      """
+      let r = v8_session_run_script(mut sess, code, "t8.js", false)
+      v8_session_set_current_script(sess, -1)
+      assert r.ok && r.value.contains("\"parentId\":\"root\"") && r.value.contains("\"connected\":true") && r.value.contains("\"sameOwner\":true") && r.value.contains("\"stable\":true")
+      let reqs = v8_session_take_http_reqs(sess)
+      v8_session_dispose(sess)
+      assert reqs.len() == 1 && reqs[0].method == "__MODULE__" && reqs[0].url == "https://crates.test/_app/immutable/entry/start.js"
     }
+  }
 }
 test "v8bridge09_mutation_observer_message_channel_shadow_dom" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let doc = engine.parse_html_dom("https://yt.test/", "<html><body><div id=\"host\"></div></body></html>")
-            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
-            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
-                .Ok(s) => s
-                .Err(_) => { assert false; return }
-            }
-            let code = """
-                const host = document.getElementById("host");
-                let observed = [];
-                const mo = new MutationObserver(recs => {
-                    for (const rec of recs) observed.push(rec.type + ":" + (rec.addedNodes ? rec.addedNodes.length : 0) + ":" + (rec.attributeName || ""));
-                });
-                mo.observe(host, { childList: true, attributes: true, subtree: true });
-                const child = document.createElement("p");
-                child.textContent = "live-video-card";
-                host.appendChild(child);
-                host.setAttribute("data-ready", "1");
-                const sr = host.attachShadow({ mode: "open" });
-                const sdiv = document.createElement("div");
-                sdiv.textContent = "shadow-text";
-                sr.appendChild(sdiv);
-                const mc = new MessageChannel();
-                let msgGot = "";
-                mc.port2.onmessage = ev => { msgGot = ev.data; };
-                mc.port1.postMessage("ping-yt");
-                const hdoc = document.implementation.createHTMLDocument("sub");
-                const nf = NodeFilter.SHOW_ELEMENT;
-                const me = new MouseEvent("click", { clientX: 10 });
-                JSON.stringify({ nf, meType: me.type, hdocTitle: hdoc.title });
-            """
-            let r = v8_session_run_script(mut sess, code, "t9.js", false)
-            assert r.ok && r.value.contains("\"nf\":1") && r.value.contains("\"meType\":\"click\"") && r.value.contains("\"hdocTitle\":\"sub\"")
-            v8_session_drain_event_loop(mut sess, false, 8, true)
-            let r2 = v8_session_run_script(mut sess, "JSON.stringify({ observed, msgGot })", "t9_chk.js", false)
-            let patched = v8_session_sync_to_doc(sess, mut doc)
-            v8_session_dispose(sess)
-            assert r2.ok && r2.value.contains("childList:1:") && r2.value.contains("attributes:0:data-ready") && r2.value.contains("ping-yt")
-            assert patched >= 1
-            let f1 = false; let f2 = false
-            for nd in doc.nodes { if nd.text.contains("live-video-card") { f1 = true }; if nd.text.contains("shadow-text") { f2 = true } }
-            assert f1 && f2
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let doc = engine.parse_html_dom("https://yt.test/", "<html><body><div id=\"host\"></div></body></html>")
+      let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+      let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+      }
+      let code = """
+        const host = document.getElementById("host");
+        let observed = [];
+        const mo = new MutationObserver(recs => {
+          for (const rec of recs) observed.push(rec.type + ":" + (rec.addedNodes ? rec.addedNodes.length : 0) + ":" + (rec.attributeName || ""));
+        });
+        mo.observe(host, { childList: true, attributes: true, subtree: true });
+        const child = document.createElement("p");
+        child.textContent = "live-video-card";
+        host.appendChild(child);
+        host.setAttribute("data-ready", "1");
+        const sr = host.attachShadow({ mode: "open" });
+        const sdiv = document.createElement("div");
+        sdiv.textContent = "shadow-text";
+        sr.appendChild(sdiv);
+        const mc = new MessageChannel();
+        let msgGot = "";
+        mc.port2.onmessage = ev => { msgGot = ev.data; };
+        mc.port1.postMessage("ping-yt");
+        const hdoc = document.implementation.createHTMLDocument("sub");
+        const nf = NodeFilter.SHOW_ELEMENT;
+        const me = new MouseEvent("click", { clientX: 10 });
+        JSON.stringify({ nf, meType: me.type, hdocTitle: hdoc.title });
+      """
+      let r = v8_session_run_script(mut sess, code, "t9.js", false)
+      assert r.ok && r.value.contains("\"nf\":1") && r.value.contains("\"meType\":\"click\"") && r.value.contains("\"hdocTitle\":\"sub\"")
+      v8_session_drain_event_loop(mut sess, false, 8, true)
+      let r2 = v8_session_run_script(mut sess, "JSON.stringify({ observed, msgGot })", "t9_chk.js", false)
+      let patched = v8_session_sync_to_doc(sess, mut doc)
+      v8_session_dispose(sess)
+      assert r2.ok && r2.value.contains("childList:1:") && r2.value.contains("attributes:0:data-ready") && r2.value.contains("ping-yt")
+      assert patched >= 1
+      let f1 = false; let f2 = false
+      for nd in doc.nodes { if nd.text.contains("live-video-card") { f1 = true }; if nd.text.contains("shadow-text") { f2 = true } }
+      assert f1 && f2
     }
+  }
 }
 test "v8bridge10_creepjs_template_patch_iframe_isolation_and_serialize" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let html_src = "<html><body><div id=\"fp-app\"><fingerprint><div id=\"fingerprint-data\"><div id=\"fuzzy-fingerprint\">0000</div></div></fingerprint></div></body></html>"
-            let doc = engine.parse_html_dom("https://creep.test/", html_src)
-            let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
-            let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
-                .Ok(s) => s
-                .Err(_) => { assert false; return }
-            }
-            let code = """
-                function html(s) {
-                    const t = document.createElement("template");
-                    t.innerHTML = s;
-                    return document.importNode(t.content, true);
-                }
-                function patch(oldEl, newEl) {
-                    if (!oldEl) return null;
-                    oldEl.parentNode?.replaceChild(newEl, oldEl);
-                }
-                // Simulate CreepJS cssMedia iframe body.innerHTML write (must NOT clobber main document.body)
-                const ifr = document.createElement("iframe");
-                document.body.appendChild(ifr);
-                ifr.contentDocument.body.innerHTML = "<style>@media(min-width:1px){}</style>";
-                // Patch #fingerprint-data, then #fuzzy-fingerprint, then #creep-fingerprint via timer
-                patch(document.getElementById("fingerprint-data"), html('<div id="fingerprint-data"><div id="creep-fingerprint">FP ID: Computing...</div><div id="fuzzy-fingerprint">Fuzzy: 0000</div><div>Headless 44%</div></div>'));
-                patch(document.getElementById("fuzzy-fingerprint"), html('<div id="fuzzy-fingerprint">Fuzzy: 085671757184fbfd</div>'));
-                setTimeout(() => {
-                    patch(document.getElementById("creep-fingerprint"), html('<div class="ellipsis-all">FP ID: <span>b</span><span>2</span><span>f</span><span>8</span></div>'));
-                }, 50);
-                "ok"
-            """
-            let r = v8_session_run_script(mut sess, code, "t10.js", false)
-            assert r.ok
-            v8_session_drain_event_loop(mut sess, false, 8, true)
-            let patched = v8_session_sync_to_doc(sess, mut doc)
-            v8_session_dispose(sess)
-            assert patched >= 1
-            let parts: Vec<str> = []
-            for nd in doc.nodes { if !nd.text.is_empty() { parts.push(nd.text.clone()) } }
-            let txt = std.text.join(parts, " ")
-            assert txt.contains("Headless 44%") && txt.contains("Fuzzy: 085671757184fbfd") && txt.contains("FP ID:") && txt.contains("b") && txt.contains("8")
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let html_src = "<html><body><div id=\"fp-app\"><fingerprint><div id=\"fingerprint-data\"><div id=\"fuzzy-fingerprint\">0000</div></div></fingerprint></div></body></html>"
+      let doc = engine.parse_html_dom("https://creep.test/", html_src)
+      let profile = try { engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))? } catch { _ => engine.linux_desktop_profile("America/Los_Angeles", 480) }
+      let sess = match v8_session_new(doc.clone(), profile, "", false, 3000) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+      }
+      let code = """
+        function html(s) {
+          const t = document.createElement("template");
+          t.innerHTML = s;
+          return document.importNode(t.content, true);
         }
+        function patch(oldEl, newEl) {
+          if (!oldEl) return null;
+          oldEl.parentNode?.replaceChild(newEl, oldEl);
+        }
+        const ifr = document.createElement("iframe");
+        document.body.appendChild(ifr);
+        ifr.contentDocument.body.innerHTML = "<style>@media(min-width:1px){}</style>";
+        patch(document.getElementById("fingerprint-data"), html('<div id="fingerprint-data"><div id="creep-fingerprint">FP ID: Computing...</div><div id="fuzzy-fingerprint">Fuzzy: 0000</div><div>Headless 44%</div></div>'));
+        patch(document.getElementById("fuzzy-fingerprint"), html('<div id="fuzzy-fingerprint">Fuzzy: 085671757184fbfd</div>'));
+        setTimeout(() => {
+          patch(document.getElementById("creep-fingerprint"), html('<div class="ellipsis-all">FP ID: <span>b</span><span>2</span><span>f</span><span>8</span></div>'));
+        }, 50);
+        "ok"
+      """
+      let r = v8_session_run_script(mut sess, code, "t10.js", false)
+      assert r.ok
+      v8_session_drain_event_loop(mut sess, false, 8, true)
+      let patched = v8_session_sync_to_doc(sess, mut doc)
+      v8_session_dispose(sess)
+      assert patched >= 1
+      let parts: Vec<str> = []
+      for nd in doc.nodes { if !nd.text.is_empty() { parts.push(nd.text.clone()) } }
+      let txt = std.text.join(parts, " ")
+      assert txt.contains("Headless 44%") && txt.contains("Fuzzy: 085671757184fbfd") && txt.contains("FP ID:") && txt.contains("b") && txt.contains("8")
     }
+  }
 }
 test "v0.14 coherence: single Chrome version across UA, userAgentData.brands, and getHighEntropyValues" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let p = engine.seal_identity(engine.with_host_cores(engine.linux_desktop_profile("America/Los_Angeles", 480), 8))?
-            let doc = engine.parse_html_dom("https://example.com/", "<html><body>hi</body></html>")
-            let sess = match v8_session_new(doc, p, "", false, 2000) {
-                .Ok(v) => v, .Err(_) => { assert false; return }
-            }
-            let r = v8_session_run_script(mut sess,
-                "let out=''; navigator.userAgentData.getHighEntropyValues(['fullVersionList','platformVersion','architecture','bitness']).then(h => { out = navigator.userAgentData.brands.map(b=>b.brand+':'+b.version).join('|') + '||' + h.uaFullVersion + '||' + navigator.hardwareConcurrency + '||' + new Date().getTimezoneOffset() + '||' + window.innerHeight + '||' + screen.height + '||' + (typeof window.chrome) + '||' + navigator.plugins.length; });",
-                "coh.js", false)
-            assert r.ok
-            v8_session_drain_event_loop(mut sess, false, 8, true)
-            let chk = v8_session_run_script(mut sess, "out", "chk.js", false)
-            assert chk.ok
-            assert chk.value.contains("Chromium:154")
-            assert chk.value.contains("Google Chrome:154")
-            assert !chk.value.contains("134")
-            assert chk.value.contains("||8||480||963||1080||object||5")
-            v8_session_dispose(sess)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let p = engine.seal_identity(engine.with_host_cores(engine.linux_desktop_profile("America/Los_Angeles", 480), 8))?
+      let doc = engine.parse_html_dom("https://example.com/", "<html><body>hi</body></html>")
+      let sess = match v8_session_new(doc, p, "", false, 2000) {
+        .Ok(v) => v, .Err(_) => { assert false; return }
+      }
+      let r = v8_session_run_script(mut sess,
+        "let out=''; navigator.userAgentData.getHighEntropyValues(['fullVersionList','platformVersion','architecture','bitness']).then(h => { out = navigator.userAgentData.brands.map(b=>b.brand+':'+b.version).join('|') + '||' + h.uaFullVersion + '||' + navigator.hardwareConcurrency + '||' + new Date().getTimezoneOffset() + '||' + window.innerHeight + '||' + screen.height + '||' + (typeof window.chrome) + '||' + navigator.plugins.length; });",
+        "coh.js", false)
+      assert r.ok
+      v8_session_drain_event_loop(mut sess, false, 8, true)
+      let chk = v8_session_run_script(mut sess, "out", "chk.js", false)
+      assert chk.ok
+      assert chk.value.contains("Chromium:154")
+      assert chk.value.contains("Google Chrome:154")
+      assert !chk.value.contains("134")
+      assert chk.value.contains("||8||480||963||1080||object||5")
+      v8_session_dispose(sess)
     }
+  }
 }
 test "v0.14 coherence: WebGL1+2 params and non-Proxy iframe.contentWindow" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let p = engine.seal_identity(engine.with_host_cores(engine.linux_desktop_profile("America/Los_Angeles", 480), 8))?
-            let doc = engine.parse_html_dom("https://example.com/", "<html><body><canvas id='c'></canvas><iframe id='f'></iframe></body></html>")
-            let sess = match v8_session_new(doc, p, "", false, 2000) {
-                .Ok(v) => v, .Err(_) => { assert false; return }
-            }
-            let r = v8_session_run_script(mut sess,
-                "const gl = document.getElementById('c').getContext('webgl'); const ext1 = gl.getExtension('WEBGL_draw_buffers'); const ext2 = gl.getExtension('EXT_texture_filter_anisotropic'); const cw = document.getElementById('f').contentWindow; [gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0], gl.getParameter(ext1.MAX_DRAW_BUFFERS_WEBGL), gl.getParameter(ext2.MAX_TEXTURE_MAX_ANISOTROPY_EXT), cw instanceof Window, cw.self === cw].join(',');",
-                "gl.js", false)
-            assert r.ok
-            assert r.value == "16384,8,16,true,true"
-            v8_session_dispose(sess)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let p = engine.seal_identity(engine.with_host_cores(engine.linux_desktop_profile("America/Los_Angeles", 480), 8))?
+      let doc = engine.parse_html_dom("https://example.com/", "<html><body><canvas id='c'></canvas><iframe id='f'></iframe></body></html>")
+      let sess = match v8_session_new(doc, p, "", false, 2000) {
+        .Ok(v) => v, .Err(_) => { assert false; return }
+      }
+      let r = v8_session_run_script(mut sess,
+        "const gl = document.getElementById('c').getContext('webgl'); const ext1 = gl.getExtension('WEBGL_draw_buffers'); const ext2 = gl.getExtension('EXT_texture_filter_anisotropic'); const cw = document.getElementById('f').contentWindow; [gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0], gl.getParameter(ext1.MAX_DRAW_BUFFERS_WEBGL), gl.getParameter(ext2.MAX_TEXTURE_MAX_ANISOTROPY_EXT), cw instanceof Window, cw.self === cw].join(',');",
+        "gl.js", false)
+      assert r.ok
+      assert r.value == "16384,8,16,true,true"
+      v8_session_dispose(sess)
     }
+  }
 }
 test "v0.14 agentic: structured snapshot refs, password masking, fill/type/select/check/validation/submit, and STALE_REF" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let p = engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))?
-            let html = "<html><head><title>Signup</title></head><body><form action='/register' method='GET'><label for='em'>Email</label><input id='em' name='email' type='email' required><label for='pw'>Password</label><input id='pw' name='password' type='password' required><select id='plan' name='plan'><option value='free'>Free</option><option value='pro'>Pro</option></select><input id='tos' name='tos' type='checkbox' required><button type='submit'>Create Account</button></form></body></html>"
-            let doc = engine.parse_html_dom("https://signup.test/", html)
-            let sess = match v8_session_new(doc, p, "", false, 2000) {
-                .Ok(v) => v, .Err(_) => { assert false; return }
-            }
-            let snap = v8_session_agent_snapshot(sess, 32000)
-            assert snap.contains("\"ref\":\"e1\"")
-            assert snap.contains("\"Email\"")
-            assert snap.contains("\"Password\"")
-            let bad_sub = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e5\"}")
-            assert bad_sub.contains("validation_errors")
-            assert bad_sub.contains("Please fill out this field")
-            let f1 = v8_session_agent_action(sess, "{\"action\":\"fill\",\"selector\":\"e1\",\"value\":\"alice@example.com\"}")
-            assert f1.contains("\"ok\":true")
-            let f2 = v8_session_agent_action(sess, "{\"action\":\"fill\",\"selector\":\"e2\",\"value\":\"SuperSecret123!\"}")
-            assert f2.contains("\"[masked]\"")
-            assert !f2.contains("SuperSecret123!")
-            let snap2 = v8_session_agent_snapshot(sess, 32000)
-            assert snap2.contains("\"[masked]\"")
-            assert !snap2.contains("SuperSecret123!")
-            let s1 = v8_session_agent_action(sess, "{\"action\":\"select\",\"selector\":\"e3\",\"value\":\"pro\"}")
-            assert s1.contains("\"value\":\"pro\"")
-            let c1 = v8_session_agent_action(sess, "{\"action\":\"check\",\"selector\":\"e4\"}")
-            assert c1.contains("\"checked\":true")
-            let ok_sub = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e5\"}")
-            assert ok_sub.contains("https://signup.test/register?email=alice%40example.com")
-            let stale = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e999\"}")
-            assert stale.contains("STALE_REF")
-            v8_session_dispose(sess)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let p = engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))?
+      let html = "<html><head><title>Signup</title></head><body><form action='/register' method='GET'><label for='em'>Email</label><input id='em' name='email' type='email' required><label for='pw'>Password</label><input id='pw' name='password' type='password' required><select id='plan' name='plan'><option value='free'>Free</option><option value='pro'>Pro</option></select><input id='tos' name='tos' type='checkbox' required><button type='submit'>Create Account</button></form></body></html>"
+      let doc = engine.parse_html_dom("https://signup.test/", html)
+      let sess = match v8_session_new(doc, p, "", false, 2000) {
+        .Ok(v) => v, .Err(_) => { assert false; return }
+      }
+      let snap = v8_session_agent_snapshot(sess, 32000)
+      assert snap.contains("\"ref\":\"e1\"")
+      assert snap.contains("\"Email\"")
+      assert snap.contains("\"Password\"")
+      let bad_sub = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e5\"}")
+      assert bad_sub.contains("validation_errors")
+      assert bad_sub.contains("Please fill out this field")
+      let f1 = v8_session_agent_action(sess, "{\"action\":\"fill\",\"selector\":\"e1\",\"value\":\"alice@example.com\"}")
+      assert f1.contains("\"ok\":true")
+      let f2 = v8_session_agent_action(sess, "{\"action\":\"fill\",\"selector\":\"e2\",\"value\":\"SuperSecret123!\"}")
+      assert f2.contains("\"[masked]\"")
+      assert !f2.contains("SuperSecret123!")
+      let snap2 = v8_session_agent_snapshot(sess, 32000)
+      assert snap2.contains("\"[masked]\"")
+      assert !snap2.contains("SuperSecret123!")
+      let s1 = v8_session_agent_action(sess, "{\"action\":\"select\",\"selector\":\"e3\",\"value\":\"pro\"}")
+      assert s1.contains("\"value\":\"pro\"")
+      let c1 = v8_session_agent_action(sess, "{\"action\":\"check\",\"selector\":\"e4\"}")
+      assert c1.contains("\"checked\":true")
+      let ok_sub = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e5\"}")
+      assert ok_sub.contains("https://signup.test/register?email=alice%40example.com")
+      let stale = v8_session_agent_action(sess, "{\"action\":\"click\",\"selector\":\"e999\"}")
+      assert stale.contains("STALE_REF")
+      v8_session_dispose(sess)
     }
+  }
 }
 test "v0.14 agentic: dialogs alert/confirm/prompt capture and SPA history.pushState" {
-    provide { std.Unsafe } {
-        provide { v8.Sys } {
-            let p = engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))?
-            let doc = engine.parse_html_dom("https://spa.test/", "<html><body><button id='b' onclick='alert(1)'>Go</button></body></html>")
-            let sess = match v8_session_new(doc, p, "", false, 2000) {
-                .Ok(v) => v, .Err(_) => { assert false; return }
-            }
-            let r = v8_session_run_script(mut sess, "alert('hi'); const c = confirm('ok?'); const pr = prompt('name?', 'Bob'); history.pushState({}, '', '/dashboard'); [c, pr, location.pathname].join('|');", "dlg.js", false)
-            assert r.ok
-            assert r.value == "true|Bob|/dashboard"
-            let dlgs = v8_session_take_dialogs(sess)
-            assert dlgs.contains("alert") && dlgs.contains("confirm") && dlgs.contains("prompt")
-            v8_session_dispose(sess)
-        }
+  provide { std.Unsafe } {
+    provide { v8.Sys } {
+      let p = engine.seal_identity(engine.linux_desktop_profile("America/Los_Angeles", 480))?
+      let doc = engine.parse_html_dom("https://spa.test/", "<html><body><button id='b' onclick='alert(1)'>Go</button></body></html>")
+      let sess = match v8_session_new(doc, p, "", false, 2000) {
+        .Ok(v) => v, .Err(_) => { assert false; return }
+      }
+      let r = v8_session_run_script(mut sess, "alert('hi'); const c = confirm('ok?'); const pr = prompt('name?', 'Bob'); history.pushState({}, '', '/dashboard'); [c, pr, location.pathname].join('|');", "dlg.js", false)
+      assert r.ok
+      assert r.value == "true|Bob|/dashboard"
+      let dlgs = v8_session_take_dialogs(sess)
+      assert dlgs.contains("alert") && dlgs.contains("confirm") && dlgs.contains("prompt")
+      v8_session_dispose(sess)
     }
+  }
 }

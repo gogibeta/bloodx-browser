@@ -9,31 +9,31 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "bin", "bloodx")
 def clean_env(tmp_home):
-  return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp_home}
+ return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp_home}
 def run_html(html):
-  class H(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a):
-      pass
-    def do_GET(self):
-      self.send_response(200)
-      self.send_header("Content-Type", "text/html")
-      self.end_headers()
-      self.wfile.write(html.encode())
-  socketserver.TCPServer.allow_reuse_address = True
-  srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
-  port = srv.server_address[1]
-  threading.Thread(target=srv.serve_forever, daemon=True).start()
-  try:
-    with tempfile.TemporaryDirectory() as tmp:
-      r = subprocess.run(
-        [BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"],
-        capture_output=True, text=True, env=clean_env(tmp), timeout=10
-      )
-      return r.stdout
-  finally:
-    srv.shutdown()
+ class H(http.server.BaseHTTPRequestHandler):
+  def log_message(self, *a):
+   pass
+  def do_GET(self):
+   self.send_response(200)
+   self.send_header("Content-Type", "text/html")
+   self.end_headers()
+   self.wfile.write(html.encode())
+ socketserver.TCPServer.allow_reuse_address = True
+ srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
+ port = srv.server_address[1]
+ threading.Thread(target=srv.serve_forever, daemon=True).start()
+ try:
+  with tempfile.TemporaryDirectory() as tmp:
+   r = subprocess.run(
+    [BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"],
+    capture_output=True, text=True, env=clean_env(tmp), timeout=10
+   )
+   return r.stdout
+ finally:
+  srv.shutdown()
 def test_1_parent_node_children_and_iterables():
-  out = run_html("""<!doctype html><html><body>
+ out = run_html("""<!doctype html><html><body>
 <div id="box" name="nb" data-k="1"><span>S</span></div>
 <div id="out"></div><script>
 const frag = document.createDocumentFragment();
@@ -52,9 +52,9 @@ const ok = arr.length === 1
   && Array.isArray(performance.getEntries());
 document.getElementById("out").textContent = "ITER:" + ok;
 </script></body></html>""")
-  assert "ITER:true" in out, f"got: {out}"
+ assert "ITER:true" in out, f"got: {out}"
 def test_2_compound_matches_and_events():
-  out = run_html("""<!doctype html><html><body>
+ out = run_html("""<!doctype html><html><body>
 <a id="us" class="country-link primary" href="https://example.com/us" data-geo="us">US</a>
 <div id="out"></div><script>
 const a = document.querySelector('a.country-link[data-geo="us"]');
@@ -66,9 +66,9 @@ a.dispatchEvent(new MouseEvent("click"));
 const ok = a !== null && a.id === "us" && a.matches("div, a.primary[href*='/us']") && hits === 1 && pathLen >= 2;
 document.getElementById("out").textContent = "SEL_EV:" + ok;
 </script></body></html>""")
-  assert "SEL_EV:true" in out, f"got: {out}"
+ assert "SEL_EV:true" in out, f"got: {out}"
 def test_3_abort_signal_range_and_w3c_events():
-  out = run_html("""<!doctype html><html><body><div id="out"></div><script>
+ out = run_html("""<!doctype html><html><body><div id="out"></div><script>
 const ac = new AbortController();
 let abortedEv = false;
 ac.signal.addEventListener("abort", () => { abortedEv = true; });
@@ -81,34 +81,34 @@ const ok = (ac.signal instanceof AbortSignal) && ac.signal.aborted && abortedEv
   && frag.children.length === 1 && ae.animationName === "fade" && te.propertyName === "opacity";
 document.getElementById("out").textContent = "YT_APIS:" + ok;
 </script></body></html>""")
-  assert "YT_APIS:true" in out, f"got: {out}"
+ assert "YT_APIS:true" in out, f"got: {out}"
 def test_4_real_v8_iframe_realm():
-  out = run_html("""<!doctype html><html><body><div id="out"></div><script>
+ out = run_html("""<!doctype html><html><body><div id="out"></div><script>
 const ifr = document.createElement("iframe");
 document.body.appendChild(ifr);
 const cw = ifr.contentWindow;
 const ok = cw !== null && cw !== window && typeof cw.Object === "function" && cw.Object !== window.Object && cw.Array !== window.Array;
 document.getElementById("out").textContent = "REALM:" + ok;
 </script></body></html>""")
-  assert "REALM:true" in out, f"got: {out}"
+ assert "REALM:true" in out, f"got: {out}"
 def main():
-  tests = [
-    ("parent_node_children_and_iterables", test_1_parent_node_children_and_iterables),
-    ("compound_matches_and_events", test_2_compound_matches_and_events),
-    ("abort_signal_range_and_w3c_events", test_3_abort_signal_range_and_w3c_events),
-    ("real_v8_iframe_realm", test_4_real_v8_iframe_realm),
-  ]
-  passed = 0
-  failed = 0
-  for name, fn in tests:
-    try:
-      fn()
-      print(f"PASS {name}")
-      passed += 1
-    except Exception as e:
-      print(f"FAIL {name}: {e}")
-      failed += 1
-  print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
-  sys.exit(0 if failed == 0 else 1)
+ tests = [
+  ("parent_node_children_and_iterables", test_1_parent_node_children_and_iterables),
+  ("compound_matches_and_events", test_2_compound_matches_and_events),
+  ("abort_signal_range_and_w3c_events", test_3_abort_signal_range_and_w3c_events),
+  ("real_v8_iframe_realm", test_4_real_v8_iframe_realm),
+ ]
+ passed = 0
+ failed = 0
+ for name, fn in tests:
+  try:
+   fn()
+   print(f"PASS {name}")
+   passed += 1
+  except Exception as e:
+   print(f"FAIL {name}: {e}")
+   failed += 1
+ print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+ sys.exit(0 if failed == 0 else 1)
 if __name__ == "__main__":
-  main()
+ main()

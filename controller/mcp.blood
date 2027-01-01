@@ -65,6 +65,11 @@ pub struct BrowserSession {
     pub origin_idb_vals: Vec<str>,
     pub saved_scroll_x: u64,
     pub saved_scroll_y: u64,
+    pub captured_resources: Vec<engine.CapturedResource>,
+    pub text_only_fetch: bool,
+    pub orig_locale: str,
+    pub orig_timezone: str,
+    pub orig_tz_offset_min: i64,
 }
 pub fn json_quote(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 8)
@@ -298,7 +303,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.82.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.91.0"
     }
     let router = engine.router_new(engine.EngineMode.Native)
     apply_freeze_policy_from_config_and_env(mut router, "")
@@ -318,6 +323,9 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     } else {
         engine.cookie_jar_new()
     }
+    let orig_loc_init = sealed.locale.clone()
+    let orig_tz_init = sealed.timezone.clone()
+    let orig_tz_off_init = sealed.timezone_offset_min
     BrowserSession {
         router: router,
         profile: sealed,
@@ -384,6 +392,11 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         origin_idb_vals: Vec.new<str>(),
         saved_scroll_x: 0,
         saved_scroll_y: 0,
+        captured_resources: Vec.new<engine.CapturedResource>(),
+        text_only_fetch: false,
+        orig_locale: orig_loc_init,
+        orig_timezone: orig_tz_init,
+        orig_tz_offset_min: orig_tz_off_init,
     }
 }
 pub fn path_label(_tier: engine.ActiveTier) -> str {
@@ -502,12 +515,16 @@ pub fn mcp_tools_list_json() -> str {
         tool_def("decide", "Recommend next browser action for a goal using deterministic scoring", "\"goal\":{\"type\":\"string\"}"),
         tool_def("headed_info", "Return headed live-view URL, profile dir, and proxy configuration", ""),
         tool_def("session_list", "List active MCP session state (stdio or HTTP multi-session)", ""),
+        tool_def("save_pdf", "Render current page as native PDF 1.4 (returns base64 and writes verified file to output_path or path alias)", "\"output_path\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"landscape\":{\"type\":\"boolean\"},\"print_background\":{\"type\":\"boolean\"},\"printBackground\":{\"type\":\"boolean\"},\"displayHeaderFooter\":{\"type\":\"boolean\"},\"pageRanges\":{\"type\":\"string\"}"),
+        tool_def("list_resources", "Enumerate captured page/session resources (deduped, filterable by type/url_pattern, paginated)", "\"type\":{\"type\":\"string\"},\"url_pattern\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}"),
+        tool_def("save_resources", "Save captured resources to folder or zip at output_path (alias path) with manifest.json, beautify, link rewrite, and sourcemap extraction", "\"output_path\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"beautify\":{\"type\":\"boolean\"},\"rewrite_links\":{\"type\":\"boolean\"},\"include_sourcemaps\":{\"type\":\"boolean\"},\"extract_sourcemaps\":{\"type\":\"boolean\"},\"max_file_bytes\":{\"type\":\"integer\"},\"max_total_bytes\":{\"type\":\"integer\"}"),
+        tool_def("save_har", "Export captured session network activity as HAR 1.2 JSON to output_path (alias path; redacts Authorization/Cookie/Set-Cookie)", "\"output_path\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"include_bodies\":{\"type\":\"boolean\"}"),
     ]
     let joined = std.text.join(tools, ",")
     "{\"tools\":[$joined]}"
 }
 pub fn count_mcp_tools() -> u64 {
-    83
+    87
 }
 fn err_json(code: str, detail: str) -> str {
     "{\"ok\":false,\"error\":${json_quote(code)},\"detail\":${json_quote(detail)}}"
@@ -536,7 +553,7 @@ pub fn handle_mcp_frame(
     }
     if method.starts_with("notifications/") { return "" }
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.82.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.91.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"

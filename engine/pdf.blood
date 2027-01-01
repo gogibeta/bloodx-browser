@@ -1,0 +1,368 @@
+namespace engine
+
+pub struct PdfOptions {
+    pub paper_w_pt: u64,
+    pub paper_h_pt: u64,
+    pub landscape: bool,
+    pub margin_top_pt: u64,
+    pub margin_bottom_pt: u64,
+    pub margin_left_pt: u64,
+    pub margin_right_pt: u64,
+    pub scale_pct: u64,
+    pub print_background: bool,
+    pub display_header_footer: bool,
+    pub header_template: str,
+    pub footer_template: str,
+    pub page_ranges: str,
+    pub prefer_css_page_size: bool,
+}
+
+pub fn pdf_options_default() -> PdfOptions {
+    PdfOptions {
+        paper_w_pt: 612,
+        paper_h_pt: 792,
+        landscape: false,
+        margin_top_pt: 29,
+        margin_bottom_pt: 29,
+        margin_left_pt: 29,
+        margin_right_pt: 29,
+        scale_pct: 100,
+        print_background: false,
+        display_header_footer: false,
+        header_template: "",
+        footer_template: "",
+        page_ranges: "",
+        prefer_css_page_size: false,
+    }
+}
+
+// Fix 2: Escape PDF literal string metacharacters (\, (, )) and sanitize multibyte/control bytes
+pub fn pdf_escape_text(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(b.len() + 16)
+    loop (i: u64 = 0) {
+        if i >= b.len() { break }
+        let c = b[i]
+        if c == 92 {
+            out.push_str("\\\\")
+        } else if c == 40 {
+            out.push_str("\\(")
+        } else if c == 41 {
+            out.push_str("\\)")
+        } else if c >= 32 && c <= 126 {
+            out.push_byte(c)
+        } else if c == 9 || c == 10 || c == 13 {
+            out.push_byte(32)
+        } else if c >= 128 {
+            // Map common UTF-8 punctuation cleanly or emit ASCII '?' without breaking Tj
+            if i + 2 < b.len() && c == 0xE2 && b[i + 1] == 0x80 {
+                let c2 = b[i + 2]
+                if c2 == 0x93 || c2 == 0x94 { out.push_byte(45) }
+                else if c2 == 0x98 || c2 == 0x99 { out.push_byte(39) }
+                else if c2 == 0x9C || c2 == 0x9D { out.push_byte(34) }
+                else if c2 == 0xA2 { out.push_byte(42) }
+                else if c2 == 0xA6 { out.push_str("...") }
+                else { out.push_byte(32) }
+                continue(i + 3)
+            }
+            if c >= 0xF0 {
+                out.push_byte(63)
+                continue(i + 4)
+            } else if c >= 0xE0 {
+                out.push_byte(63)
+                continue(i + 3)
+            } else if c >= 0xC0 {
+                out.push_byte(63)
+                continue(i + 2)
+            }
+        }
+        continue(i + 1)
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// Fix 3: Strict validation + 1-based pageRanges parser like "1-2,4" (empty = include all)
+pub fn pdf_ranges_valid(ranges: str) -> bool {
+    let trimmed = ranges.trim()
+    if trimmed.is_empty() { return true }
+    let parts = trimmed.split(",")
+    let saw_tok = false
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let tok = parts[i].trim()
+        if tok.is_empty() { return false }
+        saw_tok = true
+        let dash = try { tok.find("-")? } catch { _ => tok.len() }
+        if dash < tok.len() {
+            let lo_s = tok[0..dash].trim()
+            let hi_s = tok[dash + 1..tok.len()].trim()
+            if lo_s.is_empty() && hi_s.is_empty() { return false }
+            let lo: u64 = if lo_s.is_empty() { 1 } else { try { std.num.parse_u64(lo_s)? } catch { _ => return false } }
+            let hi: u64 = if hi_s.is_empty() { 999999 } else { try { std.num.parse_u64(hi_s)? } catch { _ => return false } }
+            if lo == 0 || hi == 0 || lo > hi { return false }
+        } else {
+            let n = try { std.num.parse_u64(tok)? } catch { _ => return false }
+            if n == 0 { return false }
+        }
+        continue(i + 1)
+    }
+    saw_tok
+}
+
+pub fn pdf_page_included(page_num: u64, total_pages: u64, ranges: str) -> bool {
+    let trimmed = ranges.trim()
+    if trimmed.is_empty() { return true }
+    if !pdf_ranges_valid(trimmed) { return false }
+    let parts = trimmed.split(",")
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let tok = parts[i].trim()
+        if !tok.is_empty() {
+            let dash = try { tok.find("-")? } catch { _ => tok.len() }
+            if dash < tok.len() {
+                let lo_s = tok[0..dash].trim()
+                let hi_s = tok[dash + 1..tok.len()].trim()
+                let lo: u64 = if lo_s.is_empty() { 1 } else { try { std.num.parse_u64(lo_s)? } catch { _ => 0 } }
+                let hi: u64 = if hi_s.is_empty() { total_pages } else { try { std.num.parse_u64(hi_s)? } catch { _ => 0 } }
+                if lo > 0 && hi >= lo && page_num >= lo && page_num <= hi { return true }
+            } else {
+                let n = try { std.num.parse_u64(tok)? } catch { _ => 0 }
+                if n > 0 && n == page_num { return true }
+            }
+        }
+        continue(i + 1)
+    }
+    false
+}
+
+// Fix 4: Word-wrap text into lines bounded by max_chars per line
+pub fn pdf_wrap_lines(text: str, max_chars: u64) -> Vec<str> {
+    let lim = if max_chars < 20 { 20 } else { max_chars }
+    let out: Vec<str> = []
+    let raw_lines = text.lines()
+    loop (li: u64 = 0) {
+        if li >= raw_lines.len() { break }
+        let line = raw_lines[li].trim()
+        if line.is_empty() {
+            if !out.is_empty() && !out[out.len() - 1].is_empty() {
+                out.push("")
+            }
+            continue(li + 1)
+        }
+        let words = line.split(" ")
+        let cur = ""
+        loop (wi: u64 = 0) {
+            if wi >= words.len() { break }
+            let w = words[wi].trim()
+            if w.is_empty() { continue(wi + 1) }
+            if cur.is_empty() {
+                if w.len() <= lim {
+                    cur = w
+                } else {
+                    out.push(cap_str(w, lim))
+                }
+            } else if cur.len() + 1 + w.len() <= lim {
+                cur = "$cur $w"
+            } else {
+                out.push(cur)
+                cur = if w.len() <= lim { w } else { cap_str(w, lim) }
+            }
+            continue(wi + 1)
+        }
+        if !cur.is_empty() { out.push(cur) }
+        continue(li + 1)
+    }
+    if out.is_empty() { out.push("(empty document)") }
+    out
+}
+
+fn pad10(n: u64) -> str {
+    let s = std.text.show(n)
+    if s.len() >= 10 { return s }
+    let zeros = 10 - s.len()
+    let out = std.bytes.Bytes.with_capacity(10)
+    loop (i: u64 = 0) {
+        if i >= zeros { break }
+        out.push_byte(48)
+        continue(i + 1)
+    }
+    out.push_str(s)
+    try { out.to_str()? } catch { _ => "0000000000" }
+}
+
+fn pdf_tpl_subst(tpl: str, title: str, url: str, page_num: u64, total: u64) -> str {
+    let s = tpl.replace("{{title}}", title)
+    let s2 = s.replace("{{url}}", url)
+    let s3 = s2.replace("{{page}}", std.text.show(page_num))
+    s3.replace("{{total}}", std.text.show(total))
+}
+
+// Fix 1-7: Render a valid multi-page PDF 1.4 document with exact xref offsets, escaping,
+// geometry, wrapping, header/footer/background, and Document Info metadata.
+pub fn render_page_pdf_bytes(url: str, title: str, text: str, opts: PdfOptions) -> (u64, Vec<u8>) {
+    let pw = if opts.landscape { opts.paper_h_pt } else { opts.paper_w_pt }
+    let ph = if opts.landscape { opts.paper_w_pt } else { opts.paper_h_pt }
+    let pw_safe = if pw < 144 { 612 } else { pw }
+    let ph_safe = if ph < 144 { 792 } else { ph }
+    let ml = if opts.margin_left_pt < pw_safe / 3 { opts.margin_left_pt } else { 29 }
+    let mr = if opts.margin_right_pt < pw_safe / 3 { opts.margin_right_pt } else { 29 }
+    let mt = if opts.margin_top_pt < ph_safe / 3 { opts.margin_top_pt } else { 29 }
+    let mb = if opts.margin_bottom_pt < ph_safe / 3 { opts.margin_bottom_pt } else { 29 }
+    let scale = if opts.scale_pct < 10 { 10 } else if opts.scale_pct > 200 { 200 } else { opts.scale_pct }
+    let font_pt: u64 = if (10 * scale) / 100 < 6 { 6 } else { (10 * scale) / 100 }
+    let lead_pt: u64 = font_pt + 4
+    let usable_w = pw_safe - ml - mr
+    let char_w = if font_pt * 6 / 10 < 4 { 4 } else { font_pt * 6 / 10 }
+    let max_chars = usable_w / char_w
+    let usable_h = ph_safe - mt - mb - (if opts.display_header_footer { 44 } else { 20 })
+    let lines_per_page = if usable_h / lead_pt < 5 { 5 } else { usable_h / lead_pt }
+
+    let full_body = if !title.is_empty() { "$title\n$url\n\n$text" } else if !url.is_empty() { "$url\n\n$text" } else { text }
+    let all_lines = pdf_wrap_lines(full_body, max_chars)
+    let raw_pages: u64 = (all_lines.len() + lines_per_page - 1) / lines_per_page
+    let total_raw = if raw_pages == 0 { 1 } else { raw_pages }
+
+    // Validate + filter pages by page_ranges
+    if !pdf_ranges_valid(opts.page_ranges) { return (0, []) }
+    let kept_indices: Vec<u64> = []
+    loop (p: u64 = 0) {
+        if p >= total_raw { break }
+        if pdf_page_included(p + 1, total_raw, opts.page_ranges) {
+            kept_indices.push(p)
+        }
+        continue(p + 1)
+    }
+    if kept_indices.is_empty() {
+        if !opts.page_ranges.trim().is_empty() { return (0, []) }
+        kept_indices.push(0)
+    }
+    let page_count = kept_indices.len()
+
+    // Object numbering:
+    // 1: Catalog, 2: Pages, 3: Font (Helvetica), 4: Info
+    // For each page i in 0..page_count: Page obj = 5 + 2*i, Content stream obj = 6 + 2*i
+    let total_objs: u64 = 4 + page_count * 2
+    let out = std.bytes.Bytes.with_capacity(4096 + page_count * 1024)
+    // Fix 1: PDF 1.4 header + 4-byte binary comment
+    out.push_str("%PDF-1.4\n%")
+    out.push_byte(0xE2)
+    out.push_byte(0xE3)
+    out.push_byte(0xCF)
+    out.push_byte(0xD3)
+    out.push_byte(10)
+
+    let offsets: Vec<u64> = []
+    offsets.push(0) // object 0 (free)
+
+    // Obj 1: Catalog
+    offsets.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /PageLayout /SinglePage >>\nendobj\n")
+
+    // Obj 2: Pages
+    let kids_s = std.bytes.Bytes.with_capacity(page_count * 12)
+    loop (i: u64 = 0) {
+        if i >= page_count { break }
+        let pobj = 5 + i * 2
+        if i > 0 { kids_s.push_byte(32) }
+        kids_s.push_str("${std.text.show(pobj)} 0 R")
+        continue(i + 1)
+    }
+    let kids_str = try { kids_s.to_str()? } catch { _ => "5 0 R" }
+    offsets.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [$kids_str] /Count ${std.text.show(page_count)} >>\nendobj\n")
+
+    // Obj 3: Standard Type1 Helvetica font
+    offsets.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n")
+
+    // Obj 4: Document Info (Fix 6)
+    let safe_title = pdf_escape_text(if title.is_empty() { url } else { title })
+    offsets.push(out.len())
+    out.push_str("4 0 obj\n<< /Title ($safe_title) /Creator (BloodX Native PDF Engine) /Producer (BloodX v0.91.0) >>\nendobj\n")
+
+    // Per-page objects & content streams
+    loop (pi: u64 = 0) {
+        if pi >= page_count { break }
+        let orig_p = kept_indices[pi]
+        let pobj = 5 + pi * 2
+        let cobj = 6 + pi * 2
+        offsets.push(out.len())
+        out.push_str("${std.text.show(pobj)} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${std.text.show(pw_safe)} ${std.text.show(ph_safe)}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${std.text.show(cobj)} 0 R >>\nendobj\n")
+
+        let stream = std.bytes.Bytes.with_capacity(1024)
+        // Fix 5: Background fill when printBackground=true
+        if opts.print_background {
+            stream.push_str("0.97 0.98 0.99 rg 0 0 ${std.text.show(pw_safe)} ${std.text.show(ph_safe)} re f 0 0 0 rg\n")
+        }
+        // Fix 5: Optional header & footer
+        if opts.display_header_footer {
+            let hdr_raw = if opts.header_template.is_empty() { "{{title}}" } else { opts.header_template }
+            let ftr_raw = if opts.footer_template.is_empty() { "{{url}}  Page {{page}} / {{total}}" } else { opts.footer_template }
+            let hdr_t = pdf_escape_text(pdf_tpl_subst(hdr_raw, title, url, orig_p + 1, total_raw))
+            let ftr_t = pdf_escape_text(pdf_tpl_subst(ftr_raw, title, url, orig_p + 1, total_raw))
+            let hy = ph_safe - (if mt > 14 { mt - 10 } else { 14 })
+            let fy = if mb > 12 { mb - 10 } else { 10 }
+            stream.push_str("BT /F1 8 Tf ${std.text.show(ml)} ${std.text.show(hy)} Td ($hdr_t) Tj ET\n")
+            stream.push_str("BT /F1 8 Tf ${std.text.show(ml)} ${std.text.show(fy)} Td ($ftr_t) Tj ET\n")
+        }
+        let start_y = ph_safe - mt - (if opts.display_header_footer { 24 } else { 12 })
+        stream.push_str("BT /F1 ${std.text.show(font_pt)} Tf ${std.text.show(lead_pt)} TL ${std.text.show(ml)} ${std.text.show(start_y)} Td\n")
+        let start_l = orig_p * lines_per_page
+        let end_l = if start_l + lines_per_page < all_lines.len() { start_l + lines_per_page } else { all_lines.len() }
+        loop (li: u64 = start_l) {
+            if li >= end_l { break }
+            let esc = pdf_escape_text(all_lines[li])
+            if li == start_l {
+                stream.push_str("($esc) Tj\n")
+            } else {
+                stream.push_str("T* ($esc) Tj\n")
+            }
+            continue(li + 1)
+        }
+        stream.push_str("ET\n")
+        offsets.push(out.len())
+        out.push_str("${std.text.show(cobj)} 0 obj\n<< /Length ${std.text.show(stream.len())} >>\nstream\n")
+        out.push_bytes(stream.view_of())
+        out.push_str("endstream\nendobj\n")
+        continue(pi + 1)
+    }
+
+    // Fix 1: Exact byte-accurate xref table + startxref
+    let xref_pos = out.len()
+    out.push_str("xref\n0 ${std.text.show(total_objs + 1)}\n0000000000 65535 f \n")
+    loop (oi: u64 = 1) {
+        if oi >= offsets.len() { break }
+        out.push_str("${pad10(offsets[oi])} 00000 n \n")
+        continue(oi + 1)
+    }
+    out.push_str("trailer\n<< /Size ${std.text.show(total_objs + 1)} /Root 1 0 R /Info 4 0 R >>\nstartxref\n${std.text.show(xref_pos)}\n%%EOF\n")
+
+    let res: Vec<u8> = []
+    loop (bi: u64 = 0) {
+        if bi >= out.len() { break }
+        res.push(out.byte(bi))
+        continue(bi + 1)
+    }
+    (page_count, res)
+}
+
+pub fn render_page_pdf_base64(url: str, title: str, text: str, opts: PdfOptions) -> (u64, str) {
+    let (pages, bytes) = render_page_pdf_bytes(url, title, text, opts)
+    (pages, base64_encode(bytes.view_of()))
+}
+
+test "pdf fix1-7: valid header, xref, escaping, pagination, ranges, header/footer, base64" {
+    let o = pdf_options_default()
+    o.print_background = true
+    o.display_header_footer = true
+    o.landscape = true
+    let (pgs, bytes) = render_page_pdf_bytes("https://example.com/a(1)", "Title (with) \\ parens — UTF8", "Hello world line one.\nSecond line (escaped).", o)
+    assert pgs == 1
+    assert bytes.len() > 200
+    assert bytes[0] == 37 && bytes[1] == 80 && bytes[2] == 68 && bytes[3] == 70 // %PDF
+    assert pdf_escape_text("a(b)\\c") == "a\\(b\\)\\\\c"
+    assert pdf_page_included(2, 5, "1-2,4")
+    assert !pdf_page_included(3, 5, "1-2,4")
+    let (pgs2, b64) = render_page_pdf_base64("https://example.com", "T", "Body", o)
+    assert pgs2 == 1 && b64.starts_with("JVBERi0xLjQ")
+}

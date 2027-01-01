@@ -1,0 +1,1562 @@
+namespace controller
+
+// Native BloodX CDP + WebDriver Classic + WebDriver BiDi + Minimal Inspector UI
+// OFF by default (zero hot-path / zero RAM cost unless --remote-debugging-port or --webdriver-port is passed).
+// Localhost bind by default (127.0.0.1); supports optional --remote-debugging-token / BLOODX_CDP_TOKEN + Origin guard.
+
+pub struct CdpFetchRule {
+    pub id: str,
+    pub url_pattern: str,
+    pub stage: str,
+}
+
+pub struct CdpAuthenticator {
+    pub id: str,
+    pub protocol: str,
+    pub transport: str,
+    pub credentials: Vec<str>,
+}
+
+pub struct CdpState {
+    pub page_enabled: bool,
+    pub runtime_enabled: bool,
+    pub dom_enabled: bool,
+    pub network_enabled: bool,
+    pub log_enabled: bool,
+    pub console_enabled: bool,
+    pub fetch_enabled: bool,
+    pub debugger_enabled: bool,
+    pub tracing_active: bool,
+    pub heap_enabled: bool,
+    pub webauthn_enabled: bool,
+    pub sw_enabled: bool,
+    pub fetch_rules: Vec<CdpFetchRule>,
+    pub breakpoints: Vec<str>,
+    pub init_scripts: Vec<str>,
+    pub trace_events: Vec<str>,
+    pub authenticators: Vec<CdpAuthenticator>,
+    pub extra_headers_json: str,
+    pub emulated_color_scheme: str,
+    pub emulated_reduced_motion: str,
+    pub emulated_locale: str,
+    pub emulated_geo: str,
+    pub touch_enabled: bool,
+    pub next_id: u64,
+    pub wd_session_id: str,
+}
+
+pub fn cdp_state_new() -> CdpState {
+    CdpState {
+        page_enabled: false,
+        runtime_enabled: false,
+        dom_enabled: false,
+        network_enabled: false,
+        log_enabled: false,
+        console_enabled: false,
+        fetch_enabled: false,
+        debugger_enabled: false,
+        tracing_active: false,
+        heap_enabled: false,
+        webauthn_enabled: false,
+        sw_enabled: false,
+        fetch_rules: [],
+        breakpoints: [],
+        init_scripts: [],
+        trace_events: [],
+        authenticators: [],
+        extra_headers_json: "{}",
+        emulated_color_scheme: "",
+        emulated_reduced_motion: "",
+        emulated_locale: "",
+        emulated_geo: "",
+        touch_enabled: false,
+        next_id: 1,
+        wd_session_id: "bx-wd-1",
+    }
+}
+
+fn cdp_ok(id_json: str, result_json: str) -> str {
+    "{\"id\":$id_json,\"result\":$result_json}"
+}
+
+fn cdp_err(id_json: str, code: i64, msg: str) -> str {
+    "{\"id\":$id_json,\"error\":{\"code\":${std.text.show(code)},\"message\":${json_quote(msg)}}}"
+}
+
+fn cdp_trace_push(mut cdp: CdpState, name: str, cat: str, ts_us: u64) {
+    if !cdp.tracing_active { return }
+    if cdp.trace_events.len() >= 256 { return }
+    cdp.trace_events.push("{\"name\":${json_quote(name)},\"cat\":${json_quote(cat)},\"ph\":\"i\",\"ts\":${std.text.show(ts_us)},\"pid\":1,\"tid\":1}")
+}
+
+fn parse_ipv4_u32(host: str) -> u32 {
+    let h = host.trim()
+    if h.is_empty() || h == "localhost" || h == "127.0.0.1" { return 0x7f000001 }
+    if h == "0.0.0.0" { return 0 }
+    let parts = h.split(".")
+    if parts.len() != 4 { return 0x7f000001 }
+    let a = try { std.num.parse_u64(parts[0])? } catch { _ => 127 }
+    let b = try { std.num.parse_u64(parts[1])? } catch { _ => 0 }
+    let c = try { std.num.parse_u64(parts[2])? } catch { _ => 0 }
+    let d = try { std.num.parse_u64(parts[3])? } catch { _ => 1 }
+    if a > 255 || b > 255 || c > 255 || d > 255 { return 0x7f000001 }
+    ((a << 24) | (b << 16) | (c << 8) | d).to_u32()
+}
+
+fn cdp_origin_allowed(origin_hdr: str, token_ok: bool) -> bool {
+    if token_ok { return true }
+    let o = engine.ascii_lower(origin_hdr.trim())
+    if o.is_empty() { return true }
+    o.starts_with("http://127.0.0.1") || o.starts_with("http://localhost") || o.starts_with("https://127.0.0.1") || o.starts_with("https://localhost") || o.starts_with("devtools://")
+}
+
+fn cdp_token_ok(required_token: str, hdr_part: str, raw_path: str) -> bool {
+    if required_token.is_empty() { return true }
+    let auth = extract_http_header(hdr_part, "authorization")
+    if auth == "Bearer $required_token" { return true }
+    let xtok = extract_http_header(hdr_part, "x-bloodx-token")
+    if xtok == required_token { return true }
+    raw_path.contains("token=$required_token")
+}
+
+pub fn parse_pdf_opts_from_json(args: std.json.Cursor) -> engine.PdfOptions {
+    let o = engine.pdf_options_default()
+    let ls = cur_bool(args, "landscape", false)
+    if ls { o.landscape = true }
+    let pb = cur_bool_alias(args, "print_background", "printBackground", false)
+    if pb { o.print_background = true }
+    let dhf = cur_bool(args, "displayHeaderFooter", false)
+    if dhf { o.display_header_footer = true }
+    let pcss = cur_bool(args, "preferCSSPageSize", false)
+    if pcss { o.prefer_css_page_size = true }
+    let ht = cur_str(args, "headerTemplate")
+    if !ht.is_empty() { o.header_template = ht }
+    let ft = cur_str(args, "footerTemplate")
+    if !ft.is_empty() { o.footer_template = ft }
+    let pr = cur_str(args, "pageRanges")
+    let pr2 = if pr.is_empty() { cur_str(args, "page_ranges") } else { pr }
+    if !pr2.is_empty() { o.page_ranges = pr2 }
+    let fmt = engine.ascii_lower(cur_str(args, "format"))
+    if fmt == "a4" {
+        o.paper_w_pt = 595
+        o.paper_h_pt = 842
+    } else if fmt == "legal" {
+        o.paper_w_pt = 612
+        o.paper_h_pt = 1008
+    }
+    let pw = cur_i64(args, "paperWidthPt", 0)
+    if pw >= 144 { o.paper_w_pt = pw.to_u64() }
+    let ph = cur_i64(args, "paperHeightPt", 0)
+    if ph >= 144 { o.paper_h_pt = ph.to_u64() }
+    let sc = cur_i64(args, "scalePct", 100)
+    if sc >= 10 && sc <= 200 { o.scale_pct = sc.to_u64() }
+    let mt = cur_i64(args, "marginTopPt", -1)
+    if mt >= 0 { o.margin_top_pt = mt.to_u64() }
+    let mb = cur_i64(args, "marginBottomPt", -1)
+    if mb >= 0 { o.margin_bottom_pt = mb.to_u64() }
+    let ml = cur_i64(args, "marginLeftPt", -1)
+    if ml >= 0 { o.margin_left_pt = ml.to_u64() }
+    let mr = cur_i64(args, "marginRightPt", -1)
+    if mr >= 0 { o.margin_right_pt = mr.to_u64() }
+    o
+}
+
+fn cdp_inspector_html(host_str: str, port: u16) -> str {
+    let p_s = std.text.show(port)
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>BloodX Native DevTools Inspector</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:13px/1.4 ui-monospace,monospace}header{background:#161b22;padding:10px 14px;border-bottom:1px solid #30363d;display:flex;gap:8px;align-items:center}input,button{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:5px 8px;font:inherit}button{background:#21262d;cursor:pointer}main{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px}pre{background:#161b22;border:1px solid #30363d;padding:10px;border-radius:6px;max-height:70vh;overflow:auto;margin:0}</style></head><body><header><b>BloodX Native DevTools</b><input id=\"u\" style=\"flex:1\" placeholder=\"https://example.com\"><button onclick=\"send('Page.navigate',{url:document.getElementById('u').value})\">Navigate</button><input id=\"e\" style=\"flex:1\" placeholder=\"document.title\"><button onclick=\"send('Runtime.evaluate',{expression:document.getElementById('e').value})\">Eval</button><button onclick=\"send('DOM.getDocument',{depth:2})\">DOM</button><button onclick=\"send('Network.getCookies',{})\">Cookies</button><button onclick=\"send('Performance.getMetrics',{})\">Perf</button></header><main><pre id=\"out\">Connecting ws://$host_str:$p_s/devtools/page/target-0 ...</pre><pre id=\"ev\">Events</pre></main><script>let id=1,ws=new WebSocket('ws://'+location.host+'/devtools/page/target-0');ws.onopen=()=>{document.getElementById('out').textContent='Connected';send('Page.enable',{});send('Runtime.enable',{});};ws.onmessage=(m)=>{const d=JSON.parse(m.data);if(d.id)document.getElementById('out').textContent=JSON.stringify(d,null,2);else document.getElementById('ev').textContent=m.data+'\\n'+document.getElementById('ev').textContent;};function send(method,params){ws.send(JSON.stringify({id:id++,method,params}));}</script></body></html>"
+}
+
+fn cdp_targets_json(s: BrowserSession, host_str: str, port: u16) -> str {
+    let p_s = std.text.show(port)
+    let items: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= s.router.tabs.len() { break }
+        let t = s.router.tabs[i]
+        let tid = "target-${std.text.show(t.id)}"
+        let url_v = if t.id == s.router.active_tab_id && !s.current_url.is_empty() { s.current_url } else if !t.url.is_empty() { t.url } else { "about:blank" }
+        let title_v = if t.id == s.router.active_tab_id && !s.current_title.is_empty() { s.current_title } else { t.title }
+        items.push("{\"id\":${json_quote(tid)},\"type\":\"page\",\"title\":${json_quote(title_v)},\"url\":${json_quote(url_v)},\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/page/$tid\",\"devtoolsFrontendUrl\":\"/devtools/inspector.html?ws=$host_str:$p_s/devtools/page/$tid\"}")
+        continue(i + 1)
+    }
+    if items.is_empty() {
+        let u0 = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
+        items.push("{\"id\":\"target-0\",\"type\":\"page\",\"title\":${json_quote(s.current_title)},\"url\":${json_quote(u0)},\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/page/target-0\",\"devtoolsFrontendUrl\":\"/devtools/inspector.html?ws=$host_str:$p_s/devtools/page/target-0\"}")
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+// Core CDP JSON-RPC method dispatcher (Batches A, B, and C shared core)
+pub fn is_valid_timezone_id(tz: str) -> bool {
+    let t = tz.trim()
+    if t.is_empty() { return true }
+    if t == "UTC" || t == "GMT" || t == "Etc/UTC" || t == "Etc/GMT" { return true }
+    if t.len() < 3 || t.len() > 64 || !t.contains("/") || t.contains(" ") || t.contains("..") { return false }
+    let bs = std.bytes.of_str(t)
+    loop (i: u64 = 0) {
+        if i >= bs.len() { break }
+        let b = bs[i]
+        let ok_ch = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 47 || b == 95 || b == 45 || b == 43
+        if !ok_ch { return false }
+        continue(i + 1)
+    }
+    let sl = try { t.find("/")? } catch { _ => 0 }
+    if sl == 0 || sl + 1 >= t.len() { return false }
+    let area = t[0..sl]
+    area == "Africa" || area == "America" || area == "Antarctica" || area == "Arctic" || area == "Asia" || area == "Atlantic" || area == "Australia" || area == "Europe" || area == "Indian" || area == "Pacific" || area == "Etc"
+}
+pub fn timezone_offset_for_id(tz: str) -> i64 {
+    if tz == "UTC" || tz == "GMT" || tz == "Etc/UTC" || tz == "Etc/GMT" || tz == "Europe/London" { return 0 }
+    if tz == "Europe/Paris" || tz == "Europe/Berlin" || tz == "Europe/Madrid" || tz == "Europe/Rome" { return -60 }
+    if tz == "Europe/Athens" || tz == "Europe/Helsinki" || tz == "Africa/Cairo" { return -120 }
+    if tz == "Europe/Moscow" || tz == "Asia/Riyadh" { return -180 }
+    if tz == "Asia/Dubai" { return -240 }
+    if tz == "Asia/Kolkata" || tz == "Asia/Calcutta" { return -330 }
+    if tz == "Asia/Bangkok" || tz == "Asia/Jakarta" { return -420 }
+    if tz == "Asia/Shanghai" || tz == "Asia/Singapore" || tz == "Asia/Hong_Kong" || tz == "Asia/Taipei" { return -480 }
+    if tz == "Asia/Tokyo" || tz == "Asia/Seoul" { return -540 }
+    if tz == "Australia/Sydney" { return -600 }
+    if tz == "Pacific/Auckland" { return -720 }
+    if tz == "America/New_York" || tz == "America/Toronto" { return 300 }
+    if tz == "America/Chicago" || tz == "America/Mexico_City" { return 360 }
+    if tz == "America/Denver" { return 420 }
+    if tz == "America/Los_Angeles" || tz == "America/Vancouver" { return 480 }
+    if tz == "America/Sao_Paulo" { return 180 }
+    0
+}
+pub fn is_valid_locale_str(loc: str) -> bool {
+    let t = loc.trim()
+    if t.is_empty() { return true }
+    if t.len() < 2 || t.len() > 35 || t.contains(" ") { return false }
+    let bs = std.bytes.of_str(t)
+    if !((bs[0] >= 65 && bs[0] <= 90) || (bs[0] >= 97 && bs[0] <= 122)) { return false }
+    if !((bs[1] >= 65 && bs[1] <= 90) || (bs[1] >= 97 && bs[1] <= 122)) { return false }
+    loop (i: u64 = 0) {
+        if i >= bs.len() { break }
+        let b = bs[i]
+        let ok_ch = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+        if !ok_ch { return false }
+        continue(i + 1)
+    }
+    true
+}
+pub fn sync_emulation_to_v8(mut s: BrowserSession, locale: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let has_sess = match s.v8_sess { .Some(_) => true, .None => false }
+    if !has_sess { return }
+    let eff_loc = if !locale.is_empty() { locale.clone() } else { s.profile.locale.clone() }
+    let js = "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg(${std.text.show(s.profile.screen.inner_width)},${std.text.show(s.profile.screen.inner_height)},${json_quote(s.dpr)},${std.text.show(s.max_touch_points)},${json_quote(s.emulated_media)},${json_quote(s.emulated_color_scheme)},'','','','',0,0);if(typeof globalThis.__bx_set_emulation_locale_tz==='function')globalThis.__bx_set_emulation_locale_tz(${json_quote(eff_loc)},${json_quote(s.profile.timezone)},${std.text.show(s.profile.timezone_offset_min)});Object.defineProperty(Object.getPrototypeOf(navigator),'userAgent',{get(){return ${json_quote(s.profile.user_agent)};},configurable:true,enumerable:true});}catch(_){}"
+    let _ = native_v8_eval(mut s, js)
+}
+fn sync_cdp_init_scripts(mut s: BrowserSession, cdp: CdpState) {
+    let out: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= cdp.init_scripts.len() { break }
+        let entry = cdp.init_scripts[i]
+        let col = try { entry.find(":")? } catch { _ => entry.len() }
+        if col + 1 < entry.len() { out.push(entry[col + 1..entry.len()].clone()) }
+        continue(i + 1)
+    }
+    s.init_scripts = out
+}
+fn cdp_dispatch_method(
+    mut s: BrowserSession,
+    mut cdp: CdpState,
+    id_json: str,
+    method: str,
+    params_json: str,
+    host_str: str,
+    port: u16,
+) -> (str, Vec<str>) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let events: Vec<str> = []
+    let p_raw = if params_json.trim().is_empty() { "{}" } else { params_json }
+    let params = std.json.Cursor.new(std.bytes.of_str(p_raw))
+    cdp_trace_push(mut cdp, method, "cdp", 0)
+
+    // --- Browser ---
+    if method == "Browser.getVersion" {
+        return (cdp_ok(id_json, "{\"protocolVersion\":\"1.3\",\"product\":\"BloodX/0.91.0\",\"revision\":\"native-blood\",\"userAgent\":${json_quote(s.profile.user_agent)},\"jsVersion\":\"v8-blood\"}"), events)
+    }
+    if method == "Browser.close" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Target ---
+    if method == "Target.getTargets" {
+        let infos: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= s.router.tabs.len() { break }
+            let t = s.router.tabs[i]
+            let tid = "target-${std.text.show(t.id)}"
+            let u = if t.id == s.router.active_tab_id && !s.current_url.is_empty() { s.current_url } else { t.url }
+            infos.push("{\"targetId\":${json_quote(tid)},\"type\":\"page\",\"title\":${json_quote(t.title)},\"url\":${json_quote(u)},\"attached\":true}")
+            continue(i + 1)
+        }
+        return (cdp_ok(id_json, "{\"targetInfos\":[${std.text.join(infos, ",")}]}"), events)
+    }
+    if method == "Target.createTarget" {
+        let u = cur_str(params, "url")
+        let _ = dispatch_native_tool(mut s, "new_tab", "{\"url\":${json_quote(if u.is_empty() { "about:blank" } else { u })}}")
+        let tid = "target-${std.text.show(s.router.active_tab_id)}"
+        return (cdp_ok(id_json, "{\"targetId\":${json_quote(tid)}}"), events)
+    }
+    if method == "Target.closeTarget" {
+        let tid = cur_str(params, "targetId")
+        let num_s = tid.replace("target-", "")
+        let tab_id = try { std.num.parse_u64(num_s)? } catch { _ => s.router.active_tab_id }
+        let _ = dispatch_native_tool(mut s, "close_tab", "{\"tab_id\":${std.text.show(tab_id)}}")
+        return (cdp_ok(id_json, "{\"success\":true}"), events)
+    }
+    if method == "Target.activateTarget" {
+        let tid = cur_str(params, "targetId")
+        let num_s = tid.replace("target-", "")
+        let tab_id = try { std.num.parse_u64(num_s)? } catch { _ => s.router.active_tab_id }
+        let _ = dispatch_native_tool(mut s, "switch_tab", "{\"tab_id\":${std.text.show(tab_id)}}")
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Target.attachToTarget" {
+        let tid = cur_str(params, "targetId")
+        let sid = "sess-$tid"
+        return (cdp_ok(id_json, "{\"sessionId\":${json_quote(sid)}}"), events)
+    }
+    if method == "Target.setDiscoverTargets" || method == "Target.setAutoAttach" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Page ---
+    if method == "Page.enable" {
+        cdp.page_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Page.disable" {
+        cdp.page_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Page.navigate" {
+        let u = cur_str(params, "url")
+        if u.is_empty() { return (cdp_err(id_json, -32602, "missing url"), events) }
+        let nav_res = native_navigate(mut s, u, false, true, "{}")
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        if cdp.network_enabled {
+            let rid = "req-${std.text.show(cdp.next_id)}"
+            cdp.next_id = cdp.next_id + 1
+            events.push("{\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"documentURL\":${json_quote(s.current_url)},\"request\":{\"url\":${json_quote(u)},\"method\":\"GET\",\"headers\":{}},\"timestamp\":0,\"type\":\"Document\"}}")
+            events.push("{\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"timestamp\":0,\"type\":\"Document\",\"response\":{\"url\":${json_quote(s.current_url)},\"status\":${std.text.show(s.current_status)},\"statusText\":\"OK\",\"headers\":{},\"mimeType\":\"text/html\",\"encodedDataLength\":${std.text.show(s.current_html.len())}}}}")
+            events.push("{\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":${json_quote(rid)},\"timestamp\":0,\"encodedDataLength\":${std.text.show(s.current_html.len())}}}")
+        }
+        if cdp.page_enabled {
+            events.push("{\"method\":\"Page.frameNavigated\",\"params\":{\"frame\":{\"id\":\"main\",\"url\":${json_quote(s.current_url)},\"mimeType\":\"text/html\"}}}")
+            events.push("{\"method\":\"Page.loadEventFired\",\"params\":{\"timestamp\":0}}")
+        }
+        if nav_res.contains("\"ok\":false") {
+            return (cdp_ok(id_json, "{\"frameId\":\"main\",\"loaderId\":\"loader-1\",\"errorText\":\"net::ERR_FAILED\"}"), events)
+        }
+        return (cdp_ok(id_json, "{\"frameId\":\"main\",\"loaderId\":\"loader-1\"}"), events)
+    }
+    if method == "Page.reload" {
+        let _ = dispatch_native_tool(mut s, "reload", "{}")
+        if cdp.page_enabled {
+            events.push("{\"method\":\"Page.loadEventFired\",\"params\":{\"timestamp\":0}}")
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Page.getNavigationHistory" {
+        let entries: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= s.history.len() { break }
+            entries.push("{\"id\":${std.text.show(i)},\"url\":${json_quote(s.history[i])},\"userTypedURL\":${json_quote(s.history[i])},\"title\":${json_quote(s.current_title)}}")
+            continue(i + 1)
+        }
+        if entries.is_empty() {
+            entries.push("{\"id\":0,\"url\":${json_quote(if s.current_url.is_empty() { "about:blank" } else { s.current_url })},\"userTypedURL\":${json_quote(s.current_url)},\"title\":${json_quote(s.current_title)}}")
+        }
+        return (cdp_ok(id_json, "{\"currentIndex\":${std.text.show(s.history_pos)},\"entries\":[${std.text.join(entries, ",")}]}"), events)
+    }
+    if method == "Page.navigateToHistoryEntry" {
+        let eid = cur_i64(params, "entryId", 0).to_u64()
+        if eid < s.history.len() {
+            s.history_pos = eid
+            let _ = native_navigate(mut s, s.history[eid].clone(), false, false, "{}")
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Page.getFrameTree" {
+        let u = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
+        return (cdp_ok(id_json, "{\"frameTree\":{\"frame\":{\"id\":\"main\",\"loaderId\":\"loader-1\",\"url\":${json_quote(u)},\"securityOrigin\":${json_quote(u)},\"mimeType\":\"text/html\"},\"childFrames\":[]}}"), events)
+    }
+    if method == "Page.captureScreenshot" {
+        let fmt = engine.ascii_lower(cur_str(params, "format"))
+        if !fmt.is_empty() && fmt != "png" {
+            return (cdp_err(id_json, -32602, "BloodX native screenshot supports format='png' only (requested: $fmt)"), events)
+        }
+        let sc_out = dispatch_native_tool(mut s, "screenshot", params_json)
+        let b64 = cur_str(std.json.Cursor.new(std.bytes.of_str(sc_out)), "data")
+        return (cdp_ok(id_json, "{\"data\":${json_quote(b64)}}"), events)
+    }
+    if method == "Page.printToPDF" {
+        let opts = parse_pdf_opts_from_json(params)
+        let (pgs, pbytes) = engine.render_page_pdf_bytes(s.current_url, s.current_title, s.current_text, opts)
+        if pgs == 0 || pbytes.is_empty() {
+            return (cdp_err(id_json, -32602, "pageRanges out of range or invalid"), events)
+        }
+        let b64 = engine.base64_encode(pbytes.view_of())
+        return (cdp_ok(id_json, "{\"data\":${json_quote(b64)}}"), events)
+    }
+    if method == "Page.getAppManifest" {
+        // Parse <link rel="manifest" href="..."> from current HTML
+        let low = engine.ascii_lower(s.current_html)
+        let mpos = try { low.find("rel=\"manifest\"")? } catch { _ => low.len() }
+        let murl = ""
+        if mpos < low.len() {
+            let hpos = try { low[mpos..low.len()].find("href=\"")? } catch { _ => low.len() }
+            if hpos < low.len() && mpos + hpos + 6 < s.current_html.len() {
+                let start = mpos + hpos + 6
+                let end = try { s.current_html[start..s.current_html.len()].find("\"")? } catch { _ => 0 }
+                if end > 0 { murl = engine.resolve_url(s.current_url, s.current_html[start..start + end]) }
+            }
+        }
+        return (cdp_ok(id_json, "{\"url\":${json_quote(murl)},\"errors\":[],\"data\":\"\"}"), events)
+    }
+    if method == "Page.setLifecycleEventsEnabled" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Page.addScriptToEvaluateOnNewDocument" {
+        let src = cur_str(params, "source")
+        let sid = "init-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.init_scripts.push("$sid:$src")
+        sync_cdp_init_scripts(mut s, cdp)
+        return (cdp_ok(id_json, "{\"identifier\":${json_quote(sid)}}"), events)
+    }
+    if method == "Page.removeScriptToEvaluateOnNewDocument" {
+        let target_id = cur_str(params, "identifier")
+        let kept: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.init_scripts.len() { break }
+            if !cdp.init_scripts[i].starts_with("$target_id:") { kept.push(cdp.init_scripts[i].clone()) }
+            continue(i + 1)
+        }
+        cdp.init_scripts = kept
+        sync_cdp_init_scripts(mut s, cdp)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Runtime ---
+    if method == "Runtime.enable" {
+        cdp.runtime_enabled = true
+        events.push("{\"method\":\"Runtime.executionContextCreated\",\"params\":{\"context\":{\"id\":1,\"origin\":${json_quote(s.current_url)},\"name\":\"main\"}}}")
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Runtime.disable" {
+        cdp.runtime_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Runtime.runIfWaitingForDebugger" || method == "Runtime.releaseObject" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Runtime.evaluate" {
+        let expr = cur_str(params, "expression")
+        let er = native_v8_eval(mut s, expr)
+        if !er.ok {
+            return (cdp_ok(id_json, "{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":${json_quote(er.error)}},\"exceptionDetails\":{\"exceptionId\":1,\"text\":${json_quote(er.error)},\"lineNumber\":0,\"columnNumber\":0}}"), events)
+        }
+        return (cdp_ok(id_json, "{\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}"), events)
+    }
+    if method == "Runtime.callFunctionOn" {
+        let fdecl = cur_str(params, "functionDeclaration")
+        let er = native_v8_eval(mut s, "($fdecl)()")
+        if !er.ok {
+            return (cdp_ok(id_json, "{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":${json_quote(er.error)}},\"exceptionDetails\":{\"exceptionId\":1,\"text\":${json_quote(er.error)}}}"), events)
+        }
+        return (cdp_ok(id_json, "{\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}"), events)
+    }
+    if method == "Runtime.getProperties" {
+        return (cdp_ok(id_json, "{\"result\":[]}"), events)
+    }
+
+    // --- DOM ---
+    if method == "DOM.enable" {
+        cdp.dom_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "DOM.disable" {
+        cdp.dom_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "DOM.getDocument" {
+        let u = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
+        return (cdp_ok(id_json, "{\"root\":{\"nodeId\":1,\"backendNodeId\":1,\"nodeType\":9,\"nodeName\":\"#document\",\"localName\":\"\",\"nodeValue\":\"\",\"documentURL\":${json_quote(u)},\"baseURL\":${json_quote(u)},\"childNodeCount\":1}}"), events)
+    }
+    if method == "DOM.querySelector" {
+        let sel = cur_str(params, "selector")
+        let er = native_v8_eval(mut s, "(() => { const el = document.querySelector(${json_quote(sel)}); return el ? String(el._domId || 2) : '0'; })()")
+        let nid = try { std.num.parse_u64(er.value.trim())? } catch { _ => 0 }
+        return (cdp_ok(id_json, "{\"nodeId\":${std.text.show(nid)}}"), events)
+    }
+    if method == "DOM.querySelectorAll" {
+        let sel = cur_str(params, "selector")
+        let er = native_v8_eval(mut s, "JSON.stringify(Array.from(document.querySelectorAll(${json_quote(sel)})).map((el,i) => Number(el._domId || (i+2))))")
+        let arr = if er.ok && er.value.starts_with("[") { er.value } else { "[]" }
+        return (cdp_ok(id_json, "{\"nodeIds\":$arr}"), events)
+    }
+    if method == "DOM.getOuterHTML" {
+        let nid = cur_i64(params, "nodeId", 1)
+        if nid <= 1 {
+            return (cdp_ok(id_json, "{\"outerHTML\":${json_quote(s.current_html)}}"), events)
+        }
+        let er = native_v8_eval(mut s, "(() => { const n = globalThis.__bx_internal_state && __bx_internal_state.nodesByDomId[${std.text.show(nid)}]; return n ? (n.outerHTML || '') : ''; })()")
+        return (cdp_ok(id_json, "{\"outerHTML\":${json_quote(er.value)}}"), events)
+    }
+    if method == "DOM.setOuterHTML" {
+        let nid = cur_i64(params, "nodeId", 1)
+        let html_v = cur_str(params, "outerHTML")
+        let _ = native_v8_eval(mut s, "(() => { const n = globalThis.__bx_internal_state && __bx_internal_state.nodesByDomId[${std.text.show(nid)}]; if (n) n.innerHTML = ${json_quote(html_v)}; })()")
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "DOM.getAttributes" {
+        let nid = cur_i64(params, "nodeId", 1)
+        let er = native_v8_eval(mut s, "(() => { const n = globalThis.__bx_internal_state && __bx_internal_state.nodesByDomId[${std.text.show(nid)}]; if (!n || !n._attrs) return '[]'; const out=[]; for (const [k,v] of Object.entries(n._attrs)) { out.push(k, String(v)); } return JSON.stringify(out); })()")
+        let arr = if er.ok && er.value.starts_with("[") { er.value } else { "[]" }
+        return (cdp_ok(id_json, "{\"attributes\":$arr}"), events)
+    }
+    if method == "DOM.describeNode" {
+        let nid = cur_i64(params, "nodeId", 1)
+        return (cdp_ok(id_json, "{\"node\":{\"nodeId\":${std.text.show(nid)},\"backendNodeId\":${std.text.show(nid)},\"nodeType\":1,\"nodeName\":\"ELEMENT\",\"localName\":\"div\",\"nodeValue\":\"\"}}"), events)
+    }
+    if method == "DOM.getBoxModel" {
+        let nid = cur_i64(params, "nodeId", 1)
+        let er = native_v8_eval(mut s, "(() => { const n = globalThis.__bx_internal_state && __bx_internal_state.nodesByDomId[${std.text.show(nid)}]; const r = n && n.getBoundingClientRect ? n.getBoundingClientRect() : {left:0,top:0,width:100,height:24}; return JSON.stringify({content:[r.left,r.top,r.left+r.width,r.top,r.left+r.width,r.top+r.height,r.left,r.top+r.height],width:r.width,height:r.height}); })()")
+        let m = if er.ok && er.value.starts_with("{") { er.value } else { "{\"content\":[0,0,100,0,100,24,0,24],\"width\":100,\"height\":24}" }
+        return (cdp_ok(id_json, "{\"model\":$m}"), events)
+    }
+
+    // --- Network ---
+    if method == "Network.enable" {
+        cdp.network_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.disable" {
+        cdp.network_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.getCookies" || method == "Storage.getCookies" {
+        let cjson = engine.jar_to_json(s.cookie_jar)
+        return (cdp_ok(id_json, "{\"cookies\":$cjson}"), events)
+    }
+    if method == "Network.setCookie" {
+        let cname = cur_str(params, "name")
+        let cval = cur_str(params, "value")
+        let cdom = cur_str(params, "domain")
+        let host_use = if !cdom.is_empty() { cdom } else { engine.parse_url(s.current_url).host }
+        let ok = if !cname.is_empty() && !host_use.is_empty() {
+            engine.jar_set_cookie(mut s.cookie_jar, cname, cval, host_use, "/", false, false)
+            true
+        } else { false }
+        return (cdp_ok(id_json, "{\"success\":${if ok { "true" } else { "false" }}}"), events)
+    }
+    if method == "Network.deleteCookies" {
+        let cname = cur_str(params, "name")
+        let kept: Vec<engine.JarCookie> = []
+        loop (i: u64 = 0) {
+            if i >= s.cookie_jar.cookies.len() { break }
+            if s.cookie_jar.cookies[i].name != cname { kept.push(s.cookie_jar.cookies[i].clone()) }
+            continue(i + 1)
+        }
+        s.cookie_jar.cookies = kept
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.clearBrowserCookies" {
+        engine.jar_clear(mut s.cookie_jar)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.setExtraHTTPHeaders" {
+        cdp.extra_headers_json = params_json.clone()
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.setUserAgentOverride" || method == "Emulation.setUserAgentOverride" {
+        let ua = cur_str(params, "userAgent")
+        if !ua.is_empty() { s.profile.user_agent = ua }
+        let plat = cur_str(params, "platform")
+        if !plat.is_empty() { s.profile.navigator_platform = plat }
+        let lang = cur_str(params, "acceptLanguage")
+        if !lang.is_empty() {
+            cdp.emulated_locale = lang.clone()
+            s.profile.locale = lang.clone()
+            s.profile.accept_language = "${lang},en;q=0.9"
+        }
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.emulateNetworkConditions" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Network.getResponseBody" {
+        return (cdp_ok(id_json, "{\"body\":${json_quote(s.current_html)},\"base64Encoded\":false}"), events)
+    }
+
+    // --- Log & Console ---
+    if method == "Log.enable" {
+        cdp.log_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Log.disable" || method == "Log.clear" {
+        cdp.log_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Console.enable" {
+        cdp.console_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Console.disable" || method == "Console.clearMessages" {
+        cdp.console_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Emulation ---
+    if method == "Emulation.setDeviceMetricsOverride" {
+        let w = cur_i64(params, "width", 1280)
+        let h = cur_i64(params, "height", 800)
+        if w > 0 { s.profile.screen.inner_width = w.to_u64() }
+        if h > 0 { s.profile.screen.inner_height = h.to_u64() }
+        let dsf = cur_i64(params, "deviceScaleFactor", 0)
+        if dsf > 0 { s.dpr = std.text.show(dsf) }
+        sync_emulation_to_v8(mut s, cdp.emulated_locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setTouchEmulationEnabled" {
+        cdp.touch_enabled = cur_bool(params, "enabled", false)
+        let mtp = cur_i64(params, "maxTouchPoints", 5)
+        s.max_touch_points = if cdp.touch_enabled { if mtp > 0 { mtp.to_u64() } else { 5 } } else { 0 }
+        sync_emulation_to_v8(mut s, cdp.emulated_locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setGeolocationOverride" {
+        cdp.emulated_geo = params_json.clone()
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setTimezoneOverride" {
+        let tz = cur_str(params, "timezoneId").trim()
+        if !is_valid_timezone_id(tz) {
+            return (cdp_err(id_json, -32602, "Invalid timezoneId: $tz"), events)
+        }
+        if tz.is_empty() {
+            s.profile.timezone = s.orig_timezone.clone()
+            s.profile.timezone_offset_min = s.orig_tz_offset_min
+        } else {
+            s.profile.timezone = tz.clone()
+            s.profile.timezone_offset_min = timezone_offset_for_id(tz)
+        }
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setLocaleOverride" {
+        let loc = cur_str(params, "locale").trim()
+        if !is_valid_locale_str(loc) {
+            return (cdp_err(id_json, -32602, "Invalid locale: $loc"), events)
+        }
+        if loc.is_empty() {
+            cdp.emulated_locale = ""
+            s.profile.locale = s.orig_locale.clone()
+            s.profile.accept_language = "${s.orig_locale},en;q=0.9"
+        } else {
+            cdp.emulated_locale = loc.clone()
+            s.profile.locale = loc.clone()
+            s.profile.accept_language = "${loc},en;q=0.9"
+        }
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "IO.read" {
+        let h = cur_str(params, "handle")
+        if h.is_empty() { return (cdp_err(id_json, -32602, "Invalid IO handle"), events) }
+        if h == "doc-0" || h == "trace-0" {
+            let payload = if h == "doc-0" { s.current_html.clone() } else { "[]" }
+            return (cdp_ok(id_json, "{\"data\":${json_quote(payload)},\"eof\":true,\"base64Encoded\":false}"), events)
+        }
+        return (cdp_err(id_json, -32602, "Unknown IO handle: $h"), events)
+    }
+    if method == "IO.close" {
+        let h = cur_str(params, "handle")
+        if h.is_empty() { return (cdp_err(id_json, -32602, "Invalid IO handle"), events) }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setEmulatedMedia" {
+        let med = engine.ascii_lower(cur_str(params, "media"))
+        s.emulated_media = med
+        let raw_low = engine.ascii_lower(params_json)
+        if raw_low.contains("light") { cdp.emulated_color_scheme = "light"; s.emulated_color_scheme = "light" }
+        else if raw_low.contains("dark") { cdp.emulated_color_scheme = "dark"; s.emulated_color_scheme = "dark" }
+        else if !raw_low.contains("prefers-color-scheme") { cdp.emulated_color_scheme = ""; s.emulated_color_scheme = "" }
+        if raw_low.contains("reduce") { cdp.emulated_reduced_motion = "reduce" }
+        sync_emulation_to_v8(mut s, cdp.emulated_locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.setDefaultBackgroundColorOverride" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Input ---
+    if method == "Input.dispatchMouseEvent" {
+        let typ = cur_str(params, "type")
+        let x = cur_i64(params, "x", 0)
+        let y = cur_i64(params, "y", 0)
+        if typ == "mousePressed" || typ == "mouseReleased" {
+            let _ = native_v8_eval(mut s, "(() => { const el = document.elementFromPoint(${std.text.show(x)}, ${std.text.show(y)}); if (el && '${typ}' === 'mouseReleased' && el.click) el.click(); })()")
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Input.dispatchKeyEvent" {
+        let key = cur_str(params, "key")
+        let text = cur_str(params, "text")
+        if !text.is_empty() {
+            let _ = dispatch_native_tool(mut s, "type", "{\"text\":${json_quote(text)}}")
+        } else if !key.is_empty() {
+            let _ = dispatch_native_tool(mut s, "press_key", "{\"key\":${json_quote(key)}}")
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Input.dispatchTouchEvent" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Input.insertText" {
+        let text = cur_str(params, "text")
+        let _ = dispatch_native_tool(mut s, "type", "{\"text\":${json_quote(text)}}")
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Batch B: Fetch (mock/intercept) ---
+    if method == "Fetch.enable" {
+        cdp.fetch_enabled = true
+        let pat = cur_str(params, "urlPattern")
+        let stg = cur_str(params, "requestStage")
+        let rid = "rule-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.fetch_rules.push(CdpFetchRule {
+            id: rid,
+            url_pattern: if pat.is_empty() { "*" } else { pat },
+            stage: if stg.is_empty() { "Request" } else { stg },
+        })
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Fetch.disable" {
+        cdp.fetch_enabled = false
+        cdp.fetch_rules = []
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Fetch.fulfillRequest" || method == "Fetch.failRequest" || method == "Fetch.continueRequest" || method == "Fetch.continueResponse" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Batch B: Debugger (honest V8 bridge scope) ---
+    if method == "Debugger.enable" {
+        cdp.debugger_enabled = true
+        return (cdp_ok(id_json, "{\"debuggerId\":\"bx-dbg-1\"}"), events)
+    }
+    if method == "Debugger.disable" {
+        cdp.debugger_enabled = false
+        cdp.breakpoints = []
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Debugger.setBreakpointByUrl" {
+        let bpid = "bp-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.breakpoints.push(bpid.clone())
+        return (cdp_ok(id_json, "{\"breakpointId\":${json_quote(bpid)},\"locations\":[]}"), events)
+    }
+    if method == "Debugger.removeBreakpoint" {
+        let target_bp = cur_str(params, "breakpointId")
+        let kept: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.breakpoints.len() { break }
+            if cdp.breakpoints[i] != target_bp { kept.push(cdp.breakpoints[i].clone()) }
+            continue(i + 1)
+        }
+        cdp.breakpoints = kept
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Debugger.pause" || method == "Debugger.resume" || method == "Debugger.stepOver" || method == "Debugger.stepInto" || method == "Debugger.stepOut" || method == "Debugger.evaluateOnCallFrame" {
+        return (cdp_err(id_json, -32000, "V8 live pause/step/callFrame inspection is not exposed by jitless v8-blood bridge"), events)
+    }
+
+    // --- Batch B: Tracing (bounded lean ring buffer) ---
+    if method == "Tracing.start" {
+        cdp.tracing_active = true
+        cdp.trace_events = []
+        cdp_trace_push(mut cdp, "Tracing.start", "devtools.timeline", 0)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Tracing.end" {
+        cdp.tracing_active = false
+        events.push("{\"method\":\"Tracing.dataCollected\",\"params\":{\"value\":[${std.text.join(cdp.trace_events, ",")}]}}")
+        events.push("{\"method\":\"Tracing.tracingComplete\",\"params\":{\"dataLossOccurred\":false}}")
+        cdp.trace_events = []
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Batch B: HeapProfiler & Performance ---
+    if method == "HeapProfiler.enable" || method == "Performance.enable" {
+        cdp.heap_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "HeapProfiler.disable" || method == "Performance.disable" {
+        cdp.heap_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "HeapProfiler.collectGarbage" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Runtime.getHeapUsage" || method == "HeapProfiler.getHeapSize" {
+        let mem = read_self_mem()
+        let bytes = mem.pss_kb * 1024
+        return (cdp_ok(id_json, "{\"usedSize\":${std.text.show(bytes)},\"totalSize\":${std.text.show(mem.rss_kb * 1024)}}"), events)
+    }
+    if method == "HeapProfiler.takeHeapSnapshot" {
+        let mem = read_self_mem()
+        let chunk = "{\"snapshot\":{\"meta\":{\"node_fields\":[\"type\",\"name\",\"id\",\"self_size\"]},\"node_count\":1},\"nodes\":[0,0,1,${std.text.show(mem.pss_kb * 1024)}],\"strings\":[\"bloodx-native-heap\"]}"
+        events.push("{\"method\":\"HeapProfiler.addHeapSnapshotChunk\",\"params\":{\"chunk\":${json_quote(chunk)}}}")
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Performance.getMetrics" {
+        let mem = read_self_mem()
+        let nodes = engine.context_dom_nodes_count(s.native_ctx)
+        return (cdp_ok(id_json, "{\"metrics\":[{\"name\":\"JSHeapUsedSize\",\"value\":${std.text.show(mem.pss_kb * 1024)}},{\"name\":\"JSHeapTotalSize\",\"value\":${std.text.show(mem.rss_kb * 1024)}},{\"name\":\"Nodes\",\"value\":${std.text.show(nodes)}}]}"), events)
+    }
+
+    // --- Batch B: WebAuthn virtual authenticator ---
+    if method == "WebAuthn.enable" {
+        cdp.webauthn_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "WebAuthn.disable" {
+        cdp.webauthn_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "WebAuthn.addVirtualAuthenticator" {
+        let aid = "auth-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.authenticators.push(CdpAuthenticator { id: aid.clone(), protocol: "ctap2", transport: "internal", credentials: [] })
+        return (cdp_ok(id_json, "{\"authenticatorId\":${json_quote(aid)}}"), events)
+    }
+    if method == "WebAuthn.removeVirtualAuthenticator" {
+        let aid = cur_str(params, "authenticatorId")
+        let kept: Vec<CdpAuthenticator> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id != aid { kept.push(cdp.authenticators[i].clone()) }
+            continue(i + 1)
+        }
+        cdp.authenticators = kept
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "WebAuthn.addCredential" {
+        let aid = cur_str(params, "authenticatorId")
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id == aid {
+                cdp.authenticators[i].credentials.push(params_json.clone())
+                break
+            }
+            continue(i + 1)
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "WebAuthn.getCredentials" {
+        let aid = cur_str(params, "authenticatorId")
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id == aid {
+                return (cdp_ok(id_json, "{\"credentials\":[${std.text.join(cdp.authenticators[i].credentials, ",")}]}"), events)
+            }
+            continue(i + 1)
+        }
+        return (cdp_ok(id_json, "{\"credentials\":[]}"), events)
+    }
+    if method == "WebAuthn.clearCredentials" {
+        let aid = cur_str(params, "authenticatorId")
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id == aid { cdp.authenticators[i].credentials = [] }
+            continue(i + 1)
+        }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+
+    // --- Batch B: ServiceWorker, Storage, WebMCP (BloodX.*), Extensions ---
+    if method == "ServiceWorker.enable" {
+        cdp.sw_enabled = true
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "ServiceWorker.disable" {
+        cdp.sw_enabled = false
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Storage.getUsageAndQuota" {
+        return (cdp_ok(id_json, "{\"usage\":0,\"quota\":52428800,\"usageBreakdown\":[]}"), events)
+    }
+    if method == "Storage.clearDataForOrigin" {
+        engine.jar_clear(mut s.cookie_jar)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "BloodX.applyPreset" {
+        let pname = cur_str(params, "preset")
+        let pr = engine.emulation_preset(pname)
+        s.profile.screen.inner_width = pr.width
+        s.profile.screen.inner_height = pr.height
+        s.profile.user_agent = pr.user_agent
+        cdp.touch_enabled = pr.touch
+        s.max_touch_points = if pr.touch { 5 } else { 0 }
+        s.dpr = if pr.name == "mobile" { "3" } else if pr.name == "tablet" { "2" } else { "1" }
+        sync_emulation_to_v8(mut s, cdp.emulated_locale)
+        return (cdp_ok(id_json, "{\"preset\":${json_quote(pr.name)},\"width\":${std.text.show(pr.width)},\"height\":${std.text.show(pr.height)},\"touch\":${if pr.touch { "true" } else { "false" }}}"), events)
+    }
+    if method == "BloodX.listResources" {
+        let out = dispatch_native_tool(mut s, "list_resources", params_json)
+        return (cdp_ok(id_json, out), events)
+    }
+    if method == "BloodX.exportHar" {
+        let inc = cur_bool(params, "include_bodies", true)
+        let har = engine.build_har_1_2_at(s.current_url, s.current_title, s.captured_resources, inc, engine.epoch_sec_to_iso8601(now_epoch_sec()))
+        return (cdp_ok(id_json, har), events)
+    }
+    if method == "BloodX.importHarMock" {
+        let pat = cur_str(params, "urlPattern")
+        let rid = "har-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.fetch_enabled = true
+        cdp.fetch_rules.push(CdpFetchRule { id: rid.clone(), url_pattern: if pat.is_empty() { "*" } else { pat }, stage: "Response" })
+        return (cdp_ok(id_json, "{\"ruleId\":${json_quote(rid)},\"rules\":${std.text.show(cdp.fetch_rules.len())}}"), events)
+    }
+    if method == "BloodX.listTools" {
+        return (cdp_ok(id_json, mcp_tools_list_json()), events)
+    }
+    if method == "BloodX.callTool" {
+        let tname = cur_str(params, "name")
+        let targs = cur_str(params, "arguments")
+        let out = dispatch_native_tool(mut s, tname, if targs.is_empty() { "{}" } else { targs })
+        return (cdp_ok(id_json, "{\"output\":${json_quote(out)}}"), events)
+    }
+    if method.starts_with("Extensions.") {
+        return (cdp_err(id_json, -32601, "BloodX has no browser extension subsystem ($method unsupported)"), events)
+    }
+
+    // Never fake unknown protocol methods — return standard JSON-RPC -32601
+    let _ = host_str
+    let _ = port
+    (cdp_err(id_json, -32601, "Method not found: $method"), events)
+}
+
+// Batch C: WebDriver BiDi WebSocket dispatcher sharing the CDP core
+pub fn bidi_dispatch_frame(
+    mut s: BrowserSession,
+    mut cdp: CdpState,
+    raw_msg: str,
+    host_str: str,
+    port: u16,
+) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let root = std.json.Cursor.new(std.bytes.of_str(raw_msg))
+    let id_i = cur_i64(root, "id", 0)
+    let id_s = std.text.show(id_i)
+    let method = cur_str(root, "method")
+    let p_cur = try { root.field("params")? } catch { _ => root }
+
+    if method == "session.status" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"ready\":true,\"message\":\"BloodX native BiDi ready\"}}"
+    }
+    if method == "session.new" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"sessionId\":${json_quote(cdp.wd_session_id)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.91.0\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}"
+    }
+    if method == "session.end" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "browsingContext.getTree" {
+        let u = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"contexts\":[{\"context\":\"ctx-0\",\"url\":${json_quote(u)},\"children\":[],\"parent\":null}]}}"
+    }
+    if method == "browsingContext.navigate" {
+        let u = cur_str(p_cur, "url")
+        let _ = native_navigate(mut s, u, false, true, "{}")
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-1\",\"url\":${json_quote(s.current_url)}}}"
+    }
+    if method == "browsingContext.reload" {
+        let _ = dispatch_native_tool(mut s, "reload", "{}")
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-reload\",\"url\":${json_quote(s.current_url)}}}"
+    }
+    if method == "browsingContext.create" {
+        let _ = dispatch_native_tool(mut s, "new_tab", "{\"url\":\"about:blank\"}")
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"context\":\"ctx-${std.text.show(s.router.active_tab_id)}\"}}"
+    }
+    if method == "browsingContext.close" {
+        let _ = dispatch_native_tool(mut s, "close_tab", "{\"tab_id\":${std.text.show(s.router.active_tab_id)}}")
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "browsingContext.captureScreenshot" {
+        let sc = dispatch_native_tool(mut s, "screenshot", "{}")
+        let b64 = cur_str(std.json.Cursor.new(std.bytes.of_str(sc)), "data")
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}"
+    }
+    if method == "browsingContext.print" {
+        let opts = parse_pdf_opts_from_json(p_cur)
+        let (pgs, pbytes) = engine.render_page_pdf_bytes(s.current_url, s.current_title, s.current_text, opts)
+        if pgs == 0 || pbytes.is_empty() {
+            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":\"pageRanges out of range or invalid\"}"
+        }
+        let b64 = engine.base64_encode(pbytes.view_of())
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}"
+    }
+    if method == "script.evaluate" || method == "script.callFunction" {
+        let expr = if method == "script.evaluate" { cur_str(p_cur, "expression") } else { "(${cur_str(p_cur, "functionDeclaration")})()" }
+        let er = native_v8_eval(mut s, expr)
+        if !er.ok {
+            return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"exception\",\"exceptionDetails\":{\"text\":${json_quote(er.error)}}}}"
+        }
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"success\",\"realm\":\"realm-0\",\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}}"
+    }
+    if method == "network.addIntercept" {
+        let iid = "int-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.fetch_enabled = true
+        cdp.fetch_rules.push(CdpFetchRule { id: iid.clone(), url_pattern: "*", stage: "Request" })
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"intercept\":${json_quote(iid)}}}"
+    }
+    if method == "network.removeIntercept" {
+        let iid = cur_str(p_cur, "intercept")
+        let kept: Vec<CdpFetchRule> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.fetch_rules.len() { break }
+            if cdp.fetch_rules[i].id != iid { kept.push(cdp.fetch_rules[i].clone()) }
+            continue(i + 1)
+        }
+        cdp.fetch_rules = kept
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "network.continueRequest" || method == "network.provideResponse" || method == "network.failRequest" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "session.subscribe" {
+        let sid = "sub-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"subscription\":${json_quote(sid)}}}"
+    }
+    if method == "session.unsubscribe" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "emulation.setTimezoneOverride" {
+        let tz = cur_str(p_cur, "timezone").trim()
+        if !is_valid_timezone_id(tz) {
+            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid timezone: $tz")}}"
+        }
+        if tz.is_empty() {
+            s.profile.timezone = s.orig_timezone.clone()
+            s.profile.timezone_offset_min = s.orig_tz_offset_min
+        } else {
+            s.profile.timezone = tz.clone()
+            s.profile.timezone_offset_min = timezone_offset_for_id(tz)
+        }
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "emulation.setLocaleOverride" {
+        let loc = cur_str(p_cur, "locale").trim()
+        if !is_valid_locale_str(loc) {
+            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid locale: $loc")}}"
+        }
+        if loc.is_empty() {
+            cdp.emulated_locale = ""
+            s.profile.locale = s.orig_locale.clone()
+            s.profile.accept_language = "${s.orig_locale},en;q=0.9"
+        } else {
+            cdp.emulated_locale = loc.clone()
+            s.profile.locale = loc.clone()
+            s.profile.accept_language = "${loc},en;q=0.9"
+        }
+        sync_emulation_to_v8(mut s, s.profile.locale)
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    if method == "input.performActions" || method == "input.releaseActions" {
+        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    }
+    "{\"type\":\"error\",\"id\":$id_s,\"error\":\"unknown command\",\"message\":${json_quote("Unsupported BiDi method: $method")}}"
+}
+
+// Batch C: WebDriver Classic HTTP endpoint handler sharing BrowserSession + CDP core
+fn is_invalid_wd_selector(using_v: str, val_v: str) -> bool {
+    let s = val_v.trim()
+    if s.is_empty() { return true }
+    if using_v != "css selector" && using_v != "xpath" { return false }
+    let sq: i64 = 0
+    let pr: i64 = 0
+    let in_q: u8 = 0
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = s.byte(i)
+        if in_q != 0 {
+            if b == 92 { continue(i + 2) }
+            if b == in_q { in_q = 0 }
+        } else {
+            if b == 34 || b == 39 { in_q = b }
+            else if b == 91 { sq += 1 }
+            else if b == 93 { sq -= 1; if sq < 0 { return true } }
+            else if b == 40 { pr += 1 }
+            else if b == 41 { pr -= 1; if pr < 0 { return true } }
+        }
+        continue(i + 1)
+    }
+    if in_q != 0 || sq != 0 || pr != 0 { return true }
+    if using_v == "xpath" {
+        return s.contains("///") || s.contains("[]")
+    }
+    if s.contains("[[") || s.contains("[]") || s.contains(">>") || s.contains(",,") { return true }
+    let first = s.byte(0)
+    let last = s.byte(n - 1)
+    if first == 62 || first == 43 || first == 126 || first == 44 { return true }
+    if last == 62 || last == 43 || last == 126 || last == 44 { return true }
+    false
+}
+pub fn webdriver_handle_http(
+    mut s: BrowserSession,
+    mut cdp: CdpState,
+    verb: str,
+    req_path: str,
+    body_part: str,
+    host_str: str,
+    port: u16,
+) -> (str, str) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let qpos = try { req_path.find("?")? } catch { _ => req_path.len() }
+    let req_path = req_path[0..qpos].clone()
+    if verb == "GET" && req_path == "/status" {
+        return ("200 OK", "{\"value\":{\"ready\":true,\"message\":\"BloodX native WebDriver ready\"}}")
+    }
+    if verb == "POST" && req_path == "/session" {
+        let sid = "bx-wd-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        cdp.wd_session_id = sid.clone()
+        return ("200 OK", "{\"value\":{\"sessionId\":${json_quote(sid)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.91.0\",\"platformName\":\"linux\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}")
+    }
+    if !req_path.starts_with("/session/") {
+        return ("404 Not Found", "{\"value\":{\"error\":\"unknown command\",\"message\":\"Unknown WebDriver path\"}}")
+    }
+    let rest = req_path[9..req_path.len()].clone()
+    let slash = try { rest.find("/")? } catch { _ => rest.len() }
+    let sub = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "" }
+
+    if verb == "DELETE" && sub.is_empty() {
+        return ("200 OK", "{\"value\":null}")
+    }
+    let bcur = std.json.Cursor.new(std.bytes.of_str(if body_part.is_empty() { "{}" } else { body_part }))
+
+    if verb == "POST" && sub == "/url" {
+        let u = cur_str(bcur, "url")
+        let _ = native_navigate(mut s, u, false, true, "{}")
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "GET" && sub == "/url" {
+        let u = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
+        return ("200 OK", "{\"value\":${json_quote(u)}}")
+    }
+    if verb == "GET" && sub == "/title" {
+        return ("200 OK", "{\"value\":${json_quote(s.current_title)}}")
+    }
+    if verb == "GET" && sub == "/source" {
+        return ("200 OK", "{\"value\":${json_quote(s.current_html)}}")
+    }
+    if verb == "POST" && sub == "/back" {
+        let _ = dispatch_native_tool(mut s, "back", "{}")
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "POST" && sub == "/forward" {
+        let _ = dispatch_native_tool(mut s, "forward", "{}")
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "POST" && sub == "/refresh" {
+        let _ = dispatch_native_tool(mut s, "reload", "{}")
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "POST" && (sub == "/element" || sub == "/elements") {
+        let using_v = engine.ascii_lower(cur_str(bcur, "using").trim())
+        let has_str_val = try { let _ = bcur.field("value")?.as_str()?; true } catch { _ => false }
+        let val_v = cur_str(bcur, "value")
+        let valid_using = using_v == "css selector" || using_v == "link text" || using_v == "partial link text" || using_v == "tag name" || using_v == "xpath" || using_v == "id" || using_v == "class name" || using_v == "name"
+        if !valid_using {
+            return ("400 Bad Request", "{\"value\":{\"error\":\"invalid argument\",\"message\":${json_quote("Invalid locator strategy: $using_v")}}}")
+        }
+        if !has_str_val {
+            return ("400 Bad Request", "{\"value\":{\"error\":\"invalid argument\",\"message\":\"Missing or non-string locator value\"}}")
+        }
+        if val_v.trim().is_empty() {
+            return ("400 Bad Request", "{\"value\":{\"error\":\"invalid selector\",\"message\":\"Empty locator value\"}}")
+        }
+        if is_invalid_wd_selector(using_v, val_v) {
+            return ("400 Bad Request", "{\"value\":{\"error\":\"invalid selector\",\"message\":${json_quote("Invalid selector: $val_v")}}}")
+        }
+        let find_js = "(() => { const u = ${json_quote(using_v)}; const v = ${json_quote(val_v)}; const reg = (el) => { if (!el) return ''; const st = globalThis.__bx_internal_state || {}; st.nodesByDomId = st.nodesByDomId || {}; if (!el._domId) { st._nextWdId = (st._nextWdId || 900000) + 1; el._domId = st._nextWdId; } st.nodesByDomId[el._domId] = el; return String(el._domId); }; let list = []; if (u === 'css selector') { list = Array.from(document.querySelectorAll(v)); } else if (u === 'tag name') { list = Array.from(document.getElementsByTagName(v)); } else if (u === 'id') { const e = document.getElementById(v); if (e) list = [e]; } else if (u === 'class name') { list = Array.from(document.getElementsByClassName(v)); } else if (u === 'name') { list = Array.from(document.getElementsByName(v)); } else if (u === 'link text') { list = Array.from(document.querySelectorAll('a')).filter(a => String(a.textContent || '').trim() === v); } else if (u === 'partial link text') { list = Array.from(document.querySelectorAll('a')).filter(a => String(a.textContent || '').indexOf(v) >= 0); } else if (u === 'xpath') { const xp = v.trim(); let m; if ((m = /^\\/\\/([a-zA-Z0-9*_-]+)\\[@([a-zA-Z0-9_:-]+)=['\"]([^'\"]*)['\"]\\]$$/.exec(xp))) { const t = m[1].toUpperCase(); list = Array.from(document.getElementsByTagName(t === '*' ? '*' : m[1])).filter(e => e.getAttribute && e.getAttribute(m[2]) === m[3]); } else if ((m = /^\\/\\/([a-zA-Z0-9*_-]+)\\[contains\\(text\\(\\),\\s*['\"]([^'\"]*)['\"]\\)\\]$$/.exec(xp))) { list = Array.from(document.getElementsByTagName(m[1])).filter(e => String(e.textContent || '').indexOf(m[2]) >= 0); } else if ((m = /^\\/\\/([a-zA-Z0-9*_-]+)\\[text\\(\\)=['\"]([^'\"]*)['\"]\\]$$/.exec(xp))) { list = Array.from(document.getElementsByTagName(m[1])).filter(e => String(e.textContent || '').trim() === m[2]); } else if ((m = /^\\/\\/([a-zA-Z0-9*_-]+)$$/.exec(xp))) { list = Array.from(document.getElementsByTagName(m[1])); } else if (xp.startsWith('/')) { const parts = xp.split('/').filter(Boolean); const last = parts[parts.length - 1] || '*'; const tag = last.replace(/\\[.*\\]$$/, ''); list = Array.from(document.getElementsByTagName(tag)); } } else { list = Array.from(document.querySelectorAll(v)); } return JSON.stringify(list.map(reg).filter(Boolean)); })()"
+        let er = native_v8_eval(mut s, find_js)
+        let ids_raw = if er.ok && er.value.trim().starts_with("[") { er.value.trim() } else { "[]" }
+        if ids_raw == "[]" && !s.native_ctx.contexts.is_empty() && (using_v == "css selector" || using_v == "tag name" || using_v == "id" || using_v == "class name" || using_v == "xpath") {
+            let doc = s.native_ctx.contexts[s.native_ctx.active_idx].doc
+            let fb_sel = if using_v == "id" { "#$val_v" } else if using_v == "xpath" && val_v.starts_with("//") { val_v[2..val_v.len()].clone() } else { val_v.clone() }
+            match engine.query_selector_id(doc, fb_sel) {
+                .Some(nid) => { ids_raw = "[\"${std.text.show(nid)}\"]" }
+                .None => ()
+            }
+        }
+        let parsed_ids: Vec<str> = []
+        if ids_raw.len() >= 2 && ids_raw.starts_with("[") && ids_raw.ends_with("]") {
+            let inner = ids_raw[1..ids_raw.len() - 1].trim()
+            if !inner.is_empty() {
+                let parts = inner.split(",")
+                loop (pi: u64 = 0) {
+                    if pi >= parts.len() { break }
+                    let tok = parts[pi].trim().replace("\"", "")
+                    if !tok.is_empty() { parsed_ids.push(tok) }
+                    continue(pi + 1)
+                }
+            }
+        }
+        if sub == "/element" {
+            if parsed_ids.is_empty() {
+                return ("404 Not Found", "{\"value\":{\"error\":\"no such element\",\"message\":\"Element not found\"}}")
+            }
+            let eid = "el-${parsed_ids[0]}"
+            return ("200 OK", "{\"value\":{\"element-6066-11e4-a52e-4f735466cecf\":${json_quote(eid)}}}")
+        }
+        let out_els: Vec<str> = []
+        loop (ei: u64 = 0) {
+            if ei >= parsed_ids.len() { break }
+            let eid = "el-${parsed_ids[ei]}"
+            out_els.push("{\"element-6066-11e4-a52e-4f735466cecf\":${json_quote(eid)}}")
+            continue(ei + 1)
+        }
+        return ("200 OK", "{\"value\":[${std.text.join(out_els, ",")}]}")
+    }
+    if sub.starts_with("/element/") {
+        let erest = sub[9..sub.len()].clone()
+        let eslash = try { erest.find("/")? } catch { _ => erest.len() }
+        let eid = erest[0..eslash].clone().replace("el-", "")
+        let eact = if eslash < erest.len() { erest[eslash..erest.len()].clone() } else { "" }
+        let chk_el = native_v8_eval(mut s, "(() => { const st = globalThis.__bx_internal_state || {}; return (st.nodesByDomId && st.nodesByDomId[${json_quote(eid)}]) ? '1' : '0'; })()")
+        if !chk_el.ok || chk_el.value.trim() != "1" {
+            return ("404 Not Found", "{\"value\":{\"error\":\"stale element reference\",\"message\":\"Element is no longer attached to the DOM\"}}")
+        }
+        if verb == "POST" && eact == "/click" {
+            let _ = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; if (n && n.click) n.click(); })()")
+            return ("200 OK", "{\"value\":null}")
+        }
+        if verb == "POST" && eact == "/clear" {
+            let _ = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; if (n) n.value = ''; })()")
+            return ("200 OK", "{\"value\":null}")
+        }
+        if verb == "POST" && eact == "/value" {
+            let txt = cur_str(bcur, "text")
+            let _ = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; if (n) { n.value = (n.value || '') + ${json_quote(txt)}; } })()")
+            return ("200 OK", "{\"value\":null}")
+        }
+        if verb == "GET" && eact == "/text" {
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return n ? (n.textContent || '') : ''; })()")
+            return ("200 OK", "{\"value\":${json_quote(er.value)}}")
+        }
+        if verb == "GET" && eact == "/name" {
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return n && n.tagName ? String(n.tagName).toLowerCase() : ''; })()")
+            return ("200 OK", "{\"value\":${json_quote(er.value)}}")
+        }
+        if verb == "GET" && eact == "/displayed" {
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return (n && !n.hidden) ? 'true' : 'false'; })()")
+            return ("200 OK", "{\"value\":${if er.value.trim() == "true" { "true" } else { "false" }}}")
+        }
+        if verb == "GET" && eact == "/enabled" {
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return (n && !n.disabled) ? 'true' : 'false'; })()")
+            return ("200 OK", "{\"value\":${if er.value.trim() == "true" { "true" } else { "false" }}}")
+        }
+        if verb == "GET" && eact == "/selected" {
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return (n && (n.selected || n.checked)) ? 'true' : 'false'; })()")
+            return ("200 OK", "{\"value\":${if er.value.trim() == "true" { "true" } else { "false" }}}")
+        }
+        if verb == "GET" && eact.starts_with("/attribute/") {
+            let aname = eact[11..eact.len()].clone()
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return n && n.getAttribute ? (n.getAttribute(${json_quote(aname)}) || '') : ''; })()")
+            return ("200 OK", "{\"value\":${json_quote(er.value)}}")
+        }
+        if verb == "GET" && eact.starts_with("/property/") {
+            let pname = eact[10..eact.len()].clone()
+            let er = native_v8_eval(mut s, "(() => { const n = __bx_internal_state.nodesByDomId[$eid]; return (n && n[${json_quote(pname)}] != null) ? String(n[${json_quote(pname)}]) : ''; })()")
+            return ("200 OK", "{\"value\":${json_quote(er.value)}}")
+        }
+    }
+    if verb == "POST" && sub == "/execute/sync" {
+        let sc = cur_str(bcur, "script")
+        let er = native_v8_eval(mut s, "(() => { $sc })()")
+        if !er.ok {
+            return ("500 Internal Server Error", "{\"value\":{\"error\":\"javascript error\",\"message\":${json_quote(er.error)}}}")
+        }
+        return ("200 OK", "{\"value\":${json_quote(er.value)}}")
+    }
+    if verb == "GET" && sub == "/screenshot" {
+        let sc = dispatch_native_tool(mut s, "screenshot", "{}")
+        let b64 = cur_str(std.json.Cursor.new(std.bytes.of_str(sc)), "data")
+        return ("200 OK", "{\"value\":${json_quote(b64)}}")
+    }
+    if verb == "POST" && sub == "/print" {
+        let opts = parse_pdf_opts_from_json(bcur)
+        let (pgs, pbytes) = engine.render_page_pdf_bytes(s.current_url, s.current_title, s.current_text, opts)
+        if pgs == 0 || pbytes.is_empty() {
+            return ("400 Bad Request", "{\"value\":{\"error\":\"invalid argument\",\"message\":\"pageRanges out of range or invalid\"}}")
+        }
+        let b64 = engine.base64_encode(pbytes.view_of())
+        return ("200 OK", "{\"value\":${json_quote(b64)}}")
+    }
+    if verb == "GET" && sub == "/cookie" {
+        return ("200 OK", "{\"value\":${engine.jar_to_json(s.cookie_jar)}}")
+    }
+    if verb == "POST" && sub == "/cookie" {
+        let ck = try { bcur.field("cookie")? } catch { _ => bcur }
+        let cname = cur_str(ck, "name")
+        let cval = cur_str(ck, "value")
+        let host_use = engine.parse_url(s.current_url).host
+        if !cname.is_empty() && !host_use.is_empty() {
+            engine.jar_set_cookie(mut s.cookie_jar, cname, cval, host_use, "/", false, false)
+        }
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "DELETE" && sub == "/cookie" {
+        engine.jar_clear(mut s.cookie_jar)
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "DELETE" && sub.starts_with("/cookie/") {
+        let cname = sub[8..sub.len()].clone()
+        let kept: Vec<engine.JarCookie> = []
+        loop (i: u64 = 0) {
+            if i >= s.cookie_jar.cookies.len() { break }
+            if s.cookie_jar.cookies[i].name != cname { kept.push(s.cookie_jar.cookies[i].clone()) }
+            continue(i + 1)
+        }
+        s.cookie_jar.cookies = kept
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "GET" && sub == "/window" {
+        return ("200 OK", "{\"value\":\"win-${std.text.show(s.router.active_tab_id)}\"}")
+    }
+    if verb == "GET" && sub == "/window/handles" {
+        let hs: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= s.router.tabs.len() { break }
+            hs.push(json_quote("win-${std.text.show(s.router.tabs[i].id)}"))
+            continue(i + 1)
+        }
+        if hs.is_empty() { hs.push("\"win-0\"") }
+        return ("200 OK", "{\"value\":[${std.text.join(hs, ",")}]}")
+    }
+    if verb == "GET" && sub == "/window/rect" {
+        return ("200 OK", "{\"value\":{\"x\":0,\"y\":0,\"width\":${std.text.show(s.profile.screen.inner_width)},\"height\":${std.text.show(s.profile.screen.inner_height)}}}")
+    }
+    if verb == "POST" && sub == "/window/rect" {
+        let w = cur_i64(bcur, "width", 1280)
+        let h = cur_i64(bcur, "height", 800)
+        if w > 0 { s.profile.screen.inner_width = w.to_u64() }
+        if h > 0 { s.profile.screen.inner_height = h.to_u64() }
+        return ("200 OK", "{\"value\":{\"x\":0,\"y\":0,\"width\":${std.text.show(s.profile.screen.inner_width)},\"height\":${std.text.show(s.profile.screen.inner_height)}}}")
+    }
+    if verb == "POST" && sub == "/window" {
+        return ("200 OK", "{\"value\":null}")
+    }
+    if verb == "DELETE" && sub == "/window" {
+        let _ = dispatch_native_tool(mut s, "close_tab", "{\"tab_id\":${std.text.show(s.router.active_tab_id)}}")
+        return ("200 OK", "{\"value\":[]}")
+    }
+    ("404 Not Found", "{\"value\":{\"error\":\"unknown command\",\"message\":\"Unsupported WebDriver endpoint: $verb $sub\"}}")
+}
+
+// Serve native CDP + WebDriver Classic + WebDriver BiDi over TCP (localhost default)
+pub fn run_devtools_server(
+    bind_addr: str,
+    port: u16,
+    token: str,
+    cli_args: Vec<str>,
+    mode_label: str,
+) needs { http.Client, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
+    let host_str = if bind_addr.trim().is_empty() { "127.0.0.1" } else { bind_addr.trim() }
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr { addr: parse_ipv4_u32(host_str) },
+        port: port,
+    }
+    let opts = std.sys.ListenOptions {
+        reuse_addr: true,
+        reuse_port: false,
+        backlog: 128,
+        v6_only: .None,
+    }
+    let listener = std.sys.Net.listen(addr, opts)?
+    let p_s = std.text.show(port)
+    std.sys.Stdio.eprintln("DevTools listening on ws://$host_str:$p_s/devtools/browser/bloodx-0 ($mode_label, HTTP /json/version, /json/list, /devtools/inspector.html, WebDriver /status + /session, BiDi ws:///session)\n")
+
+    let s = session_new()
+    apply_cli_freeze_flags(mut s, cli_args)
+    let cdp = cdp_state_new()
+    let running = true
+
+    loop () {
+        if !running { break }
+        let conn = try { std.sys.Net.accept(listener)? } catch { _ => continue }
+        let raw = std.bytes.Bytes.with_capacity(8192)
+        let tmp = std.bytes.Bytes.with_capacity(4096)
+        let header_end: u64 = 0
+        let content_len: u64 = 0
+        let got_headers = false
+        loop (reads: u64 = 0) {
+            if reads > 128 || raw.len() > 1048576 { break }
+            tmp.clear()
+            let n = try { std.sys.Net.recv_upto(conn, mut tmp, 4096)? } catch { _ => 0 }
+            if n == 0 { break }
+            raw.push_bytes(tmp.view_of())
+            let s_now = try { raw.to_str()? } catch { _ => "" }
+            if !got_headers {
+                let hend = try { s_now.find("\r\n\r\n")? } catch { _ => s_now.len() }
+                if hend < s_now.len() {
+                    got_headers = true
+                    header_end = hend + 4
+                    let cl_str = extract_http_header(s_now[0..hend], "content-length")
+                    content_len = try { std.num.parse_u64(cl_str)? } catch { _ => 0 }
+                }
+            }
+            if got_headers && raw.len() >= header_end + content_len { break }
+            continue(reads + 1)
+        }
+        let req_str = try { raw.to_str()? } catch { _ => "" }
+        let hend = try { req_str.find("\r\n\r\n")? } catch { _ => req_str.len() }
+        let hdr_part = if hend < req_str.len() { req_str[0..hend] } else { req_str }
+        let body_part = if hend + 4 <= req_str.len() { req_str[hend + 4..req_str.len()].trim() } else { "" }
+        let first_nl = try { hdr_part.find("\r\n")? } catch { _ => hdr_part.len() }
+        let req_line = hdr_part[0..first_nl].clone()
+        let rparts = req_line.split(" ")
+        let verb = if rparts.len() >= 1 { rparts[0].trim() } else { "GET" }
+        let raw_path = if rparts.len() >= 2 { rparts[1].trim() } else { "/" }
+        let qpos = try { raw_path.find("?")? } catch { _ => raw_path.len() }
+        let req_path = raw_path[0..qpos].clone()
+
+        let tok_ok = cdp_token_ok(token, hdr_part, raw_path)
+        if !tok_ok {
+            let unauth = http_response("401 Unauthorized", "application/json", "", "{\"error\":\"unauthorized\"}")
+            let _ = try { std.sys.Net.send(conn, std.bytes.of_str(unauth).view_of())? } catch { _ => () }
+            let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+            continue
+        }
+
+        // RFC 6455 WebSocket upgrade for CDP (/devtools/...) or WebDriver BiDi (/session, /bidi)
+        let upgrade_hdr = engine.ascii_lower(extract_http_header(hdr_part, "upgrade"))
+        let ws_key = extract_http_header(hdr_part, "sec-websocket-key")
+        if upgrade_hdr == "websocket" && !ws_key.is_empty() {
+            let orig = extract_http_header(hdr_part, "origin")
+            if !cdp_origin_allowed(orig, !token.is_empty()) {
+                let forb = http_response("403 Forbidden", "application/json", "", "{\"error\":\"origin_forbidden\"}")
+                let _ = try { std.sys.Net.send(conn, std.bytes.of_str(forb).view_of())? } catch { _ => () }
+                let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+                continue
+            }
+            let accept_v = engine.ws_accept_key(ws_key)
+            let hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept_v\r\n\r\n"
+            let _ = try { std.sys.Net.send(conn, std.bytes.of_str(hs).view_of())? } catch { _ => () }
+            let is_bidi = req_path == "/session" || req_path.starts_with("/bidi")
+            let ws_buf: Vec<u8> = []
+            let ws_open = true
+            loop () {
+                if !ws_open { break }
+                tmp.clear()
+                let n = try { std.sys.Net.recv_upto(conn, mut tmp, 8192)? } catch { _ => 0 }
+                if n == 0 { break }
+                loop (bi: u64 = 0) {
+                    if bi >= tmp.len() { break }
+                    ws_buf.push(tmp.byte(bi))
+                    continue(bi + 1)
+                }
+                loop () {
+                    let fr = engine.ws_decode_frame(ws_buf.view_of())
+                    if !fr.complete { break }
+                    // Consume frame bytes
+                    let rem: Vec<u8> = []
+                    loop (ri: u64 = fr.consumed) {
+                        if ri >= ws_buf.len() { break }
+                        rem.push(ws_buf[ri])
+                        continue(ri + 1)
+                    }
+                    ws_buf = rem
+                    if fr.opcode == 8 {
+                        let cl = engine.ws_encode_frame(8, [])
+                        let _ = try { std.sys.Net.send(conn, cl.view_of())? } catch { _ => () }
+                        ws_open = false
+                        break
+                    } else if fr.opcode == 9 {
+                        let pong = engine.ws_encode_frame(10, fr.payload.view_of())
+                        let _ = try { std.sys.Net.send(conn, pong.view_of())? } catch { _ => () }
+                    } else if fr.opcode == 1 {
+                        let msg_b = std.bytes.Bytes.with_capacity(fr.payload.len())
+                        msg_b.push_bytes(fr.payload.view_of())
+                        let msg_s = try { msg_b.to_str()? } catch { _ => "" }
+                        if is_bidi {
+                            let rep = bidi_dispatch_frame(mut s, mut cdp, msg_s, host_str, port)
+                            let wire = engine.ws_encode_text(rep)
+                            let _ = try { std.sys.Net.send(conn, wire.view_of())? } catch { _ => () }
+                        } else {
+                            let mroot = std.json.Cursor.new(std.bytes.of_str(msg_s))
+                            let mid = std.text.show(cur_i64(mroot, "id", 0))
+                            let mmeth = cur_str(mroot, "method")
+                            let p_idx = try { msg_s.find("\"params\"")? } catch { _ => msg_s.len() }
+                            let p_sub = "{}"
+                            if p_idx < msg_s.len() {
+                                let brace = try { msg_s[p_idx..msg_s.len()].find("{")? } catch { _ => msg_s.len() }
+                                if brace < msg_s.len() && p_idx + brace < msg_s.len() {
+                                    let last_b = msg_s.len() - 1
+                                    p_sub = msg_s[p_idx + brace..last_b].clone()
+                                }
+                            }
+                            let (reply, evs) = cdp_dispatch_method(mut s, mut cdp, mid, mmeth, p_sub, host_str, port)
+                            loop (ei: u64 = 0) {
+                                if ei >= evs.len() { break }
+                                let ew = engine.ws_encode_text(evs[ei])
+                                let _ = try { std.sys.Net.send(conn, ew.view_of())? } catch { _ => () }
+                                continue(ei + 1)
+                            }
+                            let rw = engine.ws_encode_text(reply)
+                            let _ = try { std.sys.Net.send(conn, rw.view_of())? } catch { _ => () }
+                        }
+                    }
+                    continue
+                }
+                continue
+            }
+            let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+            continue
+        }
+
+        // HTTP discovery endpoints (Batch A) + Native Inspector UI (Batch B) + WebDriver Classic (Batch C)
+        let resp = if verb == "GET" && req_path == "/json/version" {
+            let vbody = "{\"Browser\":\"BloodX/0.91.0\",\"Protocol-Version\":\"1.3\",\"User-Agent\":${json_quote(s.profile.user_agent)},\"V8-Version\":\"v8-blood\",\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/browser/bloodx-0\"}"
+            http_response("200 OK", "application/json", "", vbody)
+        } else if verb == "GET" && (req_path == "/json" || req_path == "/json/list") {
+            http_response("200 OK", "application/json", "", cdp_targets_json(s, host_str, port))
+        } else if (verb == "PUT" || verb == "GET") && req_path == "/json/new" {
+            let new_u = if qpos + 1 < raw_path.len() { raw_path[qpos + 1..raw_path.len()].clone() } else { "about:blank" }
+            let _ = dispatch_native_tool(mut s, "new_tab", "{\"url\":${json_quote(new_u)}}")
+            let tid = "target-${std.text.show(s.router.active_tab_id)}"
+            let tbody = "{\"id\":${json_quote(tid)},\"type\":\"page\",\"title\":${json_quote(s.current_title)},\"url\":${json_quote(new_u)},\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/page/$tid\"}"
+            http_response("200 OK", "application/json", "", tbody)
+        } else if verb == "GET" && req_path.starts_with("/json/activate/") {
+            let tid = req_path[15..req_path.len()].clone().replace("target-", "")
+            let tab_id = try { std.num.parse_u64(tid)? } catch { _ => 0 }
+            let _ = dispatch_native_tool(mut s, "switch_tab", "{\"tab_id\":${std.text.show(tab_id)}}")
+            http_response("200 OK", "text/plain", "", "Target activated")
+        } else if verb == "GET" && req_path.starts_with("/json/close/") {
+            let tid = req_path[12..req_path.len()].clone().replace("target-", "")
+            let tab_id = try { std.num.parse_u64(tid)? } catch { _ => 0 }
+            let _ = dispatch_native_tool(mut s, "close_tab", "{\"tab_id\":${std.text.show(tab_id)}}")
+            http_response("200 OK", "text/plain", "", "Target is closing")
+        } else if verb == "GET" && (req_path == "/devtools/inspector.html" || req_path == "/") {
+            http_response("200 OK", "text/html; charset=utf-8", "", cdp_inspector_html(host_str, port))
+        } else if req_path == "/status" || req_path == "/session" || req_path.starts_with("/session/") {
+            let (st, wb) = webdriver_handle_http(mut s, mut cdp, verb, req_path, body_part, host_str, port)
+            http_response(st, "application/json; charset=utf-8", "", wb)
+        } else {
+            http_response("404 Not Found", "application/json", "", "{\"error\":\"not_found\"}")
+        }
+        let _ = try { std.sys.Net.send(conn, std.bytes.of_str(resp).view_of())? } catch { _ => () }
+        let _ = try { std.sys.Net.close(move conn)? } catch { _ => () }
+    }
+    let _ = try { std.sys.Net.close(move listener)? } catch { _ => () }
+}

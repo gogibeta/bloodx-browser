@@ -242,7 +242,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 }
                 if !parts.is_empty() { txt_raw = std.text.join(parts, " ") }
             }
-            let txt = if nd.tag == "style" { utf8_prefix(txt_raw, 16384) } else { utf8_prefix(txt_raw, 160) }
+            let txt = if nd.tag == "style" || (nd.tag == "script" && engine.ascii_lower(type_val) == "importmap") { utf8_prefix(txt_raw, 16384) } else { utf8_prefix(txt_raw, 160) }
             buf.push_str("{\"domId\":${std.text.show(nd.id)},\"parentId\":${std.text.show(nd.parent)},\"tag\":\"${json_esc(nd.tag)}\"")
             if !id_val.is_empty() { push_json_kv(mut buf, "id", id_val) }
             if !cls_val.is_empty() { push_json_kv(mut buf, "cls", cls_val) }
@@ -272,7 +272,7 @@ fn build_cfg_json(doc: engine.DomDocument, profile: engine.IdentityProfile, cook
                 let extra_cnt: u64 = 0
                 for a in nd.attrs {
                     let ak = engine.ascii_lower(a.name)
-                    if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "multiple" || ak == "size" || ak == "formaction" || ak == "formmethod" || ak == "formnovalidate" || ak == "novalidate" || ak == "accept-charset" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak == "attributename" || ak == "from" || ak == "to" || ak == "dur" || ak == "values" || ak == "repeatcount" || ak.starts_with("on")) {
+                    if !ak.is_empty() && (a.value.len() <= 200 || (ak == "srcdoc" && a.value.len() <= 4096)) && ((is_ce && ak != "id" && ak != "class" && ak != "style") || ak.starts_with("data-") || ak == "popover" || ak == "open" || ak == "inert" || ak == "maxlength" || ak == "form" || ak == "multiple" || ak == "size" || ak == "formaction" || ak == "formmethod" || ak == "formnovalidate" || ak == "novalidate" || ak == "accept-charset" || ak == "popovertarget" || ak == "closedby" || ak == "srcdoc" || ak == "sandbox" || ak == "rel" || ak == "x" || ak == "y" || ak == "width" || ak == "height" || ak == "fill" || ak == "stroke" || ak == "viewbox" || ak == "attributename" || ak == "from" || ak == "to" || ak == "dur" || ak == "values" || ak == "repeatcount" || ak == "poster" || ak == "referrerpolicy" || ak == "pattern" || ak == "loading" || ak == "crossorigin" || ak == "integrity" || ak == "min" || ak == "max" || ak == "step" || ak == "minlength" || ak.starts_with("on")) {
                         if extra_cnt == 0 { buf.push_str(",\"attrs\":{") } else { buf.push_byte(44u8) }
                         extra_cnt += 1
                         buf.push_byte(34u8)
@@ -373,15 +373,21 @@ pub fn v8_session_take_http_reqs(sess: V8PageSession) -> Vec<V8HttpReq> needs { 
     }
     out
 }
-pub fn v8_session_resolve_http(sess: V8PageSession, req_id: u64, ok: bool, status: u64, body: str) needs { v8.Rt } {
+pub fn v8_session_resolve_http_url(sess: V8PageSession, req_id: u64, ok: bool, status: u64, url: str, body: str) needs { v8.Rt } {
     let ok_s = if ok { "true" } else { "false" }
     let g = v8_context_global(sess.ctx)
-    let k = v8_str_from_utf8(sess.iso, "__bx_tmp_http_body")
     let v = v8_str_from_utf8(sess.iso, body)
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_http_body"), v, v8.NONE)
-    let js = "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, body: txt, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
+    let js = if !ok && status == 0 {
+        "(() => { delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (r.reject) r.reject(new TypeError('Failed to fetch: ${json_esc(url)}')); else r.resolve({ ok: false, status: 0, url: '${json_esc(url)}', body: '', headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(''), json: () => Promise.reject(new TypeError('Failed to fetch')), arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) }); })()"
+    } else {
+        "(() => { const txt = globalThis.__bx_tmp_http_body || ''; delete globalThis.__bx_tmp_http_body; const r = globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete globalThis.__bx_internal_state.httpResolvers[${std.text.show(req_id)}]; r.resolve({ ok: ${ok_s}, status: ${std.text.show(status)}, url: '${json_esc(url)}', body: txt, headers: { get() { return null; }, has() { return false; } }, text: () => Promise.resolve(txt), json: () => Promise.resolve(JSON.parse(txt || '{}')), arrayBuffer: () => Promise.resolve(new TextEncoder().encode(txt).buffer) }); })()"
+    }
     let _ = v8_eval_script(sess.iso, sess.ctx, js, "bloodx:resolve_http.js")
     let _ = v8_run_microtasks(sess.iso)
+}
+pub fn v8_session_resolve_http(sess: V8PageSession, req_id: u64, ok: bool, status: u64, body: str) needs { v8.Rt } {
+    v8_session_resolve_http_url(sess, req_id, ok, status, "", body)
 }
 pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url: str, code: str) needs { v8.Rt } {
     if !ok || code.is_empty() {
@@ -393,7 +399,7 @@ pub fn v8_session_resolve_module(sess: V8PageSession, req_id: u64, ok: bool, url
     let g = v8_context_global(sess.ctx)
     let v = v8_str_from_utf8(sess.iso, code)
     v8.add_property(sess.iso, g, v8.intern(sess.iso, "__bx_tmp_mod_src"), v, v8.NONE)
-    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const modUrl = '${json_esc(url)}'; const st = globalThis.__bx_internal_state; const r = st.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete st.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const body = st.transpileModule(src); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', '__bx_meta', body); Promise.resolve(fn(ns, (s) => st.queueImport(s, modUrl), { url: modUrl })).then(() => { if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); }, (err) => { st.logs.push('mod_run_err[' + modUrl + ']: ' + String(err && err.stack ? err.stack : err)); if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); }); } catch(e) { st.logs.push('mod_err[' + modUrl + ']: ' + String(e)); if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); } })()"
+    let js = "(() => { const src = globalThis.__bx_tmp_mod_src || ''; delete globalThis.__bx_tmp_mod_src; const modUrl = '${json_esc(url)}'; const st = globalThis.__bx_internal_state; const r = st.httpResolvers[${std.text.show(req_id)}]; if (!r) return; delete st.httpResolvers[${std.text.show(req_id)}]; const ns = Object.create(null); try { const body = st.transpileModule(src); const AsyncFn = Object.getPrototypeOf(async function(){}).constructor; const fn = new AsyncFn('exports', '__bx_import', '__bx_meta', body); Promise.resolve(fn(ns, (s) => st.queueImport(s, modUrl), { url: modUrl })).then(() => { if (st.moduleCache) st.moduleCache[modUrl] = ns; r.resolve(ns); }, (err) => { st.logs.push('mod_run_err[' + modUrl + ']: ' + String(err && err.stack ? err.stack : err)); r.reject(err instanceof Error ? err : new TypeError(String(err))); }); } catch(e) { st.logs.push('mod_err[' + modUrl + ']: ' + String(e)); r.reject(e instanceof Error ? e : new TypeError(String(e))); } })()"
     let _ = v8_eval_script_budgeted(sess.iso, sess.ctx, js, url, sess.budget_ms)
     let _ = v8_run_microtasks(sess.iso)
 }

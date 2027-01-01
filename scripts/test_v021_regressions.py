@@ -9,31 +9,31 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "bin", "bloodx")
 def clean_env(tmp_home):
-  return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp_home}
+ return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp_home}
 def run_html(html):
-  class H(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a):
-      pass
-    def do_GET(self):
-      self.send_response(200)
-      self.send_header("Content-Type", "text/html")
-      self.end_headers()
-      self.wfile.write(html.encode())
-  socketserver.TCPServer.allow_reuse_address = True
-  srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
-  port = srv.server_address[1]
-  threading.Thread(target=srv.serve_forever, daemon=True).start()
-  try:
-    with tempfile.TemporaryDirectory() as tmp:
-      r = subprocess.run(
-        [BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"],
-        capture_output=True, text=True, env=clean_env(tmp), timeout=10
-      )
-      return r.stdout
-  finally:
-    srv.shutdown()
+ class H(http.server.BaseHTTPRequestHandler):
+  def log_message(self, *a):
+   pass
+  def do_GET(self):
+   self.send_response(200)
+   self.send_header("Content-Type", "text/html")
+   self.end_headers()
+   self.wfile.write(html.encode())
+ socketserver.TCPServer.allow_reuse_address = True
+ srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
+ port = srv.server_address[1]
+ threading.Thread(target=srv.serve_forever, daemon=True).start()
+ try:
+  with tempfile.TemporaryDirectory() as tmp:
+   r = subprocess.run(
+    [BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"],
+    capture_output=True, text=True, env=clean_env(tmp), timeout=10
+   )
+   return r.stdout
+ finally:
+  srv.shutdown()
 def test_1_document_collections_and_script_attrs():
-  out = run_html("""<!doctype html><html><body>
+ out = run_html("""<!doctype html><html><body>
 <a id="lnk" href="/home">Home</a><form id="frm"></form><img id="im" src="/a.png">
 <div id="out"></div>
 <script nonce="abc123">
@@ -49,9 +49,9 @@ const ok = document.scripts.length >= 1
   && document.activeElement === document.body;
 document.getElementById("out").textContent = "COLS:" + ok;
 </script></body></html>""")
-  assert "COLS:true" in out, f"got: {out}"
+ assert "COLS:true" in out, f"got: {out}"
 def test_2_window_name_and_element_string_refs():
-  out = run_html("""<!doctype html><html><body><div id="d"></div><div id="out"></div><script>
+ out = run_html("""<!doctype html><html><body><div id="d"></div><div id="out"></div><script>
 const d = document.getElementById("d");
 const ok = typeof window.name === "string"
   && window.name.indexOf("missing") === -1
@@ -63,9 +63,9 @@ const ok = typeof window.name === "string"
   && d.nonce.indexOf("x") === -1;
 document.getElementById("out").textContent = "WIN_STR:" + ok;
 </script></body></html>""")
-  assert "WIN_STR:true" in out, f"got: {out}"
+ assert "WIN_STR:true" in out, f"got: {out}"
 def test_3_computed_style_and_block_flow_layout():
-  out = run_html("""<!doctype html><html><body>
+ out = run_html("""<!doctype html><html><body>
 <span id="sp">Hello BloodX World</span>
 <div id="box">Block</div>
 <div id="out"></div><script>
@@ -86,9 +86,9 @@ const ok = csBox.display === "block"
   && rSp.width > 100 && rSp.height === 19;
 document.getElementById("out").textContent = "CSS_LAY:" + ok;
 </script></body></html>""")
-  assert "CSS_LAY:true" in out, f"got: {out}"
+ assert "CSS_LAY:true" in out, f"got: {out}"
 def test_4_classlist_fonts_and_recursive_ce_upgrade():
-  out = run_html("""<!doctype html><html><body>
+ out = run_html("""<!doctype html><html><body>
 <div id="host"><x-leaf data-v="ok"></x-leaf></div>
 <div id="out"></div><script>
 const host = document.getElementById("host");
@@ -116,25 +116,25 @@ const ok = host.classList.length === 2
   && typeof CSSStyleSheet === "function";
 document.getElementById("out").textContent = "CL_CE:" + ok;
 </script></body></html>""")
-  assert "CL_CE:true" in out, f"got: {out}"
+ assert "CL_CE:true" in out, f"got: {out}"
 def main():
-  tests = [
-    ("document_collections_and_script_attrs", test_1_document_collections_and_script_attrs),
-    ("window_name_and_element_string_refs", test_2_window_name_and_element_string_refs),
-    ("computed_style_and_block_flow_layout", test_3_computed_style_and_block_flow_layout),
-    ("classlist_fonts_and_recursive_ce_upgrade", test_4_classlist_fonts_and_recursive_ce_upgrade),
-  ]
-  passed = 0
-  failed = 0
-  for name, fn in tests:
-    try:
-      fn()
-      print(f"PASS {name}")
-      passed += 1
-    except Exception as e:
-      print(f"FAIL {name}: {e}")
-      failed += 1
-  print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
-  sys.exit(0 if failed == 0 else 1)
+ tests = [
+  ("document_collections_and_script_attrs", test_1_document_collections_and_script_attrs),
+  ("window_name_and_element_string_refs", test_2_window_name_and_element_string_refs),
+  ("computed_style_and_block_flow_layout", test_3_computed_style_and_block_flow_layout),
+  ("classlist_fonts_and_recursive_ce_upgrade", test_4_classlist_fonts_and_recursive_ce_upgrade),
+ ]
+ passed = 0
+ failed = 0
+ for name, fn in tests:
+  try:
+   fn()
+   print(f"PASS {name}")
+   passed += 1
+  except Exception as e:
+   print(f"FAIL {name}: {e}")
+   failed += 1
+ print(f"=== v0.56.0 Regressions: {passed}/{len(tests)} PASS, {failed} FAIL ===")
+ sys.exit(0 if failed == 0 else 1)
 if __name__ == "__main__":
-  main()
+ main()
