@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""v0.73.0 Regressions:
-1. Maglev trap isolation + automatic jitless fallback (process survives, page text OK, health logs fallback, other tabs unaffected).
-2. Closed-issue fixes (#721, #723, #982, #171, #445, #175, #246, #167, #174/#413, #170, #410, #421, #440, #441, #417/#419/#420/#732).
-3. Servo/Moli parity (PerformanceResourceTiming, mid-drain Set-Cookie -> document.cookie sync, window.cookieStore).
-4. Pure-Blood native-only invariants (health version 0.73.0, zero CDP/external-browser fallback fields).
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -13,22 +8,18 @@ import socketserver
 import subprocess
 import sys
 import threading
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = str(ROOT / "bin" / "bloodx")
-
-
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):
-        pass
-
-    def do_GET(self):
-        path = self.path.split("#", 1)[0].split("?", 1)[0]
-        if path == "/maglev_a":
-            body = "<!doctype html><html><head><title>TabA</title></head><body><h1>Page A Safe</h1><script>document.getElementById('m') || (document.body.innerHTML += '<p id=\"m\">JS_OK_A</p>');</script></body></html>"
-        elif path == "/maglev_b":
-            body = "<!doctype html><html><head><title>TabB</title></head><body><h1>Page B Safe</h1><script>document.body.innerHTML += '<p id=\"mb\">JS_OK_B</p>';</script></body></html>"
-        elif path == "/js_fixes":
+  def log_message(self, fmt, *args):
+    pass
+  def do_GET(self):
+    path = self.path.split("#", 1)[0].split("?", 1)[0]
+    if path == "/maglev_a":
+      body = "<!doctype html><html><head><title>TabA</title></head><body><h1>Page A Safe</h1><script>document.getElementById('m') || (document.body.innerHTML += '<p id=\"m\">JS_OK_A</p>');</script></body></html>"
+    elif path == "/maglev_b":
+      body = "<!doctype html><html><head><title>TabB</title></head><body><h1>Page B Safe</h1><script>document.body.innerHTML += '<p id=\"mb\">JS_OK_B</p>';</script></body></html>"
+    elif path == "/js_fixes":
             body = """<!doctype html><html><head><title>JSFixes</title></head><body>
 <div id="list">
   <span class="skip">S0</span>
@@ -85,16 +76,16 @@ res.cookieStoreApi = (typeof window.cookieStore === 'object' && typeof window.co
 document.getElementById('out').textContent = JSON.stringify(res);
 </script>
 </body></html>"""
-        elif path == "/sub_cookie.js":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/javascript")
-            self.send_header("Set-Cookie", "sub_ck=from_subresource; Path=/")
-            b = b"window.__sub_loaded = true;\n"
-            self.send_header("Content-Length", str(len(b)))
-            self.end_headers()
-            self.wfile.write(b)
-            return
-        elif path == "/extract_fixes":
+    elif path == "/sub_cookie.js":
+      self.send_response(200)
+      self.send_header("Content-Type", "application/javascript")
+      self.send_header("Set-Cookie", "sub_ck=from_subresource; Path=/")
+      b = b"window.__sub_loaded = true;\n"
+      self.send_header("Content-Length", str(len(b)))
+      self.end_headers()
+      self.wfile.write(b)
+      return
+    elif path == "/extract_fixes":
             body = """<!doctype html><html><head><title>ExtractFixes</title></head><body>
 <p>VISIBLE_ONE</p>
 <div hidden>HIDDEN_ATTR_LEAK</div>
@@ -108,13 +99,13 @@ lineC</code></pre>
 <a href="http://localhost:080/dup">Dup2</a>
 <a href="http://localhost/dup">Dup3</a>
 </body></html>"""
-        elif path == "/form_p1":
+    elif path == "/form_p1":
             body = """<!doctype html><html><head><title>FormP1</title></head><body>
 <form id="pf" action="/form_p2"><input id="myin" name="u" value="" maxlength="5"><button type="submit">Go</button></form>
 </body></html>"""
-        elif path == "/form_p2":
-            body = "<!doctype html><html><head><title>FormP2</title></head><body><p>PAGE_TWO</p></body></html>"
-        elif path == "/lane_a_extra":
+    elif path == "/form_p2":
+      body = "<!doctype html><html><head><title>FormP2</title></head><body><p>PAGE_TWO</p></body></html>"
+    elif path == "/lane_a_extra":
             body = """<!doctype html><html><head><title>LaneAExtra</title></head><body>
 <div id="sibs"><span class="a">A</span><span class="b" id="b1">B1</span><span class="b" id="b2">B2</span></div>
 <div id="anim_box">Anim</div>
@@ -131,7 +122,7 @@ lineC</code></pre>
 <a href="http://münchen.de/p">Uni</a>
 <a href="http://xn--mnchen-3ya.de/p">Puny</a>
 </body></html>"""
-        elif path == "/lane_c":
+    elif path == "/lane_c":
             body = """<!doctype html><html><head><title>LaneC</title><style>
 @property --noninh { syntax: "<color>"; inherits: false; initial-value: #0000ff; }
 @layer base { .box { color: #ff0000; --gap: 10px; } }
@@ -213,259 +204,204 @@ w3.onerror = (e) => { document.getElementById("out_c").setAttribute("data-w3err"
 w3.postMessage(1);
 document.getElementById("out_c").textContent = JSON.stringify(r);
 </script></body></html>"""
-        elif path == "/scale_dom":
-            items = "".join(f"<li class='it'>{i}</li>" for i in range(6500))
-            body = f"<!doctype html><html><head><title>ScaleDOM</title></head><body><ul id='big'>{items}</ul><div id='cnt'></div><script>document.getElementById('cnt').textContent = String(document.querySelectorAll('li.it').length);</script></body></html>"
-        else:
-            body = "<!doctype html><html><head><title>Default</title></head><body>OK</body></html>"
-        b = body.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.end_headers()
-        self.wfile.write(b)
-
-
+    elif path == "/scale_dom":
+      items = "".join(f"<li class='it'>{i}</li>" for i in range(6500))
+      body = f"<!doctype html><html><head><title>ScaleDOM</title></head><body><ul id='big'>{items}</ul><div id='cnt'></div><script>document.getElementById('cnt').textContent = String(document.querySelectorAll('li.it').length);</script></body></html>"
+    else:
+      body = "<!doctype html><html><head><title>Default</title></head><body>OK</body></html>"
+    b = body.encode("utf-8")
+    self.send_response(200)
+    self.send_header("Content-Type", "text/html; charset=utf-8")
+    self.send_header("Content-Length", str(len(b)))
+    self.end_headers()
+    self.wfile.write(b)
 class McpClient:
-    def __init__(self, extra_env=None):
-        env = dict(os.environ)
-        env["BLOODX_PROFILE_DIR"] = "none"
-        if extra_env:
-            env.update(extra_env)
-        self.proc = subprocess.Popen(
-            [BIN, "mcp"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        self.id = 0
-        self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "v060", "version": "1"}})
-
-    def rpc(self, method, params=None):
-        self.id += 1
-        req = {"jsonrpc": "2.0", "id": self.id, "method": method, "params": params or {}}
-        self.proc.stdin.write(json.dumps(req) + "\n")
-        self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
-        assert line, f"MCP process died on {method}"
-        return json.loads(line)
-
-    def call_raw(self, name, args=None):
-        resp = self.rpc("tools/call", {"name": name, "arguments": args or {}})
-        return resp["result"]["content"][0]["text"]
-
-    def call(self, name, args=None):
-        text = self.call_raw(name, args)
-        try:
-            return json.loads(text)
-        except Exception:
-            return {"raw": text}
-
-    def close(self):
-        try:
-            self.proc.stdin.close()
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
-
-
-def main():
-    socketserver.TCPServer.allow_reuse_address = True
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), FixtureHandler)
-    port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    base = f"http://127.0.0.1:{port}"
-
+  def __init__(self, extra_env=None):
+    env = dict(os.environ)
+    env["BLOODX_PROFILE_DIR"] = "none"
+    if extra_env:
+      env.update(extra_env)
+    self.proc = subprocess.Popen(
+      [BIN, "mcp"],
+      stdin=subprocess.PIPE,
+      stdout=subprocess.PIPE,
+      stderr=subprocess.PIPE,
+      text=True,
+      env=env,
+    )
+    self.id = 0
+    self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "v060", "version": "1"}})
+  def rpc(self, method, params=None):
+    self.id += 1
+    req = {"jsonrpc": "2.0", "id": self.id, "method": method, "params": params or {}}
+    self.proc.stdin.write(json.dumps(req) + "\n")
+    self.proc.stdin.flush()
+    line = self.proc.stdout.readline()
+    assert line, f"MCP process died on {method}"
+    return json.loads(line)
+  def call_raw(self, name, args=None):
+    resp = self.rpc("tools/call", {"name": name, "arguments": args or {}})
+    return resp["result"]["content"][0]["text"]
+  def call(self, name, args=None):
+    text = self.call_raw(name, args)
     try:
-        # 1. Maglev trap isolation + automatic jitless fallback + multi-tab survival
-        c_mag = McpClient({"BLOODX_JS_JIT": "maglev", "BLOODX_TEST_MAGLEV_TRAP": "1"})
-        try:
-            g1 = c_mag.call("goto", {"url": f"{base}/maglev_a"})
-            assert g1.get("ok") is True, g1
-            tx1 = c_mag.call("text", {})
-            assert "Page A Safe" in (tx1.get("text") or tx1.get("raw", "")) and "JS_OK_A" in (tx1.get("text") or tx1.get("raw", "")), tx1
-            h1 = c_mag.call("health", {})
-            assert h1.get("version") == "0.73.0", h1
-            assert h1.get("js_jit") == "maglev", h1
-            assert h1.get("js_jit_fallbacks", 0) >= 1, h1
-            assert "fallback_jitless" in h1.get("last_jit_fallback", ""), h1
-            assert "fallback_configured" not in h1 and "cdp" not in json.dumps(h1).lower(), h1
-
-            # Second tab works cleanly without crash
-            nt = c_mag.call("new_tab", {"url": f"{base}/maglev_b"})
-            assert nt.get("ok") is True, nt
-            tx2 = c_mag.call("text", {})
-            assert "Page B Safe" in (tx2.get("text") or tx2.get("raw", "")) and "JS_OK_B" in (tx2.get("text") or tx2.get("raw", "")), tx2
-            tabs = c_mag.call("list_tabs", {})
-            tab_list = tabs if isinstance(tabs, list) else tabs.get("tabs", [])
-            assert len(tab_list) == 2, tabs
-            print("PASS 1: Maglev trap isolation + automatic jitless fallback + multi-tab survival")
-        finally:
-            c_mag.close()
-
-        # 2. Closed-issue JS/DOM/Form + Servo/Moli parity fixes
-        c = McpClient()
-        try:
-            g = c.call("goto", {"url": f"{base}/js_fixes#frag"})
-            assert g.get("ok") is True, g
-            ev = c.call("evaluate", {"expression": "document.getElementById('out').textContent"})
-            res = json.loads(ev["value"])
-            assert res["clone721"] is True, res
-            assert res["abort723"] is True, res
-            assert res["nth982"] is True, res
-            assert res["focus171"] is True, res
-            assert res["select175"] is True, res
-            assert res["focus246"] is True, res
-            assert res["perfRes"] is True, res
-            assert res["cookieStoreApi"] is True, res
-
-            # Mid-drain Set-Cookie -> document.cookie sync check
-            ck_ev = c.call("evaluate", {"expression": "document.cookie"})
-            assert "sub_ck=from_subresource" in ck_ev.get("value", ""), ck_ev
-
-            # #167 inert blocks click
-            c.call("click", {"selector": "#inert_btn"})
-            ic = c.call("evaluate", {"expression": "Boolean(window.__inert_clicked)"})
-            assert ic.get("value") == "false", ic
-
-            # #445 maxlength enforced on fill & #174/#413 form="id" external field + fragment strip
-            c.call("fill", {"selector": "#inp1", "value": "ABCDEFGH"})
-            val_ev = c.call("evaluate", {"expression": "document.getElementById('inp1').value"})
-            assert val_ev.get("value") == "ABCD", val_ev
-
-            # Submit f1 (action="") -> should strip #frag and include ext=yes from [form="f1"]
-            c.call("evaluate", {"expression": "document.getElementById('f1').submit()"})
-            cu = c.call("health", {}).get("current_url", "")
-            assert "#" not in cu, cu
-            assert "q=ABCD" in cu and "ext=yes" in cu, cu
-            print("PASS 2: Closed-issue JS/DOM/Form (#721,#723,#982,#171,#175,#246,#167,#445,#174,#413) + Servo parity")
-
-            # 3. Extraction fixes (#410, #421, #440, #441, #417/#419/#420/#732)
-            c.call("goto", {"url": f"{base}/extract_fixes"})
-            tx = c.call_raw("text", {})
-            assert "VISIBLE_ONE" in tx, tx
-            assert "HIDDEN_ATTR_LEAK" not in tx, tx
-            assert "ARIA_HIDDEN_LEAK" not in tx, tx
-            assert "CSS_NONE_LEAK" not in tx, tx
-
-            md_full = c.call_raw("markdown", {})
-            assert "lineA\nlineB\nlineC" in md_full, repr(md_full)
-            md_cap = c.call_raw("markdown", {"max_chars": 25})
-            assert len(md_cap) <= 25, (len(md_cap), md_cap)
-
-            links_raw = c.call("links", {})
-            links = links_raw if isinstance(links_raw, list) else links_raw.get("links", [])
-            hrefs = [l.get("href", "") for l in links]
-            assert any(h == f"{base}/extract_fixes" for h in hrefs), hrefs
-            dup_hrefs = [h for h in hrefs if h.endswith("/dup")]
-            assert dup_hrefs == ["http://localhost/dup"], dup_hrefs
-            print("PASS 3: Extraction fixes (#410,#421,#440,#441,#417,#419,#420,#732)")
-
-            # 4. #170 Back restores form input state
-            c.call("goto", {"url": f"{base}/form_p1"})
-            c.call("fill", {"selector": "#myin", "value": "alice"})
-            c.call("goto", {"url": f"{base}/form_p2"})
-            c.call("back", {})
-            bk = c.call("evaluate", {"expression": "document.getElementById('myin').value"})
-            assert bk.get("value") == "alice", bk
-            print("PASS 4: History back restores form state (#170)")
-
-            # 6. Remaining Lane A fixes (#825, #982 ~, #169, #171, #287, #288, #289, #291, #415, #419)
-            c.call("goto", {"url": f"{base}/lane_a_extra"})
-            ev_sib = c.call("evaluate", {"expression": "Array.from(document.querySelectorAll('.a ~ .b')).map(e=>e.id).join(',')"})
-            assert ev_sib.get("value") == "b1,b2", ev_sib
-            ev_anim = c.call("evaluate", {"expression": "typeof document.getElementById('anim_box').animate === 'function' && document.getElementById('anim_box').animate([{opacity:0},{opacity:1}], 100).playState === 'running'"})
-            assert ev_anim.get("value") == "true", ev_anim
-
-            # #171 :focus-visible false on mouse click of checkbox
-            c.call("click", {"selector": "#cb1"})
-            ev_fv_m = c.call("evaluate", {"expression": "document.getElementById('cb1').matches(':focus-visible')"})
-            assert ev_fv_m.get("value") == "false", ev_fv_m
-
-            # #169 popovertarget toggle + outside click close
-            c.call("click", {"selector": "#pop_btn"})
-            assert c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"}).get("value") == "true"
-            c.call("click", {"selector": "#outside_btn"})
-            assert c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"}).get("value") == "false"
-
-            # #289 Tab from tabindex="-1" advances to #after_mid
-            c.call("evaluate", {"expression": "document.getElementById('mid').focus()"})
-            c.call("press_key", {"key": "Tab"})
-            assert c.call("evaluate", {"expression": "document.activeElement && document.activeElement.id"}).get("value") == "after_mid"
-
-            # #287 Modal dialog traps Tab + #291 closedby="any" outside click & closedby="none" Escape
-            c.call("evaluate", {"expression": "document.getElementById('dlg_any').showModal(); document.getElementById('d_in').focus();"})
-            c.call("press_key", {"key": "Tab"})
-            assert c.call("evaluate", {"expression": "document.activeElement && document.activeElement.id"}).get("value") == "d_in"
-            c.call("click", {"selector": "#outside_btn"})
-            assert c.call("evaluate", {"expression": "Boolean(document.getElementById('dlg_any').open)"}).get("value") == "false"
-
-            c.call("evaluate", {"expression": "document.getElementById('dlg_none').showModal();"})
-            c.call("press_key", {"key": "Escape"})
-            assert c.call("evaluate", {"expression": "Boolean(document.getElementById('dlg_none').open)"}).get("value") == "true"
-            c.call("evaluate", {"expression": "document.getElementById('dlg_none').close();"})
-
-            # #288 wheel blocked under overflow:hidden
-            c.call("mouse_wheel", {"selector": "#ov_hid", "delta_y": 300})
-            assert c.call("evaluate", {"expression": "window.scrollY"}).get("value") == "0"
-
-            # #415 Enter in form with 2 text fields & no submit button does NOT submit
-            c.call("click", {"selector": "#t1"})
-            c.call("press_key", {"key": "Enter"})
-            cu2 = c.call("health", {}).get("current_url", "")
-            assert "/should_not_submit" not in cu2, cu2
-
-            # #419 Unicode domain + Punycode dedup
-            lks_raw = c.call("links", {})
-            lks = lks_raw if isinstance(lks_raw, list) else lks_raw.get("links", [])
-            puny_h = [l.get("href", "") for l in lks if "mnchen" in l.get("href", "") or "münchen" in l.get("href", "")]
-            assert puny_h == ["http://xn--mnchen-3ya.de/p"], puny_h
-            print("PASS 6: Remaining Lane A fixes (#825,#982~,#169,#171,#287,#288,#289,#291,#415,#419)")
-        finally:
-            c.close()
-
-        # 7. Lane C regressions (#153,#168,#176,#183,#206,#248,#249,#254,#255,#278,#431,#489,#595,#725,#726,#728,#729,#159/#982,#227/#229/#243,#598)
-        c = McpClient()
-        try:
-            c.call("goto", {"url": f"{base}/lane_c"})
-            raw_c = c.call("evaluate", {"expression": "document.getElementById('out_c').textContent"}).get("value", "")
-            rc = json.loads(raw_c)
-            for k, v in rc.items():
-                assert v is True, f"Lane C {k} failed: {rc}"
-            ro_w = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-ro')"}).get("value", "")
-            assert float(ro_w) > 0, f"ResizeObserver failed: {ro_w}"
-            w1_v = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-w1')"}).get("value", "")
-            assert w1_v == "PONG:HI", f"Worker data: roundtrip failed: {w1_v}"
-            w3_e = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-w3err')"}).get("value", "")
-            assert "64 MiB" in w3_e, f"Worker 64 MiB error label missing: {w3_e}"
-
-            # #159/#982 large parser DOM (>6000 siblings, beyond old 4000 cap)
-            c.call("goto", {"url": f"{base}/scale_dom"})
-            cnt = c.call("evaluate", {"expression": "document.getElementById('cnt').textContent"}).get("value", "")
-            assert int(cnt) == 6500, f"Scale DOM truncated: {cnt}"
-
-            # #227/#229/#243 install.sh --version + --uninstall + AVX2 guard; #598 release.sh version
-            iv = subprocess.run(["sh", str(ROOT / "install.sh"), "--version"], capture_output=True, text=True, check=True)
-            assert "0.73.0" in iv.stdout, iv.stdout
-            itxt = (ROOT / "install.sh").read_text()
-            assert "--uninstall" in itxt and "avx2" in itxt
-            assert "0.73.0" in (ROOT / "scripts" / "release.sh").read_text()
-            print("PASS 7: Lane C fixes (#153,#159,#168,#176,#183,#206,#227,#229,#243,#248,#249,#254,#255,#278,#431,#489,#595,#598,#725,#726,#728,#729,#982)")
-        finally:
-            c.close()
-
-        # 5. Pure-Blood native-only doctor check
-        r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, check=True)
-        d = json.loads(r.stdout)
-        assert d["ok"] is True and d["version"] == "0.73.0" and d["mcp_tools"] == 83 and d["mode"] == "Native", d
-        assert "cdp" not in r.stdout.lower() and "fallback_configured" not in d, d
-        print("PASS 5: Pure-Blood native-only doctor v0.73.0")
+      return json.loads(text)
+    except Exception:
+      return {"raw": text}
+  def close(self):
+    try:
+      self.proc.stdin.close()
+      self.proc.wait(timeout=5)
+    except Exception:
+      self.proc.kill()
+def main():
+  socketserver.TCPServer.allow_reuse_address = True
+  httpd = socketserver.TCPServer(("127.0.0.1", 0), FixtureHandler)
+  port = httpd.server_address[1]
+  t = threading.Thread(target=httpd.serve_forever, daemon=True)
+  t.start()
+  base = f"http://127.0.0.1:{port}"
+  try:
+    c_mag = McpClient({"BLOODX_JS_JIT": "maglev", "BLOODX_TEST_MAGLEV_TRAP": "1"})
+    try:
+      g1 = c_mag.call("goto", {"url": f"{base}/maglev_a"})
+      assert g1.get("ok") is True, g1
+      tx1 = c_mag.call("text", {})
+      assert "Page A Safe" in (tx1.get("text") or tx1.get("raw", "")) and "JS_OK_A" in (tx1.get("text") or tx1.get("raw", "")), tx1
+      h1 = c_mag.call("health", {})
+      assert h1.get("version") == _V, h1
+      assert h1.get("js_jit") == "maglev", h1
+      assert h1.get("js_jit_fallbacks", 0) >= 1, h1
+      assert "fallback_jitless" in h1.get("last_jit_fallback", ""), h1
+      assert "fallback_configured" not in h1 and "cdp" not in json.dumps(h1).lower(), h1
+      nt = c_mag.call("new_tab", {"url": f"{base}/maglev_b"})
+      assert nt.get("ok") is True, nt
+      tx2 = c_mag.call("text", {})
+      assert "Page B Safe" in (tx2.get("text") or tx2.get("raw", "")) and "JS_OK_B" in (tx2.get("text") or tx2.get("raw", "")), tx2
+      tabs = c_mag.call("list_tabs", {})
+      tab_list = tabs if isinstance(tabs, list) else tabs.get("tabs", [])
+      assert len(tab_list) == 2, tabs
+      print("PASS 1: Maglev trap isolation + automatic jitless fallback + multi-tab survival")
     finally:
-        httpd.shutdown()
-
-
+      c_mag.close()
+    c = McpClient()
+    try:
+      g = c.call("goto", {"url": f"{base}/js_fixes#frag"})
+      assert g.get("ok") is True, g
+      ev = c.call("evaluate", {"expression": "document.getElementById('out').textContent"})
+      res = json.loads(ev["value"])
+      assert res["clone721"] is True, res
+      assert res["abort723"] is True, res
+      assert res["nth982"] is True, res
+      assert res["focus171"] is True, res
+      assert res["select175"] is True, res
+      assert res["focus246"] is True, res
+      assert res["perfRes"] is True, res
+      assert res["cookieStoreApi"] is True, res
+      ck_ev = c.call("evaluate", {"expression": "document.cookie"})
+      assert "sub_ck=from_subresource" in ck_ev.get("value", ""), ck_ev
+      c.call("click", {"selector": "#inert_btn"})
+      ic = c.call("evaluate", {"expression": "Boolean(window.__inert_clicked)"})
+      assert ic.get("value") == "false", ic
+      c.call("fill", {"selector": "#inp1", "value": "ABCDEFGH"})
+      val_ev = c.call("evaluate", {"expression": "document.getElementById('inp1').value"})
+      assert val_ev.get("value") == "ABCD", val_ev
+      c.call("evaluate", {"expression": "document.getElementById('f1').submit()"})
+      cu = c.call("health", {}).get("current_url", "")
+      assert "#" not in cu, cu
+      assert "q=ABCD" in cu and "ext=yes" in cu, cu
+      print("PASS 2: Closed-issue JS/DOM/Form (#721,#723,#982,#171,#175,#246,#167,#445,#174,#413) + Servo parity")
+      c.call("goto", {"url": f"{base}/extract_fixes"})
+      tx = c.call_raw("text", {})
+      assert "VISIBLE_ONE" in tx, tx
+      assert "HIDDEN_ATTR_LEAK" not in tx, tx
+      assert "ARIA_HIDDEN_LEAK" not in tx, tx
+      assert "CSS_NONE_LEAK" not in tx, tx
+      md_full = c.call_raw("markdown", {})
+      assert "lineA\nlineB\nlineC" in md_full, repr(md_full)
+      md_cap = c.call_raw("markdown", {"max_chars": 25})
+      assert len(md_cap) <= 25, (len(md_cap), md_cap)
+      links_raw = c.call("links", {})
+      links = links_raw if isinstance(links_raw, list) else links_raw.get("links", [])
+      hrefs = [l.get("href", "") for l in links]
+      assert any(h == f"{base}/extract_fixes" for h in hrefs), hrefs
+      dup_hrefs = [h for h in hrefs if h.endswith("/dup")]
+      assert dup_hrefs == ["http://localhost/dup"], dup_hrefs
+      print("PASS 3: Extraction fixes (#410,#421,#440,#441,#417,#419,#420,#732)")
+      c.call("goto", {"url": f"{base}/form_p1"})
+      c.call("fill", {"selector": "#myin", "value": "alice"})
+      c.call("goto", {"url": f"{base}/form_p2"})
+      c.call("back", {})
+      bk = c.call("evaluate", {"expression": "document.getElementById('myin').value"})
+      assert bk.get("value") == "alice", bk
+      print("PASS 4: History back restores form state (#170)")
+      c.call("goto", {"url": f"{base}/lane_a_extra"})
+      ev_sib = c.call("evaluate", {"expression": "Array.from(document.querySelectorAll('.a ~ .b')).map(e=>e.id).join(',')"})
+      assert ev_sib.get("value") == "b1,b2", ev_sib
+      ev_anim = c.call("evaluate", {"expression": "typeof document.getElementById('anim_box').animate === 'function' && document.getElementById('anim_box').animate([{opacity:0},{opacity:1}], 100).playState === 'running'"})
+      assert ev_anim.get("value") == "true", ev_anim
+      c.call("click", {"selector": "#cb1"})
+      ev_fv_m = c.call("evaluate", {"expression": "document.getElementById('cb1').matches(':focus-visible')"})
+      assert ev_fv_m.get("value") == "false", ev_fv_m
+      c.call("click", {"selector": "#pop_btn"})
+      assert c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"}).get("value") == "true"
+      c.call("click", {"selector": "#outside_btn"})
+      assert c.call("evaluate", {"expression": "document.getElementById('pop1').matches(':popover-open')"}).get("value") == "false"
+      c.call("evaluate", {"expression": "document.getElementById('mid').focus()"})
+      c.call("press_key", {"key": "Tab"})
+      assert c.call("evaluate", {"expression": "document.activeElement && document.activeElement.id"}).get("value") == "after_mid"
+      c.call("evaluate", {"expression": "document.getElementById('dlg_any').showModal(); document.getElementById('d_in').focus();"})
+      c.call("press_key", {"key": "Tab"})
+      assert c.call("evaluate", {"expression": "document.activeElement && document.activeElement.id"}).get("value") == "d_in"
+      c.call("click", {"selector": "#outside_btn"})
+      assert c.call("evaluate", {"expression": "Boolean(document.getElementById('dlg_any').open)"}).get("value") == "false"
+      c.call("evaluate", {"expression": "document.getElementById('dlg_none').showModal();"})
+      c.call("press_key", {"key": "Escape"})
+      assert c.call("evaluate", {"expression": "Boolean(document.getElementById('dlg_none').open)"}).get("value") == "true"
+      c.call("evaluate", {"expression": "document.getElementById('dlg_none').close();"})
+      c.call("mouse_wheel", {"selector": "#ov_hid", "delta_y": 300})
+      assert c.call("evaluate", {"expression": "window.scrollY"}).get("value") == "0"
+      c.call("click", {"selector": "#t1"})
+      c.call("press_key", {"key": "Enter"})
+      cu2 = c.call("health", {}).get("current_url", "")
+      assert "/should_not_submit" not in cu2, cu2
+      lks_raw = c.call("links", {})
+      lks = lks_raw if isinstance(lks_raw, list) else lks_raw.get("links", [])
+      puny_h = [l.get("href", "") for l in lks if "mnchen" in l.get("href", "") or "münchen" in l.get("href", "")]
+      assert puny_h == ["http://xn--mnchen-3ya.de/p"], puny_h
+      print("PASS 6: Remaining Lane A fixes (#825,#982~,#169,#171,#287,#288,#289,#291,#415,#419)")
+    finally:
+      c.close()
+    c = McpClient()
+    try:
+      c.call("goto", {"url": f"{base}/lane_c"})
+      raw_c = c.call("evaluate", {"expression": "document.getElementById('out_c').textContent"}).get("value", "")
+      rc = json.loads(raw_c)
+      for k, v in rc.items():
+        assert v is True, f"Lane C {k} failed: {rc}"
+      ro_w = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-ro')"}).get("value", "")
+      assert float(ro_w) > 0, f"ResizeObserver failed: {ro_w}"
+      w1_v = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-w1')"}).get("value", "")
+      assert w1_v == "PONG:HI", f"Worker data: roundtrip failed: {w1_v}"
+      w3_e = c.call("evaluate", {"expression": "document.getElementById('out_c').getAttribute('data-w3err')"}).get("value", "")
+      assert "64 MiB" in w3_e, f"Worker 64 MiB error label missing: {w3_e}"
+      c.call("goto", {"url": f"{base}/scale_dom"})
+      cnt = c.call("evaluate", {"expression": "document.getElementById('cnt').textContent"}).get("value", "")
+      assert int(cnt) == 6500, f"Scale DOM truncated: {cnt}"
+      iv = subprocess.run(["sh", str(ROOT / "install.sh"), "--version"], capture_output=True, text=True, check=True)
+      assert _V in iv.stdout, iv.stdout
+      itxt = (ROOT / "install.sh").read_text()
+      assert "--uninstall" in itxt and "avx2" in itxt
+      assert _V in (ROOT / "scripts" / "release.sh").read_text()
+      print("PASS 7: Lane C fixes (#153,#159,#168,#176,#183,#206,#227,#229,#243,#248,#249,#254,#255,#278,#431,#489,#595,#598,#725,#726,#728,#729,#982)")
+    finally:
+      c.close()
+    r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, check=True)
+    d = json.loads(r.stdout)
+    assert d["ok"] is True and d["version"] == _V and d["mcp_tools"] == 83 and d["mode"] == "Native", d
+    assert "cdp" not in r.stdout.lower() and "fallback_configured" not in d, d
+    print("PASS 5: Pure-Blood native-only doctor current")
+  finally:
+    httpd.shutdown()
 if __name__ == "__main__":
-    main()
+  main()

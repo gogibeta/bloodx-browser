@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.18.0 proven-cause regression suite (ZERO BLOODX_* env vars).
-
-Verifies v0.18.0 fixes end-to-end against ./bin/bloodx:
-  1. Chrome 134 header order (Referer before Accept-Encoding, Cookie after Accept-Language, Priority last).
-  2. Expanded subresource graph (style + icon + img fetched within budget, opt-out via =0).
-  3. Generic origin warmup (BLOODX_WARMUP=1 visits / before deep path with Referer + cookies).
-  4. HTMLIFrameElement subclass + contentWindow realm globals + contentDocument.defaultView.
-  5. W3C window.trustedTypes.createPolicy + customElements.upgrade().
-"""
 import http.server
 import json
 import os
@@ -111,7 +102,6 @@ def test_2_expanded_subresource_graph():
             r = subprocess.run([BIN, "fetch", f"http://127.0.0.1:{port}/", "--dump", "text"], capture_output=True, text=True, env=clean_env(tmp, {"BLOODX_NET_TRACE": "1"}), timeout=10)
             for want in ["/a.css", "/preload.css"]:
                 assert want in hits, f"missing subresource {want} in {hits}"
-            # Plain-HTTP icon/img are intentionally skipped so slow favicons/images never stall fetch (only fetched on same-origin HTTPS reusing pooled H2).
             assert "/favicon.ico" not in hits and "/logo.png" not in hits, f"plain-HTTP image/icon should be guarded: {hits}"
             assert "subresources-summary" in r.stderr, f"missing subresources-summary in trace: {r.stderr}"
     finally:

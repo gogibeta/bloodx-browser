@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.73.0 regression suite:
-1. Google <meta content="origin" name="referrer"> W3C Referrer-Policy + [diag-hop] + form/Enter/repeat parity
-2. Lane B native fixes: #428 delayed img onload, #290 cross-tab StorageEvent, #743 network_body POST response,
-   #736/#678 iframe preload + sandbox SecurityError + parent.postMessage, #262 external HTTP Worker + CSP
-3. Lane C native fixes: #153 stroke+fill paint-order, #168 ::before+::after paint, #183 audio currentTime/duration,
-   #249 offsetWidth/clientWidth gutter, #254 SVG pattern tiling, #729 grid-row:1 overlap + order paint, styleSheets
-4. #982 8,000-sibling :nth-child(n of .b) O(1) cache + bench9 dom regression recovery (<10ms)
-"""
 import base64
 import http.server
 import json
@@ -255,7 +247,6 @@ def start_server():
 def main():
     srv, base, rec = start_server()
     try:
-        # 1. Google <meta content="origin" name="referrer"> + [diag-hop] + form/Enter/repeat
         c1 = McpClient(env={"BLOODX_NET_TRACE": "1"})
         c1.call("goto", {"url": f"{base}/g_home"})
         c1.call("fill", {"selector": "#q", "value": "first query"})
@@ -270,14 +261,11 @@ def main():
         assert any("q=first+query" in p and "old=1" not in p for p in rec["paths"]), f"GET query replace failed: {rec['paths']}"
         print("PASS 1: Google <meta content='origin' name='referrer'> + ref_policy=origin + form/Enter/repeat")
 
-        # 2. Lane B native fixes: #428, #290, #743, #736/#678, #262
         c2 = McpClient()
-        # #428 delayed img onload
         c2.call("goto", {"url": f"{base}/img_delay"})
         im_v = c2.call("evaluate", {"expression": "window.__img"})["value"]
         assert im_v == "1" and rec["img_hits"] >= 1, f"#428 delayed img failed: val={im_v} hits={rec['img_hits']}"
 
-        # #290 cross-tab StorageEvent
         c2.call("goto", {"url": f"{base}/st_page"})
         tabs1 = c2.call("tabs", {})
         t1_id = tabs1[0]["id"]
@@ -287,7 +275,6 @@ def main():
         sev = c2.call("evaluate", {"expression": "window.__sev"})["value"]
         assert sev == "k290=v290", f"#290 cross-tab StorageEvent failed: {sev!r}"
 
-        # #743 network_body returns actual POST response body
         c2.call("goto", {"url": f"{base}/net_post"})
         resps = c2.call("network_responses", {"pattern": "/api/post"})
         assert len(resps) >= 1, f"#743 POST missing in network_responses: {resps}"
@@ -295,14 +282,12 @@ def main():
         nb = c2.call("network_body", {"request_id": rid})
         assert "POST_BODY_743" in nb.get("body", ""), f"#743 network_body wrong body: {nb}"
 
-        # #736/#678 iframe preload + sandbox SecurityError + parent.postMessage
         c2.call("init_script", {"script": "window.__pre=7;"})
         c2.call("goto", {"url": f"{base}/iframe_test"})
         msgs = json.loads(c2.call("evaluate", {"expression": "JSON.stringify(window.__msgs)"})["value"])
         assert any("PLAIN:7:" in m and "secret=42" in m for m in msgs), f"#736/#678 plain iframe failed: {msgs}"
         assert any("SB_ERR:SecurityError" in m for m in msgs), f"#678 sandbox iframe failed: {msgs}"
 
-        # #262 external HTTP Worker + CSP
         c2.call("goto", {"url": f"{base}/worker_ok"})
         c2.call("wait", {"ms": 40})
         wv = c2.call("evaluate", {"expression": "window.__w"})["value"]
@@ -314,7 +299,6 @@ def main():
         c2.close()
         print("PASS 2: Lane B #428 img onload, #290 StorageEvent, #743 network_body, #736/#678 iframe, #262 HTTP Worker+CSP")
 
-        # 3. Lane C native fixes: #153, #168, #183, #249, #254, #729, styleSheets
         c3 = McpClient()
         c3.call("goto", {"url": f"{base}/lane_c"})
         info = json.loads(c3.call("evaluate", {"expression": """(function(){
@@ -354,7 +338,6 @@ def main():
         assert pt_red >= 10 and pt_grn >= 10, f"#254 SVG pattern tiling missing: red={pt_red} green={pt_grn}"
         print(f"PASS 3: Lane C #153(r={st_red},b={st_blue}) #168(r={cb_red},b={cb_blue}) #254(r={pt_red},g={pt_grn}) #183 #249 #729 styleSheets")
 
-        # 4. #982 8,000-sibling :nth-child(n of .b) O(1) cache + bench9 dom recovery
         perf = json.loads(c3.call("evaluate", {"expression": """(function(){
           const box = document.createElement('div');
           let h = '';
@@ -386,7 +369,7 @@ def main():
         assert perf["scaleMs"] < 800, f"#982 8000-sibling too slow: {perf}"
         print(f"PASS 4: #982 8k-siblings (.a~.b={perf['tildeN']}, nth-child(n of .b)={perf['ofAll']}, 2n={perf['ofEven']}) in {perf['scaleMs']}ms; bench9 dom={perf['domMs']}ms")
         c3.close()
-        print("ALL v0.73.0 REGRESSIONS PASSED (4/4)")
+        print("ALL current REGRESSIONS PASSED (4/4)")
     finally:
         srv.shutdown()
 

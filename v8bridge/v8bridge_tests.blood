@@ -1,15 +1,12 @@
 namespace v8bridge
-
 fn test_host_add(iso: v8.Iso, a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
     let x = if a.count() > 0 { v8.to_number(iso, a.arg(iso, 0))? } else { v8.smi(0) }
     let y = if a.count() > 1 { v8.to_number(iso, a.arg(iso, 1))? } else { v8.smi(0) }
     v8.new_number(iso, v8.number_value(x) + v8.number_value(y))
 }
-
 fn test_host_getter(iso: v8.Iso, _a: v8.Args) -> v8.Val needs { v8.Rt } fails { v8.JsThrow } {
     v8.new_string(iso, "bloodx-native-prop")
 }
-
 test "v8bridge01: isolate jitless default, multi-context isolation, and clean disposal" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -27,7 +24,6 @@ test "v8bridge01: isolate jitless default, multi-context isolation, and clean di
         }
     }
 }
-
 test "v8bridge02: native Blood host callback and native getter accessor" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -46,7 +42,6 @@ test "v8bridge02: native Blood host callback and native getter accessor" {
         }
     }
 }
-
 test "v8bridge03: Promise microtasks, Symbol, Proxy, and Reflect pass-through" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -63,7 +58,6 @@ test "v8bridge03: Promise microtasks, Symbol, Proxy, and Reflect pass-through" {
         }
     }
 }
-
 test "v8bridge04: Latin-1 binary strings and Uint8Array/ArrayBuffer byte interop" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -87,7 +81,6 @@ test "v8bridge04: Latin-1 binary strings and Uint8Array/ArrayBuffer byte interop
         }
     }
 }
-
 test "v8bridge05: wall-clock watchdog terminates infinite loop cleanly" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -105,7 +98,6 @@ test "v8bridge05: wall-clock watchdog terminates infinite loop cleanly" {
         }
     }
 }
-
 test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle SHA-256, and DOM patch sync" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -143,7 +135,6 @@ test "v8bridge06: DOM session cookie sync, location.replace, Intl, crypto.subtle
         }
     }
 }
-
 test "v8bridge07_blob_file_formdata_multipart" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -195,7 +186,6 @@ test "v8bridge07_blob_file_formdata_multipart" {
         }
     }
 }
-
 test "v8bridge08_current_script_parent_and_dynamic_import" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -231,7 +221,6 @@ test "v8bridge08_current_script_parent_and_dynamic_import" {
         }
     }
 }
-
 test "v8bridge09_mutation_observer_message_channel_shadow_dom" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -279,7 +268,6 @@ test "v8bridge09_mutation_observer_message_channel_shadow_dom" {
         }
     }
 }
-
 test "v8bridge10_creepjs_template_patch_iframe_isolation_and_serialize" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -325,7 +313,6 @@ test "v8bridge10_creepjs_template_patch_iframe_isolation_and_serialize" {
         }
     }
 }
-
 test "v0.14 coherence: single Chrome version across UA, userAgentData.brands, and getHighEntropyValues" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -349,7 +336,6 @@ test "v0.14 coherence: single Chrome version across UA, userAgentData.brands, an
         }
     }
 }
-
 test "v0.14 coherence: WebGL1+2 params and non-Proxy iframe.contentWindow" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -367,7 +353,6 @@ test "v0.14 coherence: WebGL1+2 params and non-Proxy iframe.contentWindow" {
         }
     }
 }
-
 test "v0.14 agentic: structured snapshot refs, password masking, fill/type/select/check/validation/submit, and STALE_REF" {
     provide { std.Unsafe } {
         provide { v8.Sys } {
@@ -404,7 +389,6 @@ test "v0.14 agentic: structured snapshot refs, password masking, fill/type/selec
         }
     }
 }
-
 test "v0.14 agentic: dialogs alert/confirm/prompt capture and SPA history.pushState" {
     provide { std.Unsafe } {
         provide { v8.Sys } {

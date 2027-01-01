@@ -1,21 +1,13 @@
 namespace engine
-
-// BloodX Native Pure-Blood RFC 1952 GZIP & RFC 1951 DEFLATE Decompressor (caps: []).
-// Supports uncompressed (stored), fixed Huffman, and dynamic Huffman DEFLATE blocks,
-// plus GZIP header flags (FEXTRA, FNAME, FCOMMENT, FHCRC) and CRC-32 verification.
-// Zero external C/zlib FFI.
-
 pub fn is_gzip_bytes(data: [u8]) -> bool {
     data.len() >= 18 && data[0] == 0x1F && data[1] == 0x8B && data[2] == 8
 }
-
 struct BitReader {
     data: Vec<u8>,
     byte_pos: u64,
     bit_buf: u64,
     bit_cnt: u64,
 }
-
 fn br_new(src: [u8], start: u64) -> BitReader {
     let v: Vec<u8> = []
     loop (i: u64 = 0) {
@@ -25,7 +17,6 @@ fn br_new(src: [u8], start: u64) -> BitReader {
     }
     BitReader { data: v, byte_pos: start, bit_buf: 0, bit_cnt: 0 }
 }
-
 fn br_read_bits(mut r: BitReader, n: u64) -> Option<u64> {
     if n == 0 { return .Some(0) }
     loop () {
@@ -43,7 +34,6 @@ fn br_read_bits(mut r: BitReader, n: u64) -> Option<u64> {
     r.bit_cnt = r.bit_cnt - n
     .Some(val)
 }
-
 fn br_align_byte(mut r: BitReader) {
     let rem = r.bit_cnt % 8
     if rem > 0 {
@@ -51,20 +41,16 @@ fn br_align_byte(mut r: BitReader) {
         r.bit_cnt = r.bit_cnt - rem
     }
 }
-
 fn br_read_u16_le(mut r: BitReader) -> Option<u64> {
     br_align_byte(mut r)
     let lo = br_read_bits(mut r, 8)?
     let hi = br_read_bits(mut r, 8)?
     .Some(lo | (hi << 8))
 }
-
-// Canonical Huffman decoder (lengths <= 15 bits)
 struct HuffTable {
     counts: Vec<u64>,
     symbols: Vec<u64>,
 }
-
 fn huff_build(lengths: Vec<u64>) -> Option<HuffTable> {
     let counts: Vec<u64> = []
     loop (i: u64 = 0) {
@@ -112,7 +98,6 @@ fn huff_build(lengths: Vec<u64>) -> Option<HuffTable> {
     }
     .Some(HuffTable { counts: counts, symbols: symbols })
 }
-
 fn huff_decode(mut r: BitReader, t: HuffTable) -> Option<u64> {
     let code: u64 = 0
     let first: u64 = 0
@@ -133,7 +118,6 @@ fn huff_decode(mut r: BitReader, t: HuffTable) -> Option<u64> {
     }
     .None
 }
-
 fn fixed_lit_table() -> HuffTable {
     let lens: Vec<u64> = []
     loop (i: u64 = 0) {
@@ -149,7 +133,6 @@ fn fixed_lit_table() -> HuffTable {
         .None => HuffTable { counts: [], symbols: [] },
     }
 }
-
 fn fixed_dist_table() -> HuffTable {
     let lens: Vec<u64> = []
     loop (i: u64 = 0) {
@@ -162,7 +145,6 @@ fn fixed_dist_table() -> HuffTable {
         .None => HuffTable { counts: [], symbols: [] },
     }
 }
-
 fn len_base(idx: u64) -> u64 {
     if idx == 0 { 3 } else if idx == 1 { 4 } else if idx == 2 { 5 } else if idx == 3 { 6 }
     else if idx == 4 { 7 } else if idx == 5 { 8 } else if idx == 6 { 9 } else if idx == 7 { 10 }
@@ -173,7 +155,6 @@ fn len_base(idx: u64) -> u64 {
     else if idx == 24 { 131 } else if idx == 25 { 163 } else if idx == 26 { 195 } else if idx == 27 { 227 }
     else { 258 }
 }
-
 fn len_extra(idx: u64) -> u64 {
     if idx < 8 || idx == 28 { 0 }
     else if idx < 12 { 1 }
@@ -182,7 +163,6 @@ fn len_extra(idx: u64) -> u64 {
     else if idx < 24 { 4 }
     else { 5 }
 }
-
 fn dist_base(idx: u64) -> u64 {
     if idx == 0 { 1 } else if idx == 1 { 2 } else if idx == 2 { 3 } else if idx == 3 { 4 }
     else if idx == 4 { 5 } else if idx == 5 { 7 } else if idx == 6 { 9 } else if idx == 7 { 13 }
@@ -193,11 +173,9 @@ fn dist_base(idx: u64) -> u64 {
     else if idx == 24 { 4097 } else if idx == 25 { 6145 } else if idx == 26 { 8193 } else if idx == 27 { 12289 }
     else if idx == 28 { 16385 } else { 24577 }
 }
-
 fn dist_extra(idx: u64) -> u64 {
     if idx < 4 { 0 } else { (idx - 2) / 2 }
 }
-
 fn clen_order(i: u64) -> u64 {
     if i == 0 { 16 } else if i == 1 { 17 } else if i == 2 { 18 } else if i == 3 { 0 }
     else if i == 4 { 8 } else if i == 5 { 7 } else if i == 6 { 9 } else if i == 7 { 6 }
@@ -205,7 +183,6 @@ fn clen_order(i: u64) -> u64 {
     else if i == 12 { 12 } else if i == 13 { 3 } else if i == 14 { 13 } else if i == 15 { 2 }
     else if i == 16 { 14 } else if i == 17 { 1 } else { 15 }
 }
-
 fn inflate_huff_block(mut r: BitReader, lit_t: HuffTable, dist_t: HuffTable, mut out: Vec<u8>) -> bool {
     loop (steps: u64 = 0) {
         if steps > 4000000 || out.len() > 8388608 { return false }
@@ -250,7 +227,6 @@ fn inflate_huff_block(mut r: BitReader, lit_t: HuffTable, dist_t: HuffTable, mut
     }
     false
 }
-
 pub fn inflate_raw(src: [u8], start: u64) -> Option<Vec<u8>> {
     let r = br_new(src, start)
     let out: Vec<u8> = []
@@ -347,18 +323,15 @@ pub fn inflate_raw(src: [u8], start: u64) -> Option<Vec<u8>> {
     }
     .None
 }
-
 pub fn gunzip_bytes(data: [u8]) -> Option<std.bytes.Bytes> {
     if !is_gzip_bytes(data) { return .None }
     let flg = data[3]
     let pos: u64 = 10
-    // FEXTRA
     if (flg & 4) != 0 {
         if pos + 2 > data.len() { return .None }
         let xlen = data[pos].to_u64() | (data[pos + 1].to_u64() << 8)
         pos = pos + 2 + xlen
     }
-    // FNAME
     if (flg & 8) != 0 {
         loop () {
             if pos >= data.len() { return .None }
@@ -368,7 +341,6 @@ pub fn gunzip_bytes(data: [u8]) -> Option<std.bytes.Bytes> {
             continue
         }
     }
-    // FCOMMENT
     if (flg & 16) != 0 {
         loop () {
             if pos >= data.len() { return .None }
@@ -378,7 +350,6 @@ pub fn gunzip_bytes(data: [u8]) -> Option<std.bytes.Bytes> {
             continue
         }
     }
-    // FHCRC
     if (flg & 2) != 0 {
         pos = pos + 2
     }
@@ -390,7 +361,6 @@ pub fn gunzip_bytes(data: [u8]) -> Option<std.bytes.Bytes> {
         out.push_byte(inflated[i])
         continue(i + 1)
     }
-    // Verify CRC-32 and ISIZE from the 8-byte GZIP trailer
     let t = data.len() - 8
     let exp_crc: u32 = data[t].to_u32()
         | (data[t + 1].to_u32() << 8)
@@ -406,7 +376,6 @@ pub fn gunzip_bytes(data: [u8]) -> Option<std.bytes.Bytes> {
     }
     .Some(out)
 }
-
 test "gzip decompresses real RFC 1952 fixed-Huffman payload" {
     let gz: Vec<u8> = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x70, 0xca, 0xc9, 0xcf, 0x4f, 0x89, 0x50, 0xc8, 0x4b, 0x2c, 0xc9, 0x2c, 0x4b, 0x55, 0x48, 0xaf, 0xca, 0x2c, 0x50, 0x04, 0x00, 0x6a, 0xbe, 0x53, 0x94, 0x19, 0x00, 0x00, 0x00]
     let b = std.bytes.Bytes.with_capacity(gz.len())
@@ -422,7 +391,6 @@ test "gzip decompresses real RFC 1952 fixed-Huffman payload" {
     let s = try { out.to_str()? } catch { _ => "" }
     assert(s == "Hello BloodX native gzip!")
 }
-
 test "gzip decompresses real RFC 1952 dynamic-Huffman HTML payload" {
     let gz: Vec<u8> = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0xed, 0x92, 0x3b, 0x0a, 0xc2, 0x40, 0x10, 0x40, 0xaf, 0x32, 0x1e, 0x40, 0x06, 0x05, 0x0b, 0x61, 0x98, 0x42, 0x45, 0x7b, 0xb1, 0x48, 0xbb, 0x66, 0x87, 0x64, 0x60, 0x7f, 0x64, 0xc7, 0x40, 0x3c, 0xbd, 0x98, 0xbd, 0x85, 0x58, 0xbf, 0xc7, 0xab, 0x1e, 0x8d, 0x16, 0x03, 0xd3, 0x28, 0xce, 0x33, 0x99, 0x5a, 0x10, 0xbe, 0xbd, 0xb5, 0xc0, 0x65, 0x49, 0x2e, 0x6a, 0x0f, 0x0f, 0xa9, 0x46, 0xd8, 0x00, 0x61, 0xd3, 0x9e, 0xd9, 0x2f, 0x4c, 0x85, 0x4f, 0x21, 0x67, 0xdf, 0x41, 0x72, 0xa6, 0xb3, 0x80, 0xa4, 0x41, 0x93, 0x40, 0x79, 0x4d, 0xb2, 0x5d, 0x09, 0xdc, 0xaf, 0x67, 0xd8, 0x1d, 0x0f, 0x7b, 0x18, 0xbe, 0x45, 0x2f, 0x7d, 0x8e, 0x65, 0x92, 0x5a, 0x35, 0xa7, 0x0d, 0x61, 0xf9, 0x27, 0x7e, 0x32, 0x81, 0x6d, 0x0f, 0x5c, 0xc7, 0xfa, 0x00, 0x7c, 0x05, 0x3e, 0xb9, 0x5f, 0x02, 0x00, 0x00]
     let b = std.bytes.Bytes.with_capacity(gz.len())

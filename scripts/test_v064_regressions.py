@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.73.0 regression suite:
-1. Deterministic offline CreepJS dual-mode Worker realm isolation + non-blocking background fetch timers
-   (DedicatedWorkerGlobalScope/WorkerGlobalScope, shadowed window/document, SharedWorker separation,
-   and __WORKER__/__IMG__ excluded from main-thread timer deferral).
-2. HTML5 §4.10.18.5 / §4.10.21.3 form entry-list parity (disabled fieldset except first legend,
-   disabled attribute, non-submitter input[type=image], JS submit-time token mutation, GET query replacement,
-   click + Enter + repeat) + Fetch §4.4 redirect Referrer-Policy preservation across 3xx hops.
-3. Pure-Blood v0.73.0 doctor invariants (version 0.73.0, 83 MCP tools, jitless default, zero CDP).
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -134,7 +126,6 @@ setTimeout(() => { document.getElementById('out').textContent = 'TIMER_FIRED_DES
         assert '"hasWin":"undefined"' in out, out
         assert '"isDed":true' in out, out
         assert ":swPort=true" in out, out
-        # 1 fetch for <script src="/app.js"> + 1 fetch for new Worker('/app.js') = 2 (no recursive storm, no SharedWorker duplicate)
         assert len(app_hits) == 2, f"expected 2 /app.js fetches (script + 1 worker), got {len(app_hits)}"
 
         r2 = subprocess.run([BIN, "fetch", f"http://127.0.0.1:{port}/slow_worker_page", "--dump", "text"], capture_output=True, text=True, timeout=20)
@@ -194,7 +185,6 @@ document.getElementById('sf').addEventListener('submit', function(e) {
                 self.end_headers()
                 self.wfile.write(body)
             elif parsed.path == "/search":
-                # 302 redirect WITHOUT a Referrer-Policy header: Fetch §4.4 must carry initiating 'origin' policy!
                 self.send_response(302)
                 self.send_header("Location", "/result?from=search&q=" + urllib.parse.quote(qs.get("q", [""])[0]))
                 self.send_header("Content-Length", "0")
@@ -218,7 +208,6 @@ document.getElementById('sf').addEventListener('submit', function(e) {
     t.start()
     proc = subprocess.Popen([BIN, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        # Arm A: Form fill + submit button click
         mcp_call(proc, 1, "goto", {"url": origin_ref})
         mcp_call(proc, 2, "fill", {"selector": "#qbox", "value": "rust lang"})
         mcp_call(proc, 3, "click", {"selector": "#go"})
@@ -243,7 +232,6 @@ document.getElementById('sf').addEventListener('submit', function(e) {
         assert search_hits[0][2] == origin_ref, f"search hop referer wrong: {search_hits[0][2]!r}"
         assert result_hits[0][2] == origin_ref, f"302 redirect hop referer leaked path: {result_hits[0][2]!r}"
 
-        # Arm B: Repeat navigation + Enter implicit submit
         hits.clear()
         mcp_call(proc, 5, "goto", {"url": origin_ref})
         mcp_call(proc, 6, "fill", {"selector": "#qbox", "value": "blood lang"})
@@ -272,14 +260,14 @@ def test_3_doctor_v064_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.73.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == _V and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.73.0 native-only invariants")
+    print("PASS 3: doctor current native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_creepjs_worker_realm_and_timers()
     test_2_html5_form_and_redirect_referrer()
     test_3_doctor_v064_invariants()
-    print("ALL v0.73.0 REGRESSIONS PASSED (3/3)")
+    print("ALL current REGRESSIONS PASSED (3/3)")

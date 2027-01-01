@@ -1,6 +1,4 @@
 namespace engine
-
-
 pub fn dom_create_element(mut doc: DomDocument, tag_name: str) -> u64 {
     let t = ascii_lower(tag_name.trim())
     let nid = doc.nodes.len()
@@ -22,7 +20,6 @@ pub fn dom_create_element(mut doc: DomDocument, tag_name: str) -> u64 {
     })
     nid
 }
-
 pub fn dom_create_text_node(mut doc: DomDocument, text: str) -> u64 {
     let nid = doc.nodes.len()
     doc.nodes.push(DomNode {
@@ -38,7 +35,6 @@ pub fn dom_create_text_node(mut doc: DomDocument, text: str) -> u64 {
     })
     nid
 }
-
 pub fn dom_remove_from_parent(mut doc: DomDocument, child_id: u64) {
     if child_id >= doc.nodes.len() { return }
     let pid = doc.nodes[child_id].parent
@@ -55,7 +51,6 @@ pub fn dom_remove_from_parent(mut doc: DomDocument, child_id: u64) {
     doc.nodes[pu].children = kept
     doc.nodes[child_id].parent = -1
 }
-
 pub fn dom_append_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> u64 {
     if parent_id >= doc.nodes.len() || child_id >= doc.nodes.len() { return child_id }
     if doc.nodes[child_id].tag == "#fragment" {
@@ -73,7 +68,6 @@ pub fn dom_append_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> 
     doc.nodes[child_id].parent = parent_id.to_i64()
     child_id
 }
-
 pub fn dom_insert_before(mut doc: DomDocument, parent_id: u64, new_child: u64, ref_child: i64) -> u64 {
     if parent_id >= doc.nodes.len() || new_child >= doc.nodes.len() { return new_child }
     if ref_child < 0 { return dom_append_child(mut doc, parent_id, new_child) }
@@ -96,7 +90,6 @@ pub fn dom_insert_before(mut doc: DomDocument, parent_id: u64, new_child: u64, r
     doc.nodes[new_child].parent = parent_id.to_i64()
     new_child
 }
-
 pub fn dom_remove_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> u64 {
     if parent_id >= doc.nodes.len() || child_id >= doc.nodes.len() { return child_id }
     if doc.nodes[child_id].parent == parent_id.to_i64() {
@@ -104,7 +97,6 @@ pub fn dom_remove_child(mut doc: DomDocument, parent_id: u64, child_id: u64) -> 
     }
     child_id
 }
-
 pub fn dom_set_attr(mut doc: DomDocument, nid: u64, name: str, val: str) {
     if nid >= doc.nodes.len() { return }
     let k = ascii_lower(name.trim())
@@ -120,7 +112,6 @@ pub fn dom_set_attr(mut doc: DomDocument, nid: u64, name: str, val: str) {
     }
     doc.nodes[nid].attrs.push(DomAttr { name: k, value: val.clone() })
 }
-
 pub fn dom_has_attr(doc: DomDocument, nid: u64, name: str) -> bool {
     if nid >= doc.nodes.len() { return false }
     let k = ascii_lower(name.trim())
@@ -131,7 +122,6 @@ pub fn dom_has_attr(doc: DomDocument, nid: u64, name: str) -> bool {
     }
     false
 }
-
 pub fn dom_remove_attr(mut doc: DomDocument, nid: u64, name: str) {
     if nid >= doc.nodes.len() { return }
     let k = ascii_lower(name.trim())
@@ -145,7 +135,6 @@ pub fn dom_remove_attr(mut doc: DomDocument, nid: u64, name: str) {
     }
     doc.nodes[nid].attrs = kept
 }
-
 pub fn dom_set_text_content(mut doc: DomDocument, nid: u64, text: str) {
     if nid >= doc.nodes.len() { return }
     if doc.nodes[nid].tag == "#text" {
@@ -158,7 +147,6 @@ pub fn dom_set_text_content(mut doc: DomDocument, nid: u64, text: str) {
         let _ = dom_append_child(mut doc, nid, tid)
     }
 }
-
 pub fn dom_set_inner_html(mut doc: DomDocument, nid: u64, frag_html: str) {
     if nid >= doc.nodes.len() { return }
     doc.nodes[nid].children = []
@@ -193,7 +181,6 @@ pub fn dom_set_inner_html(mut doc: DomDocument, nid: u64, frag_html: str) {
         continue(i + 1)
     }
 }
-
 pub fn dom_serialize_node(doc: DomDocument, nid: u64, mut out: std.bytes.Bytes, depth: u64) {
     if nid >= doc.nodes.len() || depth > 48 { return }
     let nd = doc.nodes[nid]
@@ -226,7 +213,6 @@ pub fn dom_serialize_node(doc: DomDocument, nid: u64, mut out: std.bytes.Bytes, 
         out.push_str("</${nd.tag}>")
     }
 }
-
 pub fn dom_get_inner_html(doc: DomDocument, nid: u64) -> str {
     if nid >= doc.nodes.len() { return "" }
     let out = std.bytes.Bytes.new()
@@ -238,13 +224,11 @@ pub fn dom_get_inner_html(doc: DomDocument, nid: u64) -> str {
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
 pub fn dom_get_outer_html(doc: DomDocument, nid: u64) -> str {
     let out = std.bytes.Bytes.new()
     dom_serialize_node(doc, nid, mut out, 0)
     try { out.to_str()? } catch { _ => "" }
 }
-
 pub fn dom_class_tokens(doc: DomDocument, nid: u64) -> Vec<str> {
     if nid >= doc.nodes.len() { return [] }
     let raw = node_attr(doc.nodes[nid], "class")
@@ -258,7 +242,6 @@ pub fn dom_class_tokens(doc: DomDocument, nid: u64) -> Vec<str> {
     }
     out
 }
-
 pub fn dom_class_contains(doc: DomDocument, nid: u64, cls: str) -> bool {
     let toks = dom_class_tokens(doc, nid)
     loop (i: u64 = 0) {
@@ -268,7 +251,6 @@ pub fn dom_class_contains(doc: DomDocument, nid: u64, cls: str) -> bool {
     }
     false
 }
-
 pub fn dom_class_add(mut doc: DomDocument, nid: u64, cls: str) {
     let c = cls.trim()
     if c.is_empty() || dom_class_contains(doc, nid, c) { return }
@@ -276,7 +258,6 @@ pub fn dom_class_add(mut doc: DomDocument, nid: u64, cls: str) {
     toks.push(c)
     dom_set_attr(mut doc, nid, "class", std.text.join(toks, " "))
 }
-
 pub fn dom_class_remove(mut doc: DomDocument, nid: u64, cls: str) {
     let toks = dom_class_tokens(doc, nid)
     let out: Vec<str> = []
@@ -287,7 +268,6 @@ pub fn dom_class_remove(mut doc: DomDocument, nid: u64, cls: str) {
     }
     dom_set_attr(mut doc, nid, "class", std.text.join(out, " "))
 }
-
 pub fn dom_class_toggle(mut doc: DomDocument, nid: u64, cls: str) -> bool {
     if dom_class_contains(doc, nid, cls) {
         dom_class_remove(mut doc, nid, cls)
@@ -296,7 +276,6 @@ pub fn dom_class_toggle(mut doc: DomDocument, nid: u64, cls: str) -> bool {
     dom_class_add(mut doc, nid, cls)
     true
 }
-
 pub fn camel_to_kebab(s: str) -> str {
     let out = std.bytes.Bytes.new()
     loop (i: u64 = 0) {
@@ -312,7 +291,6 @@ pub fn camel_to_kebab(s: str) -> str {
     }
     try { out.to_str()? } catch { _ => s.clone() }
 }
-
 pub fn dom_style_get(doc: DomDocument, nid: u64, prop: str) -> str {
     if nid >= doc.nodes.len() { return "" }
     let target = camel_to_kebab(prop.trim())
@@ -330,7 +308,6 @@ pub fn dom_style_get(doc: DomDocument, nid: u64, prop: str) -> str {
     }
     ""
 }
-
 pub fn dom_style_set(mut doc: DomDocument, nid: u64, prop: str, val: str) {
     if nid >= doc.nodes.len() { return }
     let target = camel_to_kebab(prop.trim())
@@ -359,19 +336,15 @@ pub fn dom_style_set(mut doc: DomDocument, nid: u64, prop: str, val: str) {
     }
     dom_set_attr(mut doc, nid, "style", std.text.join(out, "; "))
 }
-
 pub fn dom_dataset_get(doc: DomDocument, nid: u64, key: str) -> str {
     if nid >= doc.nodes.len() { return "" }
     let attr_name = "data-${camel_to_kebab(key)}"
     node_attr(doc.nodes[nid], attr_name)
 }
-
 pub fn dom_dataset_set(mut doc: DomDocument, nid: u64, key: str, val: str) {
     let attr_name = "data-${camel_to_kebab(key)}"
     dom_set_attr(mut doc, nid, attr_name, val)
 }
-
-
 fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
     if nid >= doc.nodes.len() { return false }
     let nd = doc.nodes[nid]
@@ -380,7 +353,6 @@ fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
     if s.is_empty() || s == "*" { return true }
     let n = s.len()
     let i: u64 = 0
-
     if i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 {
         let start = i
         while i < n && s.byte(i) != 35 && s.byte(i) != 46 && s.byte(i) != 91 && s.byte(i) != 58 { i += 1 }
@@ -441,7 +413,6 @@ fn match_simple_selector(doc: DomDocument, nid: u64, sel: str) -> bool {
     }
     true
 }
-
 fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
     let norm = selector.trim().replace(" > ", ">").replace("> ", ">").replace(" >", ">")
     let parts: Vec<str> = []
@@ -472,7 +443,6 @@ fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
     if parts.is_empty() { return false }
     if !match_simple_selector(doc, nid, parts[parts.len() - 1]) { return false }
     if parts.len() == 1 { return true }
-
     let cur_nid = nid
     let pi = parts.len() - 1
     loop () {
@@ -502,7 +472,6 @@ fn match_complex_selector(doc: DomDocument, nid: u64, selector: str) -> bool {
     }
     true
 }
-
 fn collect_subtree_ids(doc: DomDocument, root_id: u64, mut out: Vec<u64>) {
     let stack: Vec<u64> = []
     if root_id >= doc.nodes.len() { return }
@@ -527,7 +496,6 @@ fn collect_subtree_ids(doc: DomDocument, root_id: u64, mut out: Vec<u64>) {
         }
     }
 }
-
 pub fn dom_query_selector_all(doc: DomDocument, root_id: u64, selector: str) -> Vec<u64> {
     let s = selector.trim()
     if s.is_empty() { return [] }
@@ -558,34 +526,29 @@ pub fn dom_query_selector_all(doc: DomDocument, root_id: u64, selector: str) -> 
     }
     matched
 }
-
 pub fn dom_query_selector(doc: DomDocument, root_id: u64, selector: str) -> Option<u64> {
     let all = dom_query_selector_all(doc, root_id, selector)
     if all.is_empty() { return .None }
     .Some(all[0])
 }
-
 pub fn dom_find_body(doc: DomDocument) -> u64 {
     match dom_query_selector(doc, 0, "body") {
         .Some(id) => id,
         .None => 0,
     }
 }
-
 pub fn dom_find_head(doc: DomDocument) -> u64 {
     match dom_query_selector(doc, 0, "head") {
         .Some(id) => id,
         .None => 0,
     }
 }
-
 pub fn dom_find_html(doc: DomDocument) -> u64 {
     match dom_query_selector(doc, 0, "html") {
         .Some(id) => id,
         .None => 0,
     }
 }
-
 test "dom_ops supports createElement, appendChild, classList, dataset, style, innerHTML, complex selectors" {
     let doc = parse_html_dom("https://example.com", "<html><body><div id='app' class='box active' data-user-id='42' style='color: red'><ul class='list'><li data-k='a'>One</li><li data-k='b'>Two</li></ul></div></body></html>")
     let lis = dom_query_selector_all(doc, 0, "div#app > ul.list li[data-k]")

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.16.0 Proven-Cause Regression Suite.
-Tests all 5 proven causes from bloodx-v014-test-20261228.md:
-  1. Subresource non-blocking extraction & lossless static DOM text (no 160-char truncation)
-  2. Google SearchGuard captured-fixture multi-hop cookie replay (HttpOnly NID + Path=/search SG_SS on /search?q=...)
-  3. Nginx TLS 1.2 ECDSA (X25519 + P-256) & RSA + unchanged TLS 1.3 JA4 t13d1516h2_8daaf6152771_a66db7f775f8
-  4. YouTube / Polymer CustomElementRegistry, HTMLTemplateElement, CDATASection/ProcessingInstruction, Window instanceof EventTarget
-  5. crates.io / Vite compact ESM graph (no-space import/export, ../ parent resolution, import.meta.url, module caching)
-"""
 import http.server, json, os, socket, socketserver, subprocess, sys, tempfile, threading, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +12,6 @@ def rec(name, ok, detail=""):
     results.append({"test": name, "ok": bool(ok), "detail": str(detail)[:260]})
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {str(detail)[:160]}")
 
-# --- 1. Subresource non-blocking extraction & lossless >3KB text ---
 slow_body = "Herman Melville - Moby-Dick. " + ("Call me Ishmael. Some years ago never mind how long precisely. " * 60)
 class _SubHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -45,7 +36,6 @@ try:
 finally:
     srv1.shutdown()
 
-# --- 2. Google SearchGuard captured-fixture multi-hop cookie replay ---
 sg_hops = []
 class _SgHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -95,7 +85,6 @@ try:
 finally:
     srv2.shutdown()
 
-# --- 3. Nginx TLS 1.2 (ECDSA X25519 + ECDSA P-256 + RSA) + TLS 1.3 JA4 unchanged ---
 tls_log_lines = ["=== BloodX v0.16.0 Nginx TLS 1.2 + TLS 1.3 JA4 Verification ==="]
 with tempfile.TemporaryDirectory() as td:
     for label, kcmd, extra in [
@@ -117,7 +106,6 @@ with tempfile.TemporaryDirectory() as td:
             rec(label, ok, f"len={len(rr.stdout)}")
         finally:
             tsrv.terminate(); tsrv.wait(timeout=3)
-    # Verify TLS 1.3 JA4 unchanged
     key = os.path.join(td, "t13.key"); crt = os.path.join(td, "t13.crt")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", crt, "-days", "1", "-nodes", "-subj", "/CN=localhost"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     s = socket.socket(); s.bind(("127.0.0.1", 0)); tp = s.getsockname()[1]; s.close()
@@ -136,7 +124,6 @@ with tempfile.TemporaryDirectory() as td:
 with open(os.path.join(EV_DIR, "nginx_tls12.log"), "w") as f:
     f.write("\n".join(tls_log_lines) + "\n")
 
-# --- 4. YouTube / Polymer CustomElementRegistry + HTMLTemplateElement + Window instanceof EventTarget ---
 p_mcp = subprocess.Popen([BIN, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "BLOODX_MODE": "native"}, text=True, bufsize=1)
 def ev(expr):
     p_mcp.stdin.write(json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"evaluate","arguments":{"expression":expr}}}) + "\n")
@@ -162,7 +149,6 @@ try:
 finally:
     p_mcp.terminate()
 
-# --- 5. crates.io / Vite compact ESM graph (no-space import/export, ../ parent resolution, import.meta.url, caching) ---
 esm_hits = []
 esm_routes = {
     "/app/entry/start.js": 'import{set_payload as e}from"./payload.js";import{t}from"../chunks/helper.js";export{r as init};function r(){return e("OK")+"|"+t()+"|"+import.meta.url;}',

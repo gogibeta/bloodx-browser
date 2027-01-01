@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -140,7 +140,7 @@ def test_4_version_0310():
     )
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["version"] == "0.73.0", data
+    assert data["version"] == _V, data
 
 
 if __name__ == "__main__":

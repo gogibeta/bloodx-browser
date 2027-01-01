@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.73.0 regression suite:
-1. Big-DOM O(N) Byte-Buffer build_cfg_json + JSON.parse bootstrap + Smart Maglev Fork-Probe:
-   - 1,500-row DOM page tested in both jitless and --js-jit=maglev: exact extracted text,
-     zero leaked __bx_boot_cfg global key, fast wall time (< 1000 ms).
-   - BLOODX_TEST_MAGLEV_TRAP=1 still triggers fork isolation + jitless fallback (exit 0).
-2. Generic HTML5 §7.4.2 location.reload() + W3C Referrer Policy on Subresources/Scripts +
-   Fetch §4.4 Same-Site Redirect Sec-Fetch-Site:
-   - Direct nav (Referer="", Sec-Fetch-Site="none") to /search?q=rust -> page sets cookie +
-     calls location.reload() -> hop 2 preserves empty Referer and Sec-Fetch-Site="none"
-     (does NOT leak self-URL as Referer) AND sends the cookie.
-   - Page with <meta name="referrer" content="origin"> loads <link rel="stylesheet">,
-     <script src="...">, and dynamic fetch(...) -> all subresource/script Referer headers
-     are origin-only (http://127.0.0.1:<port>/), not full ?q=... path.
-3. Pure-Blood v0.73.0 doctor invariants (version 0.73.0, 83 MCP tools, jitless default, zero CDP).
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -81,7 +67,6 @@ def test_1_big_dom_and_smart_maglev_probe():
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
-        # 1a: Big-DOM in jitless and Maglev
         for mode, extra in [("jitless", []), ("maglev", ["--js-jit=maglev"])]:
             t0 = time.monotonic()
             r = subprocess.run(
@@ -94,7 +79,6 @@ def test_1_big_dom_and_smart_maglev_probe():
             assert "Item 0" in r.stdout and "Item 1499" in r.stdout, f"{mode} missing items"
             assert ms < 1000, f"{mode} big-DOM too slow: {ms}ms"
 
-        # 1b: BLOODX_TEST_MAGLEV_TRAP=1 must still fork-isolate and fall back cleanly
         env = os.environ.copy()
         env["BLOODX_TEST_MAGLEV_TRAP"] = "1"
         r_trap = subprocess.run(
@@ -125,7 +109,6 @@ def test_2_reload_referer_and_subresource_referrer_policy():
 
             if parsed.path == "/search":
                 if "sg_ok=1" not in cookie:
-                    # Hop 1: direct nav sets cookie + triggers location.reload()
                     body = b"""<!doctype html><html><head>
 <meta name="referrer" content="origin">
 <title>Challenge</title>
@@ -137,7 +120,6 @@ location.reload();
 </script>
 </body></html>"""
                 else:
-                    # Hop 2: reloaded page with <meta name="referrer" content="origin"> + subresources
                     body = b"""<!doctype html><html><head>
 <meta name="referrer" content="origin">
 <link rel="stylesheet" href="/style.css">
@@ -195,14 +177,11 @@ location.reload();
 
         search_hits = [h for h in hits if h[0] == "/search"]
         assert len(search_hits) == 2, f"expected 2 /search hits (initial + reload), got {search_hits}"
-        # Hop 1: direct nav
         assert search_hits[0][2] == "" and search_hits[0][3] == "none", f"hop 1 wrong: {search_hits[0]}"
-        # Hop 2: Script-initiated location.reload() sends origin-policy Referer and Sec-Fetch-Site: same-origin (Chromium/Fetch §4.4) AND carries cookie
         assert "sg_ok=1" in search_hits[1][4], f"hop 2 missing cookie: {search_hits[1]}"
         assert search_hits[1][2] == origin_ref, f"hop 2 Referer wrong on script reload: {search_hits[1]}"
         assert search_hits[1][3] == "same-origin", f"hop 2 Sec-Fetch-Site wrong on script reload: {search_hits[1]}"
 
-        # W3C Referrer Policy ('origin') applied to stylesheet, script, and dynamic fetch
         for sub_path in ("/style.css", "/app.js", "/api/data"):
             sub_hits = [h for h in hits if h[0] == sub_path]
             assert len(sub_hits) == 1, f"expected 1 hit for {sub_path}, got {sub_hits}"
@@ -218,14 +197,14 @@ def test_3_doctor_v065_invariants():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.73.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == _V and d["mcp_tools"] == 83, d
     assert d["js_jit"] == "off" and d["mode"] == "Native", d
     assert "cdp_fallback" not in d and "fallback_configured" not in d, d
-    print("PASS 3: doctor v0.73.0 native-only invariants")
+    print("PASS 3: doctor current native-only invariants")
 
 
 if __name__ == "__main__":
     test_1_big_dom_and_smart_maglev_probe()
     test_2_reload_referer_and_subresource_referrer_policy()
     test_3_doctor_v065_invariants()
-    print("ALL v0.73.0 REGRESSIONS PASSED (3/3)")
+    print("ALL current REGRESSIONS PASSED (3/3)")

@@ -1,19 +1,4 @@
 namespace controller
-
-// BloodX CLI entrypoint v0.73.0 (100% pure-Blood native browser engine).
-// Commands:
-//   mcp [--port N] [--headed]    - Run 83-tool MCP server (stdio default, or HTTP multi-session)
-//   serve [--port N]             - Run HTTP multi-session MCP + headed live-view (default port 8765)
-//   fetch <url> [--dump fmt]     - Native BloodX fetch (markdown|html|text|tree|json)
-//   agent <task> [--url <url>]   - Autonomous bounded multi-step browser task loop
-//   integrate <target>           - Emit MCP client config (opencode|rakazo|claude|cursor|all)
-//   doctor                       - Verify native engine, identity coherence, timezone, cores, Maglev status, PSS/RSS
-//   bench                        - Run 12,000-row native extraction + 1,000 humanized mouse path benchmark
-//   suite [N]                    - Run 40-site native suite
-//   goto <url>                   - Native navigate with JSON output
-//   identity                     - Print sealed coherent IdentityProfile JSON
-//   version                      - Print BloodX version
-
 fn parse_port_flag(args: Vec<str>, default_port: u16) -> (bool, u16) {
     loop (i: u64 = 1) {
         if i >= args.len() { break }
@@ -25,7 +10,6 @@ fn parse_port_flag(args: Vec<str>, default_port: u16) -> (bool, u16) {
     }
     (false, default_port)
 }
-
 fn parse_str_flag(args: Vec<str>, flag: str, default_val: str) -> str {
     loop (i: u64 = 1) {
         if i >= args.len() { break }
@@ -36,7 +20,6 @@ fn parse_str_flag(args: Vec<str>, flag: str, default_val: str) -> str {
     }
     default_val.clone()
 }
-
 fn integrate_config_json(target: str) -> str {
     let t = engine.ascii_lower(target.trim())
     if t == "opencode" {
@@ -53,12 +36,10 @@ fn integrate_config_json(target: str) -> str {
     }
     "{\"opencode\":{\"mcp\":{\"bloodx\":{\"type\":\"local\",\"command\":[\"bloodx\",\"mcp\"],\"enabled\":true}}},\"claude\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"cursor\":{\"mcpServers\":{\"bloodx\":{\"command\":\"bloodx\",\"args\":[\"mcp\"]}}},\"rakazo\":{\"mcpServers\":{\"bloodx\":{\"transport\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp\"}}}}\n"
 }
-
 fn run_one_shot_nav(mut s: BrowserSession, url: str) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
     let args_json = "{\"url\":${json_quote(url)}}"
     dispatch_native_tool(mut s, "smart_goto", args_json)
 }
-
 pub fn main() fails { std.sys.IoError } {
     provide { std.Unsafe } {
     provide { v8.Sys } {
@@ -138,10 +119,10 @@ pub fn main() fails { std.sys.IoError } {
             let out = "${engine.worker_sync_json(s.profile)}\n"
             std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
         } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
-            let v = "bloodx 0.73.0 (83 MCP tools, 100% pure-Blood native engine)\n"
+            let v = "bloodx 0.80.0 (83 MCP tools, 100% pure-Blood native engine)\n"
             std.sys.Stdio.write_out(std.bytes.of_str(v).view_of())?
         } else {
-            let usage = "bloodx 0.73.0 — usage: mcp [--port N] [--js-jit=off|maglev] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
+            let usage = "bloodx 0.80.0 — usage: mcp [--port N] [--js-jit=off|maglev] [--auto-freeze|--no-auto-freeze] [--auto-freeze-after-tabs N] [--auto-freeze-after-minutes M] [--config PATH] | serve [--port N] | fetch <url> [--dump markdown|html|text|tree|json] | agent <task> [--url URL] | integrate <opencode|rakazo|claude|cursor|all> | doctor | bench | suite [N] | goto <url> | identity | version\n"
             std.sys.Stdio.write_out(std.bytes.of_str(usage).view_of())?
         }
       }

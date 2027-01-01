@@ -80,3 +80,10 @@ python3 scripts/test_v070_regressions.py
 python3 scripts/test_v071_regressions.py
 python3 scripts/test_v072_regressions.py
 python3 scripts/test_v073_regressions.py
+python3 scripts/test_v074_regressions.py
+python3 scripts/test_v075_regressions.py
+python3 scripts/test_v076_regressions.py
+python3 scripts/test_v077_regressions.py
+python3 scripts/test_v078_regressions.py
+python3 scripts/test_v079_regressions.py
+python3 scripts/test_v080_regressions.py

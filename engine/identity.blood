@@ -1,13 +1,10 @@
 namespace engine
-
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum TargetOs {
     Linux,
     MacOs,
     Windows,
 }
-
 @derive(Copy, Eq, Show, std.Json)
 pub struct ScreenGeometry {
     pub width: u64,
@@ -21,14 +18,12 @@ pub struct ScreenGeometry {
     pub color_depth: u64,
     pub device_pixel_ratio_x100: u64,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct WebGlProfile {
     pub unmasked_vendor: str,
     pub unmasked_renderer: str,
     pub max_texture_size: u64,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct IdentityProfile {
     pub os: TargetOs,
@@ -55,13 +50,11 @@ pub struct IdentityProfile {
     pub stock_parity_no_noise: bool,
     pub sealed: bool,
 }
-
 @derive(Eq, Show)
 pub struct CoherenceError {
     pub code: str,
     pub detail: str,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct SpeechVoice {
     pub name: str,
@@ -69,14 +62,12 @@ pub struct SpeechVoice {
     pub local_service: bool,
     pub is_default: bool,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct BrowserPlugin {
     pub name: str,
     pub filename: str,
     pub mime_type: str,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct LeakAuditReport {
     pub ok: bool,
@@ -90,7 +81,6 @@ pub struct LeakAuditReport {
     pub zero_noise_parity: bool,
     pub failure_reason: str,
 }
-
 pub fn linux_desktop_fonts() -> Vec<str> {
     [
         "DejaVu Sans",
@@ -113,7 +103,6 @@ pub fn linux_desktop_fonts() -> Vec<str> {
         "Roboto",
     ]
 }
-
 pub fn linux_desktop_voices() -> Vec<SpeechVoice> {
     [
         SpeechVoice { name: "English (America)", lang: "en-US", local_service: true, is_default: true },
@@ -126,7 +115,6 @@ pub fn linux_desktop_voices() -> Vec<SpeechVoice> {
         SpeechVoice { name: "Japanese (Japan)", lang: "ja-JP", local_service: true, is_default: false },
     ]
 }
-
 pub fn chrome_standard_plugins() -> Vec<BrowserPlugin> {
     [
         BrowserPlugin { name: "PDF Viewer", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
@@ -136,7 +124,6 @@ pub fn chrome_standard_plugins() -> Vec<BrowserPlugin> {
         BrowserPlugin { name: "WebKit built-in PDF", filename: "internal-pdf-viewer", mime_type: "application/pdf" },
     ]
 }
-
 pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfile {
     IdentityProfile {
         os: TargetOs.Linux,
@@ -179,7 +166,6 @@ pub fn linux_desktop_profile(timezone: str, tz_offset_min: i64) -> IdentityProfi
         sealed: false,
     }
 }
-
 pub fn ua_contains_leak(ua: str) -> bool {
     let low = ascii_lower(ua)
     low.is_empty()
@@ -195,7 +181,6 @@ pub fn ua_contains_leak(ua: str) -> bool {
         || low.contains("puppeteer")
         || low.contains("curl/")
 }
-
 pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
     if p.webdriver {
         fail CoherenceError { code: "WEBDRIVER_LEAK", detail: "navigator.webdriver must be false natively" }
@@ -263,33 +248,28 @@ pub fn validate_identity(p: IdentityProfile) -> () fails { CoherenceError } {
         fail CoherenceError { code: "ZERO_OR_LOW_VOICES", detail: "profile voice_count must be >= 4" }
     }
 }
-
 pub fn seal_identity(move p: IdentityProfile) -> IdentityProfile fails { CoherenceError } {
     validate_identity(p)?
     let out = p
     out.sealed = true
     out
 }
-
 pub fn coherent_cores(host_cores: u64) -> u64 {
     if host_cores == 0 { return 8 }
     if host_cores > 64 { return 64 }
     host_cores
 }
-
 pub fn with_host_cores(move p: IdentityProfile, host_cores: u64) -> IdentityProfile {
     let out = p
     out.hardware_concurrency = coherent_cores(host_cores)
     out
 }
-
 fn push_gap(mut buf: std.bytes.Bytes, gap: str) {
     if !buf.is_empty() {
         buf.push_byte(44)
     }
     buf.push_str(gap)
 }
-
 pub fn coherence_gaps(
     p: IdentityProfile,
     live_cores: u64,
@@ -321,22 +301,18 @@ pub fn coherence_gaps(
     }
     try { buf.to_str()? } catch { _ => "unknown" }
 }
-
 pub fn format_sec_ch_ua(p: IdentityProfile) -> str {
     let major = std.text.show(p.chrome_major)
     "\"Not:A-Brand\";v=\"99\", \"Chromium\";v=\"$major\", \"Google Chrome\";v=\"$major\""
 }
-
 @derive(Eq, Show, std.Json)
 pub struct NavHeader {
     pub name: str,
     pub value: str,
 }
-
 pub fn nav_headers(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str) -> Vec<NavHeader> {
     nav_headers_with_user(p, cookie, referer, sec_fetch_site, sec_fetch_site == "none")
 }
-
 pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_fetch_site: str, user_activated: bool) -> Vec<NavHeader> {
     let out: Vec<NavHeader> = [
         NavHeader { name: "sec-ch-ua", value: format_sec_ch_ua(p) },
@@ -366,12 +342,9 @@ pub fn nav_headers_with_user(p: IdentityProfile, cookie: str, referer: str, sec_
     out.push(NavHeader { name: "Priority", value: "u=0, i" })
     out
 }
-
-
 pub fn format_sec_ch_ua_full_version_list(p: IdentityProfile) -> str {
     "\"Not:A-Brand\";v=\"99.0.0.0\", \"Chromium\";v=\"${p.chrome_full_version}\", \"Google Chrome\";v=\"${p.chrome_full_version}\""
 }
-
 pub fn subresource_headers(
     p: IdentityProfile,
     cookie: str,
@@ -416,7 +389,6 @@ pub fn subresource_headers(
     out.push(NavHeader { name: "Priority", value: prio })
     out
 }
-
 pub fn coherence_audit_surfaces(
     p: IdentityProfile,
     host_cores: u64,
@@ -439,11 +411,9 @@ pub fn coherence_audit_surfaces(
     if p.screen.inner_height >= p.screen.height { gaps.push("screen_inner_ge_height") }
     gaps
 }
-
 pub fn worker_sync_json(p: IdentityProfile) -> str {
     std.json.encode(p)
 }
-
 pub fn audit_identity_leaks(p: IdentityProfile, observed_ua: str) -> LeakAuditReport {
     let ua_clean = !ua_contains_leak(observed_ua) && observed_ua == p.user_agent
     let valid = try {
@@ -479,7 +449,6 @@ pub fn audit_identity_leaks(p: IdentityProfile, observed_ua: str) -> LeakAuditRe
         failure_reason: if ok { "" } else { "observed UA mismatch or unsealed profile" },
     }
 }
-
 test "linux profile validates and seals cleanly" {
     let p = linux_desktop_profile("America/Los_Angeles", 480)
     let sealed = seal_identity(move p)?
@@ -487,7 +456,6 @@ test "linux profile validates and seals cleanly" {
     assert sealed.webdriver == false
     assert format_sec_ch_ua(sealed).contains("154")
 }
-
 test "inconsistent os and platform fails closed" {
     let bad = linux_desktop_profile("America/Los_Angeles", 480)
     bad.navigator_platform = "Win32"
@@ -499,7 +467,6 @@ test "inconsistent os and platform fails closed" {
     }
     assert failed == true
 }
-
 test "inverted screen geometry fails closed" {
     let bad = linux_desktop_profile("Europe/Paris", -60)
     bad.screen.inner_height = 1060
@@ -511,7 +478,6 @@ test "inverted screen geometry fails closed" {
     }
     assert failed == true
 }
-
 test "self-identifying ua fails closed" {
     let bad = linux_desktop_profile("America/New_York", 300)
     bad.user_agent = "Mozilla/5.0 (X11; Linux x86_64) Chrome/151.0.0.0 blood-browser/0.1"
@@ -523,7 +489,6 @@ test "self-identifying ua fails closed" {
     }
     assert failed == true
 }
-
 test "host cores clamp and apply before sealing" {
     assert coherent_cores(0) == 8
     assert coherent_cores(4) == 4
@@ -534,7 +499,6 @@ test "host cores clamp and apply before sealing" {
     let sealed = seal_identity(move p)?
     assert sealed.hardware_concurrency == 4
 }
-
 test "coherence gaps surface cores voices fonts platform webdriver" {
     let p = with_host_cores(linux_desktop_profile("America/New_York", 300), 4)
     assert coherence_gaps(p, 4, 4, 8, "Linux x86_64", false) == "none"
@@ -554,7 +518,6 @@ test "coherence gaps surface cores voices fonts platform webdriver" {
     }
     assert failed == true
 }
-
 test "identity catalogs and leak audit" {
     assert linux_desktop_fonts().len() == 18
     assert linux_desktop_voices().len() == 8
@@ -573,7 +536,6 @@ test "identity catalogs and leak audit" {
     assert ua_contains_leak("curl/8.0") == true
     assert ua_contains_leak(p.user_agent) == false
 }
-
 test "zero fonts or zero voices fails closed" {
     let b1 = linux_desktop_profile("America/New_York", 300)
     b1.font_count = 0
@@ -584,7 +546,6 @@ test "zero fonts or zero voices fails closed" {
     let f2 = try { validate_identity(b2)?; false } catch { CoherenceError { code, .. } => code == "ZERO_OR_LOW_VOICES" }
     assert f2 == true
 }
-
 test "v0.14 coherence audit catches version/tz/cores drift and passes on coherent profile" {
     let p = seal_identity(with_host_cores(linux_desktop_profile("America/Los_Angeles", 480), 8))?
     let ok_gaps = coherence_audit_surfaces(p, 8, p.user_agent, std.text.show(p.chrome_major), "America/Los_Angeles", 480, 8)

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Tests:
-1. parent_node_children_and_iterables: DocumentFragment.children / document.children iterable HTMLCollection (YouTube Rz2.H.appendChild Array.from fix), CSSStyleDeclaration iterable, getAttributeNames/assignedNodes/getElementsByName.
-2. compound_matches_and_events: Element.matches() tag+class+id+attr+comma selectors (BestBuy oo_onSingleClick selector fix), addEventListener({once}), Event.composedPath().
-3. abort_signal_range_and_w3c_events: AbortSignal/AbortController, Range.createContextualFragment, AnimationEvent/TransitionEvent/ErrorEvent/ProgressEvent (YouTube m=late,app completion).
-4. real_v8_iframe_realm: HTMLIFrameElement.contentWindow runs in a distinct V8 context realm (iframe.contentWindow.Object !== window.Object).
-"""
 
 import http.server
 import os

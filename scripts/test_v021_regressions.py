@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Tests:
-1. document_collections_and_script_attrs: document.scripts/links/images/forms/styleSheets/all return HTMLCollection with length/indexOf/item; script src & nonce hydrated.
-2. window_name_and_element_string_refs: window.name/status/origin/length/isSecureContext & Element.src/href/nonce never undefined (BestBuy indexOf + Amazon length fixes).
-3. computed_style_and_block_flow_layout: getComputedStyle returns plausible CSS defaults; non-rendered tags have 0x0 rect; inline tags scale with text length.
-4. classlist_fonts_and_recursive_ce_upgrade: Element.classList iterable with length/replace; document.fonts.load(); customElements.upgrade recurses into children with observedAttributes.
-"""
 
 import http.server
 import os

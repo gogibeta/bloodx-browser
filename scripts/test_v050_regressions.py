@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars).
-
-Verifies v0.56.0 generic network/drain/session semantics end-to-end against ./bin/bloodx:
-  1. Repeat-session multi-hop navigation preserves and replays accrued trust cookies
-     (e.g. AEC/NID + JS-written token cookie) across sequential queries in one session.
-  2. SSR-rich pages (>=1500 chars) bound trailing analytics/telemetry drain to 900ms
-     anchored to hop_t0 without losing SSR content.
-  3. TCP connect failure on refused port fails fast without hanging (2-attempt
-     multi-A connect retry remains cleanly bounded).
-  4. Version 0.56.0 doctor check.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -161,7 +151,7 @@ def test_version_050_doctor():
     r = run_bloodx(["doctor"])
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["ok"] is True and data["version"] == "0.73.0", data
+    assert data["ok"] is True and data["version"] == _V, data
 
 
 def main():

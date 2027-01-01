@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Verifies v0.56.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
-  1. End-to-end SSR HTML Comment nodes (<!--...-->) preserved in initial DOM (nodeType 8, data) without leaking into visible text.
-  2. TreeWalker and NodeIterator respect NodeFilter.SHOW_COMMENT (128), SHOW_ELEMENT (1), and custom filter callbacks.
-  3. RFC 6265 cookie expiry (past 4-digit Expires year e.g. 2024 deletes cookie) and path-length-descending Cookie header ordering.
-  4. Version 0.56.0 doctor check.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -131,7 +124,7 @@ def test_4_version_0270():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.73.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == _V, r.stdout
 
 
 def main():

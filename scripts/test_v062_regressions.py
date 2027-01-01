@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.73.0 Regressions:
-1. DOM Bench D1/D2/D3 recovery (compiled zero-regex selector engine, O(1) sibling cache) + 9-category non-memoized thresholds.
-2. Google form/Enter/repeat parity: W3C Referrer-Policy: origin on form submit + repeat nav + JS hop, HTML5 GET query replacement, KeyboardEvent keyCode/which=13, [diag-hop] trace under BLOODX_NET_TRACE=1.
-3. Lane A retest fixes: pure-HTML form POST (#174/#413/#415), form.submit() POST, maxlength (#445), 8,000-sibling innerHTML + selector (#982), :focus-visible script focus (#171), popovertarget (#169), mouse_wheel (#288), display:block code markdown (#441), fragment link dedup (#732).
-4. Lane B retest fixes: iframe fetch (#737), viewport numeric dpr + max_touch_points:0 clear (#739), disabled optgroup (#619), press_key emoji (#744), fixed-bg paint (#746), MCP tool schemas + doctor net_trace_available.
-5. Lane C retest fixes: WebGL draw RGBA + INVALID_VALUE transpose (#206/#278), ResizeObserver gutter (#249), grid row layout (#255), container query zero-width + zoom (#726), backface + order elementFromPoint (#728/#729), Worker onerror + bare onmessage= (#248), SVG animVal (#183), webkitTextStroke + SVG fill (#153/#254).
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import base64
 import http.server
 import json
@@ -217,21 +211,18 @@ def start_fixture_server():
 
 
 def main():
-    # 1. Doctor v0.73.0 + net_trace_available
     doc = json.loads(subprocess.check_output([str(BIN), "doctor"], env=clean_env(), text=True))
-    assert doc["ok"] is True and doc["version"] == "0.73.0" and doc["mcp_tools"] == 83, doc
+    assert doc["ok"] is True and doc["version"] == _V and doc["mcp_tools"] == 83, doc
     assert doc.get("net_trace_available") is True, doc
-    print("PASS 1: doctor v0.73.0 + net_trace_available=true + 83 native MCP tools")
+    print("PASS 1: doctor current + net_trace_available=true + 83 native MCP tools")
 
     srv, port, rec = start_fixture_server()
     base = f"http://127.0.0.1:{port}"
     try:
-        # 2. Google form/Enter/repeat parity + W3C Referrer-Policy: origin + [diag-hop] trace
         c_trace = McpClient(extra_env={"BLOODX_NET_TRACE": "1"})
         c_trace.call("goto", {"url": f"{base}/google_like?secret=123"})
         c_trace.call("fill", {"selector": "#q", "value": "bloodx"})
         c_trace.call("press_key", {"key": "Enter", "selector": "#q"})
-        # Verify GET query replacement (?stale=1 replaced, not appended) AND Referrer-Policy: origin on both submit and JS hop!
         search_refs = [r for r in rec["referers"] if r["path"].startswith("/search")]
         assert len(search_refs) >= 2, search_refs
         assert "stale=1" not in search_refs[0]["path"], f"stale query leaked: {search_refs[0]}"
@@ -241,7 +232,6 @@ def main():
         assert "[diag-hop]" in stderr_out, f"[diag-hop] missing in BLOODX_NET_TRACE=1 stderr: {stderr_out[:400]}"
         print("PASS 2: Google form/Enter/repeat W3C Referrer-Policy: origin + GET query replace + [diag-hop] trace")
 
-        # 3. Main MCP client: KeyboardEvent keyCode/which + MCP schemas + Lane A/B/C fixes
         c = McpClient()
         tools = c.req("tools/list")["result"]["tools"]
         assert len(tools) == 83, len(tools)
@@ -250,13 +240,11 @@ def main():
         assert "selector" in tmap["screenshot"] and "format" in tmap["screenshot"], tmap["screenshot"]
         assert "timeout_ms" in tmap["click"], tmap["click"]
 
-        # KeyboardEvent keyCode/which
         c.call("goto", {"url": f"{base}/google_like"})
         c.call("press_key", {"key": "Escape", "selector": "#q"})
         kd = json.loads(c.call("evaluate", {"expression": "JSON.stringify(window.__kd)"})["value"])
         assert kd["key"] == "Escape" and kd["keyCode"] == 27 and kd["which"] == 27, kd
 
-        # Lane A pure-HTML form POST (#174/#413), maxlength (#445), popovertarget (#169), disabled optgroup (#619), markdown code (#441), fragment dedup (#732)
         c.call("goto", {"url": f"{base}/pure_form"})
         c.call("type", {"selector": "#inp1", "text": "123456789"})
         v_max = c.call("evaluate", {"expression": "document.getElementById('inp1').value"})["value"]
@@ -272,16 +260,13 @@ def main():
         lnks = c.call("links", {})
         dup_links = [x for x in (lnks if isinstance(lnks, list) else lnks.get("links", [])) if "/dup" in x.get("href", "")]
         assert len(dup_links) == 1 and "#" not in dup_links[0]["href"], f"#732 fragment dedup failed: {dup_links}"
-        # Click submit button on pure HTML form (#174)
         c.call("click", {"selector": "#sub1"})
         assert len(rec["posts"]) >= 1 and "u=12345" in rec["posts"][-1]["body"] and "ext=yes" in rec["posts"][-1]["body"], rec["posts"]
-        # Also test form.submit() POST via evaluate (#174)
         c.call("goto", {"url": f"{base}/pure_form"})
         c.call("evaluate", {"expression": "document.getElementById('inp1').value='abc'; document.getElementById('f1').submit();"})
         assert len(rec["posts"]) >= 2 and "u=abc" in rec["posts"][-1]["body"], rec["posts"]
         print("PASS 3: Lane A/B pure-HTML form POST (#174/#413), maxlength (#445), popovertarget (#169), disabled optgroup (#619), markdown (#441), fragment dedup (#732), schemas")
 
-        # 4. Lane B iframe fetch (#737) + viewport numeric dpr & max_touch_points:0 clear (#739)
         c.call("goto", {"url": f"{base}/iframe_host"})
         assert rec["iframe_hits"] >= 1, f"#737 iframe never fetched: {rec['iframe_hits']}"
         c.call("viewport", {"width": 400, "height": 300, "dpr": 2, "max_touch_points": 5})
@@ -292,15 +277,12 @@ def main():
         assert tp0 == "0", f"#739 maxTouchPoints clear failed: {tp0}"
         print("PASS 4: Lane B iframe fetch (#737) + numeric dpr & maxTouchPoints clear (#739)")
 
-        # 5. Lane C CSS/Layout/Paint/WebGL/Worker/SVG + DOM D1/D2/D3 + #982 8,000-sibling scale
         c.call("goto", {"url": f"{base}/paint_css"})
-        # #746 fixed green background screenshot
         sc = c.call("screenshot", {})
         w, h, px = decode_png_rgb_samples(sc["data"])
         green_cnt = sum(1 for r, g, b in px if g >= 120 and r < 20 and b < 20)
         assert green_cnt >= 50, f"#746 fixed green bg not painted: {green_cnt} green samples"
 
-        # #171 script focus :focus-visible, #153 stroke, #254 SVG fill, #255 grid row stacking, #726 CQ zero-width+zoom, #728/#729 elementFromPoint, #206/#278 WebGL, #249 ResizeObserver, #248 Worker, #183 SVG animVal
         res_c = json.loads(c.call("evaluate", {"expression": """(function(){
           const cb = document.getElementById('cb'); cb.focus();
           const fvScript = cb.matches(':focus-visible');
@@ -344,7 +326,6 @@ def main():
         assert res_c["pix"] == [255, 0, 0, 255], f"#206 WebGL draw RGBA: {res_c}"
         assert abs(res_c["animX"] - 50) < 1, f"#183 SVG animVal: {res_c}"
 
-        # #249 ResizeObserver gutter + #248 Worker onerror & bare onmessage=
         c.call("evaluate", {"expression": """
           window.__roW = -1;
           new ResizeObserver(es => { window.__roW = es[0].contentRect.width; }).observe(document.getElementById('ro'));
@@ -365,7 +346,6 @@ def main():
         assert async_c["wEcho"] == "echo:hi", f"#248 bare onmessage=: {async_c}"
         print("PASS 5: Lane C CSS/paint/grid/CQ/hit-test/WebGL/RO/Worker/SVG all PASS")
 
-        # 6. DOM Bench D1/D2/D3 + #982 8,000-sibling scale threshold test
         dom_res = json.loads(c.call("evaluate", {"expression": """(function(){
           // D2: 400 cards x 10 combinator qsa
           const root = document.createElement('div');
@@ -412,7 +392,7 @@ def main():
     finally:
         srv.shutdown()
 
-    print("ALL v0.73.0 REGRESSIONS PASSED (6/6)")
+    print("ALL current REGRESSIONS PASSED (6/6)")
 
 
 if __name__ == "__main__":

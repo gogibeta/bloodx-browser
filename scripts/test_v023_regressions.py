@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Tests:
-1. popover_api_and_toggle_events: HTMLElement.popover reflection, showPopover/hidePopover/togglePopover, auto light-dismiss, beforetoggle/toggle ToggleEvent, :popover-open matching (crates.io hidePopover fix).
-2. dialog_details_inert_and_dataset: HTMLDialogElement showModal/show/close/open/returnValue, inert reflection, contentVisibility in getComputedStyle, camelCase dataset hydration on parser-created elements.
-3. whatwg_custom_element_upgrade_and_template_clone: WHATWG construction stack runs subclass constructor on parser-created elements, DocumentFragment.cloneNode(true) returns DocumentFragment preserving child ids (YouTube Polymer stamping fix).
-4. external_current_script_and_window_frames: document.currentScript is non-null during external <script src> execution (BestBuy external script fix), window.length and window[0] sync with attached <iframe>.
-"""
 
 import http.server
 import os

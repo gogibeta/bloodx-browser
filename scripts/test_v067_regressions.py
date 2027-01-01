@@ -1,21 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.73.0 regression suite:
-1. HTML5 §4.10.21.2/3 Form Submission, Token-Script Drain, Child-Span Click, Enter Implicit Submit,
-   Pre-Submit Beacon/Cookie Flush, and POST Chrome Nav Headers:
-   - Homepage serves <form action="/search" method="GET"> with hidden tokens (source, ei, iflsig),
-     <fieldset disabled> trap (excluded) + first <legend> control (included), async focus/input
-     JS listener that injects/updates hidden sca_esv via Promise microtask + queues
-     navigator.sendBeacon("/gen_204", ...) and document.cookie on submit, and a submit button
-     <button type="submit" name="btnK" value="Search"><span>Search</span></button>.
-   - Verifies child-<span> click activation, tree-order entry list (hidden + q + submitter in exact
-     DOM order), async input-handler token drain before submit, sendBeacon flush before navigation,
-     cookie sync, Referer/Sec-Fetch-Site: same-origin/Sec-Fetch-User: ?1, Enter implicit submit
-     (skipping disabled fieldset buttons), and POST form Chrome nav headers (Origin, sec-ch-ua*,
-     Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document, Sec-Fetch-User: ?1).
-2. p95 Tail: External <script src="..."> batching preserves exact HTML5 sync-before-defer order
-   across 6 external scripts with zero skipped scripts.
-3. Pure-Blood v0.73.0 doctor invariants (version 0.73.0, 83 MCP tools, jitless default, zero CDP).
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import pathlib
@@ -163,7 +147,6 @@ def test_1_form_token_drain_click_enter_and_post_headers():
         base = f"http://127.0.0.1:{port}"
         mcp_call(proc, 1, "goto", {"url": base + "/"})
         mcp_call(proc, 2, "fill", {"selector": "#q", "value": "rust lang"})
-        # Click child <span> inside <button type="submit">
         r_clk = mcp_call(proc, 3, "click", {"selector": "#subSpan"})
         assert r_clk.get("ok") and r_clk.get("navigated"), r_clk
 
@@ -172,7 +155,6 @@ def test_1_form_token_drain_click_enter_and_post_headers():
         assert len(searches) == 1, seen
         assert len(beacons) >= 1 and "submit_v067" in beacons[0][4], beacons
         q_str = searches[0][2]
-        # Exact tree order: source -> ei -> q -> leg -> btnK -> iflsig -> sca_esv (no stale=1, no dis, no badBtn)
         expected_q = "source=hp&ei=ei_v067&q=rust+lang&leg=keep&btnK=Go&iflsig=sig_v067&sca_esv=drained_tok_v067"
         assert q_str == expected_q, f"query mismatch:\n got: {q_str}\n exp: {expected_q}"
         sh = searches[0][3]
@@ -181,7 +163,6 @@ def test_1_form_token_drain_click_enter_and_post_headers():
         assert sh.get("sec-fetch-user") == "?1", sh
         assert "NID=home_v067" in sh.get("cookie", "") and "form_ck=ready_v067" in sh.get("cookie", ""), sh
 
-        # Enter implicit submit must skip disabled fieldset button and pick #subBtn
         seen.clear()
         mcp_call(proc, 4, "goto", {"url": base + "/"})
         mcp_call(proc, 5, "fill", {"selector": "#q", "value": "weather tokyo"})
@@ -192,7 +173,6 @@ def test_1_form_token_drain_click_enter_and_post_headers():
         exp_ent = "source=hp&ei=ei_v067&q=weather+tokyo&leg=keep&btnK=Go&iflsig=sig_v067&sca_esv=drained_tok_v067"
         assert searches2[0][2] == exp_ent, f"enter mismatch: {searches2[0][2]}"
 
-        # POST form submission must send Chrome nav headers (Origin, sec-ch-ua, Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document, Sec-Fetch-User: ?1)
         seen.clear()
         mcp_call(proc, 7, "goto", {"url": base + "/"})
         r_post = mcp_call(proc, 8, "click", {"selector": "#pbtn"})
@@ -265,7 +245,7 @@ def test_2_external_script_order_and_zero_skip():
 
 def test_3_v067_doctor_invariants():
     d = json.loads(subprocess.check_output([BIN, "doctor"], text=True, timeout=15))
-    assert d.get("version") == "0.73.0", d
+    assert d.get("version") == _V, d
     assert d.get("js_jit") == "off", d
     assert d.get("js_jit_wx") is True, d
     assert d.get("mcp_tools") == 83, d
@@ -277,4 +257,4 @@ if __name__ == "__main__":
     test_1_form_token_drain_click_enter_and_post_headers()
     test_2_external_script_order_and_zero_skip()
     test_3_v067_doctor_invariants()
-    print("ALL v0.73.0 REGRESSION TESTS PASSED")
+    print("ALL current REGRESSION TESTS PASSED")

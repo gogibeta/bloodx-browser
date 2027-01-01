@@ -1,19 +1,15 @@
 namespace engine
-
-
 @derive(Eq, Show, std.Json)
 pub struct LinkItem {
     pub text: str,
     pub href: str,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct FormField {
     pub tag: str,
     pub name: str,
     pub field_type: str,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct ExtractedPage {
     pub url: str,
@@ -26,7 +22,6 @@ pub struct ExtractedPage {
     pub forms: Vec<FormField>,
     pub table_rows: Vec<Vec<str>>,
 }
-
 pub fn collapse_ws_utf8(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let n = s.len()
@@ -49,7 +44,6 @@ pub fn collapse_ws_utf8(s: str) -> str {
     let res = try { out.to_str()? } catch { _ => "" }
     res.trim()
 }
-
 pub fn strip_element_block(raw: str, lower_raw: str, tag: str) -> str {
     let open = "<$tag"
     let close = "</$tag>"
@@ -79,7 +73,6 @@ pub fn strip_element_block(raw: str, lower_raw: str, tag: str) -> str {
     }
     try { out.to_str()? } catch { _ => raw.clone() }
 }
-
 pub fn strip_html_tags(raw: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     let n = raw.len()
@@ -104,12 +97,9 @@ pub fn strip_html_tags(raw: str) -> str {
     let plain = try { out.to_str()? } catch { _ => "" }
     collapse_ws_utf8(html.decode_entities(plain))
 }
-
-
 fn punycode_digit(d: u64) -> u8 {
     if d < 26 { (97 + d).to_u8() } else { (48 + (d - 26)).to_u8() }
 }
-
 fn punycode_adapt(delta_in: u64, numpoints: u64, firsttime: bool) -> u64 {
     let d = if firsttime { delta_in / 700 } else { delta_in / 2 }
     d += d / numpoints
@@ -121,7 +111,6 @@ fn punycode_adapt(delta_in: u64, numpoints: u64, firsttime: bool) -> u64 {
     }
     k + (36 * d) / (d + 38)
 }
-
 fn utf8_decode_codepoints(s: str) -> Vec<u64> {
     let b = std.bytes.of_str(s)
     let out: Vec<u64> = []
@@ -150,7 +139,6 @@ fn utf8_decode_codepoints(s: str) -> Vec<u64> {
     }
     out
 }
-
 fn punycode_encode_label(label: str) -> str {
     let cps = utf8_decode_codepoints(label)
     let has_non_ascii = false
@@ -204,7 +192,6 @@ fn punycode_encode_label(label: str) -> str {
     }
     try { out.to_str()? } catch { _ => label.clone() }
 }
-
 fn idna_to_ascii_host(host: str) -> str {
     let b = std.bytes.of_str(host)
     let has_non_ascii = false
@@ -231,7 +218,6 @@ fn idna_to_ascii_host(host: str) -> str {
     labels.push(punycode_encode_label(last_lbl))
     std.text.join(labels, ".")
 }
-
 pub fn percent_encode_url_spaces(s: str) -> str {
     let n = s.len()
     let has_sp = false
@@ -254,7 +240,6 @@ pub fn percent_encode_url_spaces(s: str) -> str {
     }
     try { buf.into_str()? } catch { _ => s.clone() }
 }
-
 pub fn normalize_resolved_url(raw_u: str) -> str {
     let u = raw_u.trim()
     let se = try { u.find("://")? } catch { _ => return u }
@@ -306,7 +291,6 @@ pub fn normalize_resolved_url(raw_u: str) -> str {
     }
     "${scheme}://${host_part}${tail}"
 }
-
 pub fn resolve_url(base: str, href: str) -> str {
     let h = href.trim()
     let h_low = ascii_lower(h.clone())
@@ -353,7 +337,6 @@ pub fn resolve_url(base: str, href: str) -> str {
         normalize_resolved_url("$dir$h")
     }
 }
-
 fn extract_attr_value(tag_str: str, tag_lower: str, attr_name: str) -> str {
     let key = "$attr_name="
     let idx = try { tag_lower.find(key)? } catch { _ => return "" }
@@ -374,14 +357,12 @@ fn extract_attr_value(tag_str: str, tag_lower: str, attr_name: str) -> str {
     }
     html.decode_entities(tag_str[start..end].clone())
 }
-
 pub fn extract_between(raw: str, lower_raw: str, open: str, close: str) -> str {
     let s = try { lower_raw.find(open)? } catch { _ => return "" }
     let after = try { lower_raw.find_from(">", s)? } catch { _ => return "" }
     let e = try { lower_raw.find_from(close, after + 1)? } catch { _ => return "" }
     collapse_ws_utf8(html.decode_entities(raw[after + 1..e].clone()))
 }
-
 pub fn extract_links(raw: str, lower_raw: str, base_url: str, max_links: u64) -> Vec<LinkItem> {
     let links = Vec.new<LinkItem>()
     let pos: u64 = 0
@@ -431,7 +412,6 @@ pub fn extract_links(raw: str, lower_raw: str, base_url: str, max_links: u64) ->
     }
     links
 }
-
 pub fn extract_headings(raw: str, lower_raw: str, max_items: u64) -> Vec<str> {
     let out = Vec.new<str>()
     let level: u64 = 1
@@ -456,7 +436,6 @@ pub fn extract_headings(raw: str, lower_raw: str, max_items: u64) -> Vec<str> {
     }
     out
 }
-
 pub fn extract_forms(raw: str, lower_raw: str, max_items: u64) -> Vec<FormField> {
     let out = Vec.new<FormField>()
     let tags: Vec<str> = ["input", "textarea", "select", "button"]
@@ -485,7 +464,6 @@ pub fn extract_forms(raw: str, lower_raw: str, max_items: u64) -> Vec<FormField>
     }
     out
 }
-
 pub fn extract_table_rows(raw: str, lower_raw: str, max_rows: u64) -> Vec<Vec<str>> {
     let rows = Vec.new<Vec<str>>()
     let pos: u64 = 0
@@ -518,7 +496,6 @@ pub fn extract_table_rows(raw: str, lower_raw: str, max_rows: u64) -> Vec<Vec<st
     }
     rows
 }
-
 fn strip_hidden_elements(raw: str) -> str {
     let low = ascii_lower(raw)
     if !low.contains("aria-hidden") && !low.contains("display:none") && !low.contains("display: none") && !low.contains(" hidden") {
@@ -568,11 +545,9 @@ fn strip_hidden_elements(raw: str) -> str {
     }
     try { out.to_str()? } catch { _ => raw.clone() }
 }
-
 fn extract_markdown_preserve_code(raw: str) -> str {
     extract_markdown_preserve_code_with_low(raw, ascii_lower(raw))
 }
-
 fn extract_markdown_preserve_code_with_low(raw: str, low: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     let pos: u64 = 0
@@ -615,11 +590,9 @@ fn extract_markdown_preserve_code_with_low(raw: str, low: str) -> str {
     }
     try { out.to_str()?.trim() } catch { _ => strip_html_tags(raw) }
 }
-
 pub fn parse_html_page(url: str, status: u64, raw_html: str) -> ExtractedPage {
     parse_html_page_with_low(url, status, raw_html, ascii_lower(raw_html))
 }
-
 pub fn parse_html_page_with_low(url: str, status: u64, raw_html: str, lower_once: str) -> ExtractedPage {
     let title = extract_between(raw_html, lower_once, "<title", "</title>")
     let no_script = strip_element_block(raw_html, lower_once, "script")
@@ -633,7 +606,6 @@ pub fn parse_html_page_with_low(url: str, status: u64, raw_html: str, lower_once
     let headings = extract_headings(raw_html, lower_once, 60)
     let forms = extract_forms(raw_html, lower_once, 80)
     let table_rows = extract_table_rows(raw_html, lower_once, 200)
-
     let md = std.bytes.Bytes.with_capacity(text.len() + 128)
     if !title.is_empty() {
         md.push_str("# ")
@@ -648,7 +620,6 @@ pub fn parse_html_page_with_low(url: str, status: u64, raw_html: str, lower_once
     }
     md.push_str(md_body)
     let markdown = try { md.to_str()? } catch { _ => text.clone() }
-
     ExtractedPage {
         url: url.clone(),
         status: status,
@@ -661,7 +632,6 @@ pub fn parse_html_page_with_low(url: str, status: u64, raw_html: str, lower_once
         table_rows: move table_rows,
     }
 }
-
 pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
     let lines = raw_yaml.lines()
     let out = std.bytes.Bytes.with_capacity(raw_yaml.len())
@@ -691,7 +661,6 @@ pub fn compact_snapshot(raw_yaml: str, max_chars: u64) -> str {
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
 pub fn resolve_selector(sel: str) -> str {
     let t = sel.trim()
     if t.is_empty() { return "" }
@@ -722,7 +691,6 @@ pub fn resolve_selector(sel: str) -> str {
         t
     }
 }
-
 test "parse_html_page decodes entities, preserves utf8, and resolves nested urls" {
     let doc = "<html><head><title>Caf&eacute; &mdash; Test</title><script>var x=1;</script></head><body><h1>Hello 世界</h1><a href=\"sub/page.html\">Next</a><table><tr><td>A</td><td>B</td></tr></table></body></html>"
     let page = parse_html_page("https://example.com/dir/index.html", 200, doc)
@@ -734,7 +702,6 @@ test "parse_html_page decodes entities, preserves utf8, and resolves nested urls
     assert page.table_rows.len() == 1
     assert page.table_rows[0].len() == 2
 }
-
 test "resolve_selector handles all rakazo and bloodx ref formats" {
     assert resolve_selector("@12") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
     assert resolve_selector("[12]") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
@@ -744,7 +711,6 @@ test "resolve_selector handles all rakazo and bloodx ref formats" {
     assert resolve_selector("[e12]") == "[data-bx-id=\"12\"],[data-mp-id=\"12\"]"
     assert resolve_selector("button.submit") == "button.submit"
 }
-
 test "compact_snapshot strips generic wrapper noise" {
     let raw = "- generic:\n  - button \"Search\" [e1]\n- presentation\n  - link \"Docs\" [e2]"
     let compact = compact_snapshot(raw, 0)
@@ -753,7 +719,6 @@ test "compact_snapshot strips generic wrapper noise" {
     assert compact.contains("[e1]")
     assert compact.contains("[e2]")
 }
-
 pub fn snapshot_diff(prev: str, next: str) -> str {
     let p_lines = prev.lines()
     let n_lines = next.lines()
@@ -785,7 +750,6 @@ pub fn snapshot_diff(prev: str, next: str) -> str {
     let body = try { out.to_str()? } catch { _ => "" }
     "{\"changed\":${if added > 0 || removed > 0 { "true" } else { "false" }},\"added\":${std.text.show(added)},\"removed\":${std.text.show(removed)},\"diff\":${std.json.encode(body)}}"
 }
-
 test "snapshot_diff detects added and removed lines" {
     let a = "- document Home\n  - button [@1] \"Login\" [e1]"
     let b = "- document Home\n  - button [@1] \"Logout\" [e1]\n  - link [@2] \"Profile\" [e2]"
@@ -796,7 +760,6 @@ test "snapshot_diff detects added and removed lines" {
     let same = snapshot_diff(a, a)
     assert same.contains("\"changed\":false")
 }
-
 test "test_v070_url_space_percent_encoding" {
     let r1 = resolve_url("http://127.0.0.1:8080/", "/plain path?k=a b+c#sec 1")
     std.testing.assert_eq_str("resolve_url spaces", r1, "http://127.0.0.1:8080/plain%20path?k=a%20b+c#sec%201")

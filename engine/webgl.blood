@@ -1,6 +1,4 @@
 namespace engine
-
-
 pub struct WebGlContext {
     pub width: u64,
     pub height: u64,
@@ -26,7 +24,6 @@ pub struct WebGlContext {
     pub cleared: bool,
     pub context_type: str,
 }
-
 pub fn webgl_new(w: u64, h: u64, ctx_type: str) -> WebGlContext {
     let cw = if w == 0 || w > 640 { 320 } else { w }
     let ch = if h == 0 || h > 480 { 200 } else { h }
@@ -68,27 +65,23 @@ pub fn webgl_new(w: u64, h: u64, ctx_type: str) -> WebGlContext {
         context_type: ctx_type.clone(),
     }
 }
-
 fn clamp_u8_f64(v: f64) -> u8 {
     if v <= 0.0 { return 0 }
     if v >= 1.0 { return 255 }
     (v * 255.0).to_i64().to_u8()
 }
-
 pub fn webgl_clear_color(mut gl: WebGlContext, r: f64, g: f64, b: f64, a: f64) {
     gl.clear_r = r
     gl.clear_g = g
     gl.clear_b = b
     gl.clear_a = a
 }
-
 pub fn webgl_viewport(mut gl: WebGlContext, x: i64, y: i64, w: u64, h: u64) {
     gl.vp_x = x
     gl.vp_y = y
     gl.vp_w = if w == 0 { gl.width } else { w }
     gl.vp_h = if h == 0 { gl.height } else { h }
 }
-
 pub fn webgl_clear(mut gl: WebGlContext) {
     let r = clamp_u8_f64(gl.clear_r)
     let g = clamp_u8_f64(gl.clear_g)
@@ -107,12 +100,10 @@ pub fn webgl_clear(mut gl: WebGlContext) {
     }
     gl.cleared = true
 }
-
 pub fn webgl_buffer_data(mut gl: WebGlContext, data: Vec<f64>, stride: u64) {
     gl.vertex_data = data.clone()
     gl.stride = if stride == 2 || stride == 3 || stride == 6 { stride } else { 6 }
 }
-
 pub fn webgl_set_pixel(mut gl: WebGlContext, px: i64, py: i64, z: f64, r: u8, g: u8, b: u8) {
     if px < 0 || py < 0 { return }
     let ux = px.to_u64()
@@ -128,7 +119,6 @@ pub fn webgl_set_pixel(mut gl: WebGlContext, px: i64, py: i64, z: f64, r: u8, g:
         gl.rgba[idx + 3] = 255
     }
 }
-
 pub fn webgl_fill_rect(mut gl: WebGlContext, x: i64, y: i64, w: i64, h: i64, r: u8, g: u8, b: u8) {
     loop (dy: i64 = 0) {
         if dy >= h { break }
@@ -141,19 +131,15 @@ pub fn webgl_fill_rect(mut gl: WebGlContext, x: i64, y: i64, w: i64, h: i64, r: 
     }
     gl.draw_calls = gl.draw_calls + 1
 }
-
 fn ndc_to_px(gl: WebGlContext, x: f64) -> f64 {
     gl.vp_x.to_f64() + (x + 1.0) * 0.5 * gl.vp_w.to_f64()
 }
-
 fn ndc_to_py(gl: WebGlContext, y: f64) -> f64 {
     gl.vp_y.to_f64() + (1.0 - (y + 1.0) * 0.5) * gl.vp_h.to_f64()
 }
-
 fn edge_fn(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 }
-
 fn raster_triangle(
     mut gl: WebGlContext,
     x0: f64, y0: f64, z0: f64, r0: f64, g0: f64, b0: f64,
@@ -166,10 +152,8 @@ fn raster_triangle(
     let sy1 = ndc_to_py(gl, y1)
     let sx2 = ndc_to_px(gl, x2)
     let sy2 = ndc_to_py(gl, y2)
-
     let area = edge_fn(sx0, sy0, sx1, sy1, sx2, sy2)
     if area == 0.0 { return }
-
     let min_x = sx0
     if sx1 < min_x { min_x = sx1 }
     if sx2 < min_x { min_x = sx2 }
@@ -182,12 +166,10 @@ fn raster_triangle(
     let max_y = sy0
     if sy1 > max_y { max_y = sy1 }
     if sy2 > max_y { max_y = sy2 }
-
     let ix0 = if min_x < 0.0 { 0 } else { min_x.to_i64() }
     let iy0 = if min_y < 0.0 { 0 } else { min_y.to_i64() }
     let ix1 = if max_x >= gl.width.to_f64() { gl.width.to_i64() - 1 } else { max_x.to_i64() }
     let iy1 = if max_y >= gl.height.to_f64() { gl.height.to_i64() - 1 } else { max_y.to_i64() }
-
     loop (py: i64 = iy0) {
         if py > iy1 { break }
         loop (px: i64 = ix0) {
@@ -209,7 +191,6 @@ fn raster_triangle(
         continue(py + 1)
     }
 }
-
 fn vert_get(gl: WebGlContext, vi: u64, off: u64, def: f64) -> f64 {
     let idx = vi * gl.stride + off
     if idx < gl.vertex_data.len() && off < gl.stride {
@@ -218,13 +199,11 @@ fn vert_get(gl: WebGlContext, vi: u64, off: u64, def: f64) -> f64 {
         def
     }
 }
-
 pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64) {
     let m = ascii_lower(mode)
     let dr = gl.active_r.to_f64() / 255.0
     let dg = gl.active_g.to_f64() / 255.0
     let db = gl.active_b.to_f64() / 255.0
-
     if m == "triangles" || m == "4" {
         loop (i: u64 = 0) {
             if i + 2 >= count { break }
@@ -257,7 +236,6 @@ pub fn webgl_draw_arrays(mut gl: WebGlContext, mode: str, first: u64, count: u64
     }
     gl.draw_calls = gl.draw_calls + 1
 }
-
 pub fn webgl_get_parameter(gl: WebGlContext, pname: str) -> str {
     let p = ascii_lower(pname)
     if p == "vendor" || p == "7936" {
@@ -290,17 +268,14 @@ pub fn webgl_get_parameter(gl: WebGlContext, pname: str) -> str {
         "0"
     }
 }
-
 pub fn webgl_get_supported_extensions() -> str {
     "[\"ANGLE_instanced_arrays\",\"EXT_blend_minmax\",\"EXT_color_buffer_half_float\",\"EXT_disjoint_timer_query\",\"EXT_float_blend\",\"EXT_frag_depth\",\"EXT_shader_texture_lod\",\"EXT_texture_compression_bptc\",\"EXT_texture_compression_rgtc\",\"EXT_texture_filter_anisotropic\",\"EXT_sRGB\",\"KHR_parallel_shader_compile\",\"OES_element_index_uint\",\"OES_fbo_render_mipmap\",\"OES_standard_derivatives\",\"OES_texture_float\",\"OES_texture_float_linear\",\"OES_texture_half_float\",\"OES_texture_half_float_linear\",\"OES_vertex_array_object\",\"WEBGL_color_buffer_float\",\"WEBGL_compressed_texture_s3tc\",\"WEBGL_compressed_texture_s3tc_srgb\",\"WEBGL_debug_renderer_info\",\"WEBGL_debug_shaders\",\"WEBGL_depth_texture\",\"WEBGL_draw_buffers\",\"WEBGL_lose_context\",\"WEBGL_multi_draw\"]"
 }
-
 pub fn webgl_read_pixel_json(gl: WebGlContext, px: u64, py: u64) -> str {
     if px >= gl.width || py >= gl.height { return "[0,0,0,0]" }
     let idx = (py * gl.width + px) * 4
     "[${std.text.show(gl.rgba[idx])},${std.text.show(gl.rgba[idx + 1])},${std.text.show(gl.rgba[idx + 2])},${std.text.show(gl.rgba[idx + 3])}]"
 }
-
 test "webgl software rasterizer draws RGB triangle and reads center pixel" {
     let gl = webgl_new(100, 100, "webgl2")
     webgl_clear_color(mut gl, 0.0, 0.0, 0.0, 1.0)

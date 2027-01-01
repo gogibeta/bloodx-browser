@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Tests:
-1. dom_exception_and_readable_stream: W3C DOMException + ReadableStream (LinkedIn ReferenceError fix).
-2. coherent_match_media_and_layout_metrics: matchMedia(pointer/hover/min-width/orientation/color-scheme) + HTML/BODY clientWidth/Height match viewport.
-3. scoped_query_selector_and_dom_token_list: Element.querySelectorAll scopes to subtree; DOMTokenList is iterable with toggle/replace/length/value.
-4. speech_synthesis_perf_observer_offscreen_doc_write: speechSynthesis voices, PerformanceObserver, OffscreenCanvas, crossOriginIsolated, document.write.
-"""
 
 import http.server
 import os

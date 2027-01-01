@@ -1,9 +1,4 @@
 namespace controller
-
-// BloodX Controller: 83-tool pure-Blood MCP server & native session manager.
-// 100% native Blood engine (engine/ + v8bridge/ + controller/tls_chrome.blood).
-// Zero external browser, zero CDP.
-
 pub struct BrowserSession {
     pub router: engine.RouterState,
     pub profile: engine.IdentityProfile,
@@ -71,20 +66,17 @@ pub struct BrowserSession {
     pub saved_scroll_x: u64,
     pub saved_scroll_y: u64,
 }
-
 pub fn json_quote(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 8)
     std.json.push_str_with(mut out, s, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
     try { out.to_str()? } catch { _ => "\"\"" }
 }
-
 fn parse_bool_str(raw: str) -> Option<bool> {
     let v = engine.ascii_lower(raw.trim())
     if v == "1" || v == "true" || v == "on" || v == "yes" { return .Some(true) }
     if v == "0" || v == "false" || v == "off" || v == "no" { return .Some(false) }
     .None
 }
-
 fn resolve_config_path(cli_cfg: str) -> str needs { std.sys.Env } {
     if !cli_cfg.is_empty() { return cli_cfg.clone() }
     let env_cfg = match std.sys.Env.var("BLOODX_CONFIG") { .Some(v) => v.trim(), .None => "" }
@@ -95,7 +87,6 @@ fn resolve_config_path(cli_cfg: str) -> str needs { std.sys.Env } {
     if !home.is_empty() { return "${home}/.config/bloodx/config.json" }
     ""
 }
-
 pub fn parse_decimal_scaled_ms(raw: str, unit_ms: u64) -> Option<u64> {
     let t = raw.trim()
     if t.is_empty() { return .None }
@@ -127,7 +118,6 @@ pub fn parse_decimal_scaled_ms(raw: str, unit_ms: u64) -> Option<u64> {
     let ms = int_part * unit_ms + (frac_part * unit_ms) / frac_div
     .Some(ms)
 }
-
 fn json_field_scaled_ms(cur: std.json.Cursor, key: str, unit_ms: u64) -> Option<u64> {
     let f = try { cur.field(key)? } catch { _ => return .None }
     let as_i = try { f.as_i64()? } catch { _ => -1 }
@@ -145,16 +135,13 @@ fn json_field_scaled_ms(cur: std.json.Cursor, key: str, unit_ms: u64) -> Option<
     }
     .None
 }
-
 fn parse_js_jit_str(raw: str) -> Option<bool> {
     let v = engine.ascii_lower(raw.trim())
     if v == "maglev" || v == "1" || v == "true" || v == "on" || v == "yes" { return .Some(true) }
     if v == "off" || v == "jitless" || v == "0" || v == "false" || v == "no" { return .Some(false) }
     .None
 }
-
 fn resolve_js_jit_from_config_and_env(cli_cfg: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    // Precedence: default (false / --jitless) < config file < env (BLOODX_JS_JIT / BLOODX_V8_JIT) < CLI
     let enabled = false
     let cfg_path = resolve_config_path(cli_cfg)
     if !cfg_path.is_empty() {
@@ -178,10 +165,7 @@ fn resolve_js_jit_from_config_and_env(cli_cfg: str) -> bool needs { std.sys.Env,
     if parse_js_jit_str(env_v) is .Some(b) { enabled = b }
     enabled
 }
-
 fn apply_freeze_policy_from_config_and_env(mut router: engine.RouterState, cli_cfg: str) needs { std.sys.Env, std.sys.Fs } {
-    // Precedence: defaults (auto_freeze=true, auto_freeze_after_tabs=6, auto_freeze_after_minutes=20)
-    //   < config file < env vars < CLI flags < runtime MCP set_tab_freeze_policy
     let af = true
     let after_tabs: u64 = engine.DEFAULT_AUTO_FREEZE_AFTER_TABS
     let after_mins: u64 = engine.DEFAULT_AUTO_FREEZE_AFTER_MINUTES
@@ -233,7 +217,6 @@ fn apply_freeze_policy_from_config_and_env(mut router: engine.RouterState, cli_c
     }
     engine.set_freeze_policy(mut router, af, after_tabs, after_mins, after_ms)
 }
-
 pub fn apply_cli_freeze_flags(mut s: BrowserSession, args: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     let cli_cfg = ""
     loop (i: u64 = 0) {
@@ -306,7 +289,6 @@ pub fn apply_cli_freeze_flags(mut s: BrowserSession, args: Vec<str>) needs { std
     }
     engine.set_freeze_policy(mut s.router, af, after_tabs, after_mins, after_ms)
 }
-
 pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     let (tz, offset) = resolve_effective_timezone()
     let cores = host_core_count()
@@ -316,7 +298,7 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
     }
     let honest_ua = match std.sys.Env.var("BLOODX_HONEST_UA") { .Some(v) => v.trim() == "1" || engine.ascii_lower(v.trim()) == "true", .None => false }
     if honest_ua {
-        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.73.0"
+        sealed.user_agent = "Mozilla/5.0 (X11; Linux x86_64) BloodX/0.80.0"
     }
     let router = engine.router_new(engine.EngineMode.Native)
     apply_freeze_policy_from_config_and_env(mut router, "")
@@ -404,19 +386,15 @@ pub fn session_new() -> BrowserSession needs { std.sys.Env, std.sys.Fs } {
         saved_scroll_y: 0,
     }
 }
-
 pub fn path_label(_tier: engine.ActiveTier) -> str {
     "native"
 }
-
 pub fn switch_result_json(s: BrowserSession) -> str {
     "{\"ok\":true,\"mode\":\"Native\",\"path\":\"native\",\"tier\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)}}"
 }
-
 pub fn goto_result_json(s: BrowserSession, report: engine.ChallengeReport, elapsed_ms: u64, thin_or_challenged: bool, status_note: str, ctx_id: str) -> str {
     "{\"ok\":true,\"url\":${json_quote(s.current_url)},\"title\":${json_quote(s.current_title)},\"text_len\":${std.text.show(s.current_text.len())},\"status\":${std.text.show(s.current_status)},\"elapsed_ms\":${std.text.show(elapsed_ms)},\"path\":\"native\",\"tier\":\"Native\",\"thin_or_challenged\":${if thin_or_challenged { "true" } else { "false" }},\"status_note\":${json_quote(status_note)},\"context_id\":${json_quote(ctx_id)},\"challenge\":${std.json.encode(report)}}"
 }
-
 pub fn normalize_nav_url(url: str) -> str {
     let t = url.trim()
     if t.starts_with("http://") || t.starts_with("https://") {
@@ -427,23 +405,18 @@ pub fn normalize_nav_url(url: str) -> str {
         engine.percent_encode_url_spaces("https://$t")
     }
 }
-
 fn cur_str(cur: std.json.Cursor, key: str) -> str {
     try { cur.field(key)?.as_str()? } catch { _ => "" }
 }
-
 fn cur_u64(cur: std.json.Cursor, key: str, default_val: u64) -> u64 {
     try { cur.field(key)?.as_u64()? } catch { _ => default_val }
 }
-
 fn cur_i64(cur: std.json.Cursor, key: str, default_val: i64) -> i64 {
     try { cur.field(key)?.as_i64()? } catch { _ => default_val }
 }
-
 fn tool_def(name: str, desc: str, props_json: str) -> str {
     "{\"name\":\"$name\",\"description\":\"$desc\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$props_json}}}"
 }
-
 pub fn mcp_tools_list_json() -> str {
     let tools: Vec<str> = [
         tool_def("goto", "Navigate natively with the pure-Blood BloodX engine", "\"url\":{\"type\":\"string\"}"),
@@ -533,15 +506,12 @@ pub fn mcp_tools_list_json() -> str {
     let joined = std.text.join(tools, ",")
     "{\"tools\":[$joined]}"
 }
-
 pub fn count_mcp_tools() -> u64 {
     83
 }
-
 fn err_json(code: str, detail: str) -> str {
     "{\"ok\":false,\"error\":${json_quote(code)},\"detail\":${json_quote(detail)}}"
 }
-
 pub fn normalize_tool_name(name: str) -> str {
     if name == "tree" { return "snapshot" }
     if name == "eval" { return "evaluate" }
@@ -553,7 +523,6 @@ pub fn normalize_tool_name(name: str) -> str {
     if name == "fast_page_data" { return "extract" }
     name.clone()
 }
-
 pub fn handle_mcp_frame(
     mut s: BrowserSession,
     frame: str,
@@ -566,9 +535,8 @@ pub fn handle_mcp_frame(
         _ => try { json_quote(cur.field("id")?.as_str()?) } catch { _ => "null" }
     }
     if method.starts_with("notifications/") { return "" }
-
     if method == "initialize" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.73.0\"}}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodx\",\"version\":\"0.80.0\"}}}"
     }
     if method == "ping" {
         return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
@@ -603,15 +571,12 @@ pub fn handle_mcp_frame(
     }
     "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"method_not_found\"}}"
 }
-
 pub fn run_mcp_stdio() needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
     run_mcp_stdio_with_args([])?
 }
-
 pub fn run_mcp_stdio_with_args(cli_args: Vec<str>) needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, v8.Rt, v8bridge.LibcMem } fails { std.sys.IoError } {
     let s = session_new()
     apply_cli_freeze_flags(mut s, cli_args)
-
     let pending = std.bytes.Bytes.new()
     let chunk = std.bytes.Bytes.with_capacity(4096)
     loop () {
@@ -627,7 +592,6 @@ pub fn run_mcp_stdio_with_args(cli_args: Vec<str>) needs { http.Client, std.sys.
             pending.clear()
             pending.push_str(rest)
             if frame.is_empty() { continue }
-
             let reply = handle_mcp_frame(mut s, frame)
             if !reply.is_empty() {
                 let out_line = "$reply\n"

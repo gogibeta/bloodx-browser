@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.57.0 proven-cause regression suite (zero BLOODX_* env vars)."""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import json
 import os
 import re
@@ -175,7 +175,7 @@ def test_doctor_v057():
     r = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=clean_env(), timeout=10)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
-    assert d["ok"] is True and d["version"] == "0.73.0" and d["mcp_tools"] == 83, d
+    assert d["ok"] is True and d["version"] == _V and d["mcp_tools"] == 83, d
     assert d["auto_freeze"] is True and d["auto_freeze_after_tabs"] == 6 and d["auto_freeze_after_minutes"] == 20, d
     print("PASS test_doctor_v057")
 

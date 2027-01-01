@@ -1,9 +1,4 @@
 namespace engine
-
-// BloodX Native RFC 6265-style Cookie Jar (pure Blood, caps: []).
-// Supports Set-Cookie ingestion, domain/path matching, Cookie header synthesis,
-// upsert/clear, and JSON serialization for profile & file persistence.
-
 @derive(Eq, Show, std.Json)
 pub struct JarCookie {
     pub name: str,
@@ -16,21 +11,17 @@ pub struct JarCookie {
     pub same_site: str,
     pub persistent: bool,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct CookieJar {
     pub cookies: Vec<JarCookie>,
 }
-
 pub fn cookie_jar_new() -> CookieJar {
     CookieJar { cookies: Vec.new<JarCookie>() }
 }
-
 fn normalize_domain(d: str) -> str {
     let low = ascii_lower(d.trim())
     if low.starts_with(".") { low[1..low.len()].clone() } else { low }
 }
-
 fn domain_matches(cookie_domain: str, req_host: str, host_only: bool) -> bool {
     let cd = normalize_domain(cookie_domain)
     let rh = normalize_domain(req_host)
@@ -39,7 +30,6 @@ fn domain_matches(cookie_domain: str, req_host: str, host_only: bool) -> bool {
     if host_only { return false }
     rh.ends_with(".$cd")
 }
-
 pub fn jar_delete_cookie(mut jar: CookieJar, name: str, domain: str, path: str) {
     let n = name.trim()
     let d = normalize_domain(domain)
@@ -54,7 +44,6 @@ pub fn jar_delete_cookie(mut jar: CookieJar, name: str, domain: str, path: str) 
     }
     jar.cookies = kept
 }
-
 fn path_matches(cookie_path: str, req_path: str) -> bool {
     if cookie_path.is_empty() || cookie_path == "/" { return true }
     let q = try { req_path.find("?")? } catch { _ => req_path.len() }
@@ -66,7 +55,6 @@ fn path_matches(cookie_path: str, req_path: str) -> bool {
     if cookie_path.ends_with("/") { return true }
     clean.len() > cookie_path.len() && clean.byte(cookie_path.len()) == 47
 }
-
 pub fn jar_set_cookie_ex(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str, persistent: bool) {
     let n = name.trim()
     if n.is_empty() { return }
@@ -100,15 +88,12 @@ pub fn jar_set_cookie_ex(mut jar: CookieJar, name: str, value: str, domain: str,
         persistent: persistent,
     })
 }
-
 pub fn jar_set_cookie_full(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool, host_only: bool, same_site: str) {
     jar_set_cookie_ex(mut jar, name, value, domain, path, secure, http_only, host_only, same_site, true)
 }
-
 pub fn jar_set_cookie(mut jar: CookieJar, name: str, value: str, domain: str, path: str, secure: bool, http_only: bool) {
     jar_set_cookie_full(mut jar, name, value, domain, path, secure, http_only, false, "Lax")
 }
-
 pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str) {
     let parts = header_val.split(";")
     if parts.is_empty() { return }
@@ -144,7 +129,6 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
             let ma = try { std.num.parse_i64(attr[8..attr.len()].trim())? } catch { _ => 1 }
             if ma <= 0 { expired = true } else { persistent = true }
         } else if low.starts_with("expires=") {
-            // RFC 6265 §5.1.1: scan for 4-digit year in Expires date string
             let yr: i64 = 0
             let run: u64 = 0
             let acc: i64 = 0
@@ -181,9 +165,7 @@ pub fn jar_ingest_set_cookie(mut jar: CookieJar, header_val: str, req_host: str)
     }
     jar_set_cookie_ex(mut jar, name, value, domain, path, secure, http_only, host_only, same_site, persistent)
 }
-
 pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
-    // RFC 6265 §5.4 Step 2: longer path first
     let matched: Vec<JarCookie> = []
     loop (i: u64 = 0) {
         if i >= jar.cookies.len() { break }
@@ -193,7 +175,6 @@ pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https:
         }
         continue(i + 1)
     }
-    // Insertion sort descending by path length (stable for equal path lengths)
     loop (si: u64 = 1) {
         if si >= matched.len() { break }
         let key = matched[si].clone()
@@ -214,9 +195,6 @@ pub fn jar_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https:
     }
     std.text.join(pairs, "; ")
 }
-
-
-// Document.cookie view: excludes HttpOnly cookies per RFC 6265 §5.4.
 pub fn jar_document_cookie_header(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
     let pairs: Vec<str> = []
     loop (i: u64 = 0) {
@@ -229,8 +207,6 @@ pub fn jar_document_cookie_header(jar: CookieJar, req_host: str, req_path: str, 
     }
     std.text.join(pairs, "; ")
 }
-
-// Redacted cookie names list for network trace logs (never logs cookie values).
 pub fn jar_cookie_names_redacted(jar: CookieJar, req_host: str, req_path: str, is_https: bool) -> str {
     let names: Vec<str> = []
     loop (i: u64 = 0) {
@@ -243,7 +219,6 @@ pub fn jar_cookie_names_redacted(jar: CookieJar, req_host: str, req_path: str, i
     }
     std.text.join(names, ",")
 }
-
 pub fn jar_set_cookie_names_redacted(raw_headers: Vec<str>) -> str {
     let names: Vec<str> = []
     loop (i: u64 = 0) {
@@ -260,16 +235,12 @@ pub fn jar_set_cookie_names_redacted(raw_headers: Vec<str>) -> str {
     }
     std.text.join(names, ",")
 }
-
 pub fn jar_clear(mut jar: CookieJar) {
     jar.cookies = Vec.new<JarCookie>()
 }
-
 pub fn jar_to_json(jar: CookieJar) -> str {
     std.json.encode(jar.cookies)
 }
-
-// RFC 6265 §5.3: persist only cookies with Max-Age > 0 or future Expires across process restarts.
 pub fn jar_has_persistent(jar: CookieJar) -> bool {
     loop (i: u64 = 0) {
         if i >= jar.cookies.len() { break }
@@ -278,7 +249,6 @@ pub fn jar_has_persistent(jar: CookieJar) -> bool {
     }
     false
 }
-
 pub fn jar_persistent_to_json(jar: CookieJar) -> str {
     let kept: Vec<JarCookie> = []
     loop (i: u64 = 0) {
@@ -290,7 +260,6 @@ pub fn jar_persistent_to_json(jar: CookieJar) -> str {
     }
     std.json.encode(kept)
 }
-
 pub fn jar_from_json(raw: str) -> CookieJar {
     let jar = cookie_jar_new()
     let cur = std.json.Cursor.new(std.bytes.of_str(raw))
@@ -314,7 +283,6 @@ pub fn jar_from_json(raw: str) -> CookieJar {
     }
     jar
 }
-
 test "native cookie jar ingests Set-Cookie, matches domain/path, and round-trips JSON" {
     let jar = cookie_jar_new()
     jar_ingest_set_cookie(mut jar, "sid=abc123; Path=/; Domain=.example.com; Secure; HttpOnly", "www.example.com")
@@ -330,7 +298,6 @@ test "native cookie jar ingests Set-Cookie, matches domain/path, and round-trips
     let jar2 = jar_from_json(encoded)
     assert jar2.cookies.len() == 2
 }
-
 test "RFC 6265 HttpOnly hidden from document.cookie, path boundary, cross-origin domain rejected, max-age=0 expires" {
     let jar = cookie_jar_new()
     jar_ingest_set_cookie(mut jar, "NID=secret_http; Path=/; Domain=.google.com; Secure; HttpOnly", "www.google.com")
@@ -343,16 +310,13 @@ test "RFC 6265 HttpOnly hidden from document.cookie, path boundary, cross-origin
     let doc_hdr = jar_document_cookie_header(jar, "www.google.com", "/search", true)
     assert !doc_hdr.contains("NID=")
     assert doc_hdr.contains("SG_SS=signed_js")
-    // Path boundary: /search must NOT match /searchbar
     let bad_path = jar_cookie_header(jar, "www.google.com", "/searchbar", true)
     assert bad_path.contains("NID=")
     assert !bad_path.contains("SG_SS=")
-    // RFC 6265 §5.1.4: query string stripped before path boundary check (/search?q=... matches Path=/search)
     let q_path = jar_cookie_header(jar, "www.google.com", "/search?q=rust&sei=abc", true)
     assert q_path.contains("NID=secret_http")
     assert q_path.contains("SG_SS=signed_js")
     assert jar_document_cookie_header(jar, "www.google.com", "/search?q=rust", true).contains("SG_SS=signed_js")
-    // Max-Age=0 deletes cookie
     jar_ingest_set_cookie(mut jar, "SG_SS=gone; Path=/search; Domain=.google.com; Max-Age=0", "www.google.com")
     assert jar.cookies.len() == 1
 }

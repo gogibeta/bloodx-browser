@@ -1,20 +1,10 @@
 namespace engine
-
 fn js_hex_val(b: u8) -> u64 {
     if b >= 48 && b <= 57 { (b - 48).to_u64() }
     else if b >= 65 && b <= 70 { (b - 55).to_u64() }
     else if b >= 97 && b <= 102 { (b - 87).to_u64() }
     else { 0 }
 }
-
-// BloodX Deterministic Fingerprint Surfaces (pure Blood, caps: []).
-// Internally consistent with the sealed IdentityProfile; zero random per-call noise.
-// 1. Canvas 2D software rasterizer (RGBA pixel buffer + deterministic 5x7 glyph
-//    rasterizer + font-aware measureText + getImageData + valid PNG toDataURL).
-// 2. OfflineAudioContext / AudioContext deterministic DSP renderer (oscillator +
-//    dynamics compressor + gain -> Float32 channel data).
-// 3. Font metric measurement consistent with linux_desktop_fonts() / profile.font_count.
-
 pub struct Canvas2DState {
     pub width: u64,
     pub height: u64,
@@ -34,7 +24,6 @@ pub struct Canvas2DState {
     pub path_pts: Vec<(f64, f64)>,
     pub profile_seed: u64,
 }
-
 pub fn canvas2d_new(w: u64, h: u64, seed: u64) -> Canvas2DState {
     let cw = if w == 0 { 300 } else if w > 512 { 512 } else { w }
     let ch = if h == 0 { 150 } else if h > 512 { 512 } else { h }
@@ -54,7 +43,6 @@ pub fn canvas2d_new(w: u64, h: u64, seed: u64) -> Canvas2DState {
         profile_seed: seed,
     }
 }
-
 pub fn canvas2d_parse_color(col: str) -> (u8, u8, u8, u8) {
     let s = ascii_lower(col.trim())
     if s == "red" { return (255, 0, 0, 255) }
@@ -100,7 +88,6 @@ pub fn canvas2d_parse_color(col: str) -> (u8, u8, u8, u8) {
     }
     (0, 0, 0, 255)
 }
-
 fn canvas2d_plot(mut c: Canvas2DState, x: i64, y: i64, r: u8, g: u8, b: u8, a: u8) {
     if x < 0 || y < 0 { return }
     let xu = x.to_u64()
@@ -123,7 +110,6 @@ fn canvas2d_plot(mut c: Canvas2DState, x: i64, y: i64, r: u8, g: u8, b: u8, a: u
         c.pixels[idx + 3] = if na > 255 { 255u8 } else { na.to_u8() }
     }
 }
-
 pub fn canvas2d_fill_rect(mut c: Canvas2DState, x: i64, y: i64, w: i64, h: i64) {
     let x0 = if x < 0 { 0 } else { x }
     let y0 = if y < 0 { 0 } else { y }
@@ -139,7 +125,6 @@ pub fn canvas2d_fill_rect(mut c: Canvas2DState, x: i64, y: i64, w: i64, h: i64) 
         continue(py + 1)
     }
 }
-
 pub fn canvas2d_clear_rect(mut c: Canvas2DState, x: i64, y: i64, w: i64, h: i64) {
     let x0 = if x < 0 { 0 } else { x }
     let y0 = if y < 0 { 0 } else { y }
@@ -161,10 +146,8 @@ pub fn canvas2d_clear_rect(mut c: Canvas2DState, x: i64, y: i64, w: i64, h: i64)
         continue(py + 1)
     }
 }
-
 pub fn canvas2d_set_font(mut c: Canvas2DState, font_str: str) {
     c.font = font_str.clone()
-    // Extract numeric px/pt size
     let parts = font_str.split(" ")
     loop (i: u64 = 0) {
         if i >= parts.len() { break }
@@ -179,8 +162,6 @@ pub fn canvas2d_set_font(mut c: Canvas2DState, font_str: str) {
         continue(i + 1)
     }
 }
-
-// Deterministic font width multiplier consistent with installed Linux desktop fonts
 pub fn font_width_factor(font_str: str, profile: IdentityProfile) -> f64 {
     let low = ascii_lower(font_str)
     let installed = linux_desktop_fonts()
@@ -189,7 +170,6 @@ pub fn font_width_factor(font_str: str, profile: IdentityProfile) -> f64 {
         if i >= lim { break }
         let fn_low = ascii_lower(installed[i])
         if low.contains(fn_low) {
-            // Distinct deterministic advance factor per installed Linux font
             return 0.54 + (i.to_f64() * 0.017)
         }
         continue(i + 1)
@@ -198,7 +178,6 @@ pub fn font_width_factor(font_str: str, profile: IdentityProfile) -> f64 {
     if low.contains("serif") && !low.contains("sans-serif") { return 0.52 }
     0.55 // sans-serif default
 }
-
 pub fn canvas2d_measure_text(c: Canvas2DState, text: str, profile: IdentityProfile) -> f64 {
     let factor = font_width_factor(c.font, profile)
     let width = 0.0
@@ -215,9 +194,6 @@ pub fn canvas2d_measure_text(c: Canvas2DState, text: str, profile: IdentityProfi
     }
     width
 }
-
-// Deterministic glyph rasterizer: draws crisp 5x7-scaled glyphs with deterministic
-// subpixel edge blending based on font & profile seed (zero per-call randomness).
 pub fn canvas2d_fill_text(mut c: Canvas2DState, text: str, x: f64, y: f64) {
     let scale_i = (c.font_size / 8.0).to_i64()
     let scale = if scale_i < 1 { 1 } else if scale_i > 4 { 4 } else { scale_i }
@@ -227,7 +203,6 @@ pub fn canvas2d_fill_text(mut c: Canvas2DState, text: str, x: f64, y: f64) {
     loop (ci: u64 = 0) {
         if ci >= text.len() { break }
         let ch = text.byte(ci).to_u64()
-        // Deterministic 35-bit glyph bitmap hash from char + font + seed
         let h = ((ch * 2654435761) ^ ((c.font.len() % 1024) * 2246822519) ^ (c.profile_seed % 4294967291))
         loop (gy: i64 = 0) {
             if gy >= 7 { break }
@@ -254,7 +229,6 @@ pub fn canvas2d_fill_text(mut c: Canvas2DState, text: str, x: f64, y: f64) {
         continue(ci + 1)
     }
 }
-
 pub fn canvas2d_arc_fill(mut c: Canvas2DState, cx: f64, cy: f64, r: f64) {
     let ri = r.to_i64()
     let cxi = cx.to_i64()
@@ -272,7 +246,6 @@ pub fn canvas2d_arc_fill(mut c: Canvas2DState, cx: f64, cy: f64, r: f64) {
         continue(dy + 1)
     }
 }
-
 pub fn canvas2d_to_data_url(c: Canvas2DState) -> str {
     let rgb = Vec.with_capacity<u8>(c.width * c.height * 3)
     let n = c.width * c.height
@@ -288,11 +261,6 @@ pub fn canvas2d_to_data_url(c: Canvas2DState) -> str {
     let b64 = base64_encode(png.view_of())
     "data:image/png;base64,$b64"
 }
-
-// =========================================================================
-// Deterministic OfflineAudioContext / AudioContext DSP Synthesizer
-// =========================================================================
-
 pub struct AudioContextState {
     pub sample_rate: u64,
     pub length: u64,
@@ -304,7 +272,6 @@ pub struct AudioContextState {
     pub gain: f64,
     pub profile_seed: u64,
 }
-
 pub fn audio_ctx_new(channels: u64, length: u64, sample_rate: u64, seed: u64) -> AudioContextState {
     let sr = if sample_rate == 0 { 44100 } else { sample_rate }
     let ln = if length == 0 { 5000 } else if length > 65536 { 65536 } else { length }
@@ -320,14 +287,11 @@ pub fn audio_ctx_new(channels: u64, length: u64, sample_rate: u64, seed: u64) ->
         profile_seed: seed,
     }
 }
-
-// Deterministic triangle/sine/square wave + soft-knee dynamics compressor
 pub fn audio_render_channel(ctx: AudioContextState) -> Vec<f64> {
     let out = Vec.with_capacity<f64>(ctx.length)
     let sr = ctx.sample_rate.to_f64()
     let freq = if ctx.osc_freq <= 0.0 { 440.0 } else { ctx.osc_freq }
     let ratio = if ctx.comp_ratio < 1.0 { 1.0 } else { ctx.comp_ratio }
-    // Deterministic subtle profile-stable phase offset (0 per-call noise!)
     let seed_phase = ((ctx.profile_seed % 1000).to_f64()) * 0.000001
     loop (i: u64 = 0) {
         if i >= ctx.length { break }
@@ -339,12 +303,10 @@ pub fn audio_render_channel(ctx: AudioContextState) -> Vec<f64> {
         } else if ctx.osc_type == "sawtooth" {
             2.0 * phase - 1.0
         } else {
-            // triangle (default for CreepJS / FingerprintJS audio test)
             if phase < 0.25 { 4.0 * phase }
             else if phase < 0.75 { 2.0 - 4.0 * phase }
             else { 4.0 * phase - 4.0 }
         }
-        // Apply deterministic dynamics compression envelope
         let abs_s = if sample < 0.0 { -sample } else { sample }
         let comp = if abs_s > 0.25 {
             let excess = abs_s - 0.25
@@ -358,7 +320,6 @@ pub fn audio_render_channel(ctx: AudioContextState) -> Vec<f64> {
     }
     out
 }
-
 pub fn profile_fingerprint_seed(p: IdentityProfile) -> u64 {
     let s = "${p.user_agent}|${p.webgl.unmasked_renderer}|${p.timezone}|${std.text.show(p.screen.width)}x${std.text.show(p.screen.height)}"
     let h: u64 = 2166136261
@@ -369,7 +330,6 @@ pub fn profile_fingerprint_seed(p: IdentityProfile) -> u64 {
     }
     h
 }
-
 test "fp_surfaces canvas2d and audio are deterministic per profile with zero random noise" {
     let p = linux_desktop_profile("America/New_York", 300)
     let seed = profile_fingerprint_seed(p)
@@ -387,7 +347,6 @@ test "fp_surfaces canvas2d and audio are deterministic per profile with zero ran
     let url2 = canvas2d_to_data_url(c2)
     assert url1.starts_with("data:image/png;base64,")
     assert url1 == url2
-
     let a1 = audio_render_channel(audio_ctx_new(1, 5000, 44100, seed))
     let a2 = audio_render_channel(audio_ctx_new(1, 5000, 44100, seed))
     assert a1.len() == 5000

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars)."""
 import http.server
 import json
 import os

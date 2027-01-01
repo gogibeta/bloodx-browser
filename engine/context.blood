@@ -1,14 +1,4 @@
 namespace engine
-
-// BloodX engine isolated BrowserContext manager (pure Blood, caps: []).
-// Sustained-load RAM discipline:
-//   - Bounded ring buffers: history <= 32, network_log <= 64, console_logs <= 64
-//   - Context backpressure: <= 16 active contexts (recycles oldest background)
-//   - Background compaction: clears cached raw_html/scripts on inactive tabs
-//   - Stored raw_html capped at 128 KB; script buffers released after run
-// JS execution is handled by the single v8bridge (v8-blood --jitless) engine
-// in controller/native.blood — zero duplicate legacy JS VMs.
-
 @derive(std.Json)
 pub struct CookieEntry {
     pub name: str,
@@ -16,7 +6,6 @@ pub struct CookieEntry {
     pub domain: str,
     pub path: str,
 }
-
 @derive(std.Json)
 pub struct NetworkEntry {
     pub request_id: str,
@@ -25,7 +14,6 @@ pub struct NetworkEntry {
     pub content_type: str,
     pub body_len: u64,
 }
-
 pub struct BrowserContext {
     pub context_id: str,
     pub target_id: str,
@@ -48,7 +36,6 @@ pub struct BrowserContext {
     pub mouse_y: i64,
     pub nav_count: u64,
 }
-
 pub struct BrowserEngine {
     pub mode: EngineMode,
     pub active_tier: ActiveTier,
@@ -60,7 +47,6 @@ pub struct BrowserEngine {
     pub compacted_count: u64,
     pub total_navigations: u64,
 }
-
 pub fn engine_new(profile: IdentityProfile) -> BrowserEngine {
     let eng = BrowserEngine {
         mode: EngineMode.Native,
@@ -76,8 +62,6 @@ pub fn engine_new(profile: IdentityProfile) -> BrowserEngine {
     let _ = create_isolated_context(mut eng, "about:blank")
     eng
 }
-
-// Compacts inactive background contexts to keep RSS/PSS flat under heavy multi-tab load.
 pub fn compact_background_contexts(mut eng: BrowserEngine) {
     loop (i: u64 = 0) {
         if i >= eng.contexts.len() { break }
@@ -90,9 +74,7 @@ pub fn compact_background_contexts(mut eng: BrowserEngine) {
         continue(i + 1)
     }
 }
-
 pub const MAX_RESIDENT_CONTEXTS: u64 = 6
-
 pub fn has_context_id(eng: BrowserEngine, cid: str) -> bool {
     if cid.is_empty() { return false }
     loop (i: u64 = 0) {
@@ -102,12 +84,10 @@ pub fn has_context_id(eng: BrowserEngine, cid: str) -> bool {
     }
     false
 }
-
 pub fn active_context_id(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     eng.contexts[eng.active_idx].context_id.clone()
 }
-
 pub fn select_context_by_id(mut eng: BrowserEngine, cid: str) -> bool {
     if cid.is_empty() { return false }
     loop (i: u64 = 0) {
@@ -120,17 +100,14 @@ pub fn select_context_by_id(mut eng: BrowserEngine, cid: str) -> bool {
     }
     false
 }
-
 pub fn context_document_url(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     eng.contexts[eng.active_idx].doc.url.clone()
 }
-
 pub fn context_raw_html(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     eng.contexts[eng.active_idx].doc.raw_html.clone()
 }
-
 pub fn context_scroll_y_by_id(eng: BrowserEngine, cid: str) -> i64 {
     loop (i: u64 = 0) {
         if i >= eng.contexts.len() { break }
@@ -139,7 +116,6 @@ pub fn context_scroll_y_by_id(eng: BrowserEngine, cid: str) -> i64 {
     }
     0
 }
-
 pub fn context_history_by_id(eng: BrowserEngine, cid: str) -> Vec<str> {
     loop (i: u64 = 0) {
         if i >= eng.contexts.len() { break }
@@ -148,18 +124,15 @@ pub fn context_history_by_id(eng: BrowserEngine, cid: str) -> Vec<str> {
     }
     []
 }
-
 pub fn context_set_scroll_y(mut eng: BrowserEngine, y: i64) {
     if eng.contexts.is_empty() { return }
     eng.contexts[eng.active_idx].scroll_y = if y < 0 { 0 } else { y }
 }
-
 pub fn context_set_history(mut eng: BrowserEngine, h: Vec<str>) {
     if eng.contexts.is_empty() || h.is_empty() { return }
     eng.contexts[eng.active_idx].history = h.clone()
     eng.contexts[eng.active_idx].history_idx = eng.contexts[eng.active_idx].history.len() - 1
 }
-
 pub fn context_form_state_json_by_id(eng: BrowserEngine, cid: str) -> str {
     let cidx: i64 = -1
     loop (i: u64 = 0) {
@@ -194,7 +167,6 @@ pub fn context_form_state_json_by_id(eng: BrowserEngine, cid: str) -> str {
     if items.is_empty() { return "" }
     "[${std.text.join(items, ",")}]"
 }
-
 pub fn create_isolated_context_bounded(mut eng: BrowserEngine, initial_url: str, max_resident: u64) -> str {
     if max_resident > 0 && eng.contexts.len() >= max_resident {
         let evict_idx: u64 = if eng.active_idx == 0 { 1 } else { 0 }
@@ -203,11 +175,9 @@ pub fn create_isolated_context_bounded(mut eng: BrowserEngine, initial_url: str,
     }
     create_isolated_context_raw(mut eng, initial_url)
 }
-
 pub fn create_isolated_context(mut eng: BrowserEngine, initial_url: str) -> str {
     create_isolated_context_bounded(mut eng, initial_url, MAX_RESIDENT_CONTEXTS)
 }
-
 pub fn create_isolated_context_raw(mut eng: BrowserEngine, initial_url: str) -> str {
     let seq = eng.next_seq
     eng.next_seq += 1
@@ -241,7 +211,6 @@ pub fn create_isolated_context_raw(mut eng: BrowserEngine, initial_url: str) -> 
     compact_background_contexts(mut eng)
     cid
 }
-
 pub fn dispose_context(mut eng: BrowserEngine, cid: str) -> bool {
     let found: i64 = -1
     loop (i: u64 = 0) {
@@ -271,9 +240,6 @@ pub fn dispose_context(mut eng: BrowserEngine, cid: str) -> bool {
     }
     true
 }
-
-// Phase 1 of navigation: parse HTML into DOM and return ordered <script> tags
-// so controller can execute them in v8bridge (v8-blood --jitless).
 pub fn context_parse_html(mut eng: BrowserEngine, url: str, raw_html: str) -> Vec<DomScript> {
     if eng.contexts.is_empty() {
         let _ = create_isolated_context(mut eng, url)
@@ -285,8 +251,6 @@ pub fn context_parse_html(mut eng: BrowserEngine, url: str, raw_html: str) -> Ve
     eng.contexts[idx].scripts_executed = 0
     tags
 }
-
-// Finalize page load: trim buffers, classify page, record history/network_log.
 pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
     if eng.contexts.is_empty() {
         let _ = create_isolated_context(mut eng, url)
@@ -303,18 +267,15 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
     }
     let text = document_text(eng.contexts[idx].doc)
     let rep = classify_page(url, status, eng.contexts[idx].doc.title, text, raw_html)
-
     if eng.contexts[idx].doc.raw_html.len() > 131072 {
         let cut = eng.contexts[idx].doc.raw_html.floor_char_boundary(131072)
         eng.contexts[idx].doc.raw_html = eng.contexts[idx].doc.raw_html[0..cut].clone()
     }
     eng.contexts[idx].doc.scripts = []
     eng.contexts[idx].doc.script_tags = []
-
     eng.contexts[idx].last_challenge = rep.clone()
     eng.contexts[idx].nav_count += 1
     eng.total_navigations += 1
-
     eng.contexts[idx].history.push(url.clone())
     if eng.contexts[idx].history.len() > 32 {
         let trimmed_h: Vec<str> = []
@@ -326,7 +287,6 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
         eng.contexts[idx].history = trimmed_h
     }
     eng.contexts[idx].history_idx = eng.contexts[idx].history.len() - 1
-
     let req_id = "BX-REQ-${std.text.show(eng.total_navigations)}"
     eng.contexts[idx].network_log.push(NetworkEntry {
         request_id: req_id,
@@ -346,22 +306,18 @@ pub fn context_finish_load(mut eng: BrowserEngine, url: str, status: u64, conten
     }
     rep
 }
-
 pub fn context_load_html(mut eng: BrowserEngine, url: str, status: u64, content_type: str, raw_html: str) -> ChallengeReport {
     let _tags = context_parse_html(mut eng, url, raw_html)
     context_finish_load(mut eng, url, status, content_type, raw_html)
 }
-
 pub fn context_document_text(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     document_text(eng.contexts[eng.active_idx].doc.clone())
 }
-
 pub fn context_document_title(eng: BrowserEngine) -> str {
     if eng.contexts.is_empty() { return "" }
     eng.contexts[eng.active_idx].doc.title.clone()
 }
-
 pub fn context_set_cookie(mut eng: BrowserEngine, name: str, value: str, domain: str) {
     if eng.contexts.is_empty() { return }
     let idx = eng.active_idx
@@ -384,36 +340,30 @@ pub fn context_set_cookie(mut eng: BrowserEngine, name: str, value: str, domain:
     }
     eng.contexts[idx].cookies.push(CookieEntry { name: name.clone(), value: value.clone(), domain: domain.clone(), path: "/" })
 }
-
 pub fn context_push_console_log(mut eng: BrowserEngine, msg: str) {
     if eng.contexts.is_empty() || msg.is_empty() { return }
     let idx = eng.active_idx
     if eng.contexts[idx].console_logs.len() >= 64 { return }
     eng.contexts[idx].console_logs.push(msg.clone())
 }
-
 pub fn context_push_dialog(mut eng: BrowserEngine, msg: str) {
     if eng.contexts.is_empty() || msg.is_empty() { return }
     let idx = eng.active_idx
     if eng.contexts[idx].dialogs.len() >= 32 { return }
     eng.contexts[idx].dialogs.push(msg.clone())
 }
-
 pub fn context_add_scripts_executed(mut eng: BrowserEngine, n: u64) {
     if eng.contexts.is_empty() { return }
     eng.contexts[eng.active_idx].scripts_executed += n
 }
-
 pub fn context_console_logs(eng: BrowserEngine) -> Vec<str> {
     if eng.contexts.is_empty() { return [] }
     eng.contexts[eng.active_idx].console_logs.clone()
 }
-
 pub fn context_dialogs(eng: BrowserEngine) -> Vec<str> {
     if eng.contexts.is_empty() { return [] }
     eng.contexts[eng.active_idx].dialogs.clone()
 }
-
 pub fn context_clear_devtools(mut eng: BrowserEngine) {
     if eng.contexts.is_empty() { return }
     let idx = eng.active_idx
@@ -421,7 +371,6 @@ pub fn context_clear_devtools(mut eng: BrowserEngine) {
     eng.contexts[idx].dialogs = []
     eng.contexts[idx].network_log = []
 }
-
 pub fn context_scroll_by(mut eng: BrowserEngine, dy: i64) -> i64 {
     if eng.contexts.is_empty() { return 0 }
     let idx = eng.active_idx
@@ -429,12 +378,10 @@ pub fn context_scroll_by(mut eng: BrowserEngine, dy: i64) -> i64 {
     if eng.contexts[idx].scroll_y < 0 { eng.contexts[idx].scroll_y = 0 }
     eng.contexts[idx].scroll_y
 }
-
 pub fn context_set_cookie_str(mut eng: BrowserEngine, cookie_hdr: str) {
     if eng.contexts.is_empty() { return }
     eng.contexts[eng.active_idx].cookie_str = cookie_hdr.clone()
 }
-
 pub fn context_record_network(mut eng: BrowserEngine, url: str, status: u64, content_type: str, body_len: u64) {
     if eng.contexts.is_empty() { return }
     let idx = eng.active_idx
@@ -451,13 +398,10 @@ pub fn context_record_network(mut eng: BrowserEngine, url: str, status: u64, con
         body_len: body_len,
     })
 }
-
 pub fn context_network_log(eng: BrowserEngine) -> Vec<NetworkEntry> {
     if eng.contexts.is_empty() { return [] }
     eng.contexts[eng.active_idx].network_log.clone()
 }
-
-// Finds a DOM node by @N, [eN], eN, #id, or tag name (piercing #shadow and iframe children).
 fn find_node_by_selector(doc: DomDocument, raw_sel: str) -> Option<u64> {
     let s = raw_sel.trim()
     if s.starts_with("@") {
@@ -483,7 +427,6 @@ fn find_node_by_selector(doc: DomDocument, raw_sel: str) -> Option<u64> {
     }
     .None
 }
-
 pub fn context_fill_selector(mut eng: BrowserEngine, sel: str, val: str) -> bool {
     if eng.contexts.is_empty() { return false }
     let idx = eng.active_idx
@@ -493,7 +436,6 @@ pub fn context_fill_selector(mut eng: BrowserEngine, sel: str, val: str) -> bool
     }
     false
 }
-
 pub fn context_check_selector(mut eng: BrowserEngine, sel: str) -> (bool, bool) {
     if eng.contexts.is_empty() { return (false, false) }
     let idx = eng.active_idx
@@ -504,7 +446,6 @@ pub fn context_check_selector(mut eng: BrowserEngine, sel: str) -> (bool, bool) 
     }
     (false, false)
 }
-
 pub fn context_click_selector(mut eng: BrowserEngine, sel: str) -> (bool, str) {
     if eng.contexts.is_empty() { return (false, "") }
     let idx = eng.active_idx
@@ -521,27 +462,22 @@ pub fn context_click_selector(mut eng: BrowserEngine, sel: str) -> (bool, str) {
     }
     (false, "")
 }
-
 pub fn context_dom_nodes_count(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
     eng.contexts[eng.active_idx].doc.nodes.len()
 }
-
 pub fn context_scripts_executed(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
     eng.contexts[eng.active_idx].scripts_executed
 }
-
 pub fn context_webgl(eng: BrowserEngine) -> WebGlContext {
     if eng.contexts.is_empty() { return webgl_new(1, 1, "webgl2") }
     eng.contexts[eng.active_idx].webgl.clone()
 }
-
 pub fn context_webgl_draws(eng: BrowserEngine) -> u64 {
     if eng.contexts.is_empty() { return 0 }
     eng.contexts[eng.active_idx].webgl.draw_calls
 }
-
 test "isolated contexts enforce backpressure <=16, bounded ring buffers, and zero cookie leaks" {
     let p = seal_identity(linux_desktop_profile("America/Los_Angeles", 480))?
     let eng = engine_new(p)

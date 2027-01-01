@@ -1,19 +1,8 @@
 namespace engine
-
-// BloodX engine DOM: HTML parser into a node arena, CSS selector matcher,
-// compact AX snapshot ([@N]/[eN] stable refs), Google SERP verifier, and
-// fast table extractor. Pure Blood (caps: []) using first-party pkg/html
-// entity decoding. Cherry-picked from the Gemini v0.4 build and adapted to
-// local naming: dom_compact_snapshot (snapshot.blood keeps compact_snapshot
-// for YAML compaction) and no duplicate wildcard_match (router.blood owns
-// it). Wired via context_load_html on native navigate; snapshot.blood
-// extractors remain the controller's page model.
-
 pub struct DomAttr {
     pub name: str,
     pub value: str,
 }
-
 pub struct DomScript {
     pub src: str,
     pub code: str,
@@ -21,7 +10,6 @@ pub struct DomScript {
     pub is_defer: bool,
     pub script_type: str,
 }
-
 pub struct DomNode {
     pub id: u64,
     pub parent: i64,
@@ -33,7 +21,6 @@ pub struct DomNode {
     pub checked: bool,
     pub value: str,
 }
-
 pub struct DomDocument {
     pub url: str,
     pub title: str,
@@ -44,13 +31,11 @@ pub struct DomDocument {
     pub script_tags: Vec<DomScript>,
     pub ready_state: str,
 }
-
 pub struct SerpResult {
     pub title: str,
     pub url: str,
     pub is_ad: bool,
 }
-
 pub fn dom_empty(url: str) -> DomDocument {
     DomDocument {
         url: url.clone(),
@@ -63,21 +48,17 @@ pub fn dom_empty(url: str) -> DomDocument {
         ready_state: "complete",
     }
 }
-
 fn is_space(b: u8) -> bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
-
 fn is_void_tag(t: str) -> bool {
     t == "br" || t == "hr" || t == "img" || t == "input" || t == "meta" || t == "link"
         || t == "area" || t == "base" || t == "col" || t == "embed" || t == "param"
         || t == "source" || t == "track" || t == "wbr"
 }
-
 fn is_interactive_tag(t: str) -> bool {
     t == "a" || t == "button" || t == "input" || t == "select" || t == "textarea"
 }
-
 fn parse_attrs(raw: str) -> Vec<DomAttr> {
     let out: Vec<DomAttr> = []
     let n = raw.len()
@@ -112,7 +93,6 @@ fn parse_attrs(raw: str) -> Vec<DomAttr> {
     }
     out
 }
-
 pub fn node_attr(node: DomNode, name: str) -> str {
     let target = name.lower()
     loop (i: u64 = 0) {
@@ -124,8 +104,6 @@ pub fn node_attr(node: DomNode, name: str) -> str {
     }
     ""
 }
-
-// Parses HTML into BloodX's flat arena-allocated DOM tree (zero pointer chasing, O(N) single pass).
 fn find_tag_end(raw: str, start: u64) -> u64 {
     let n = raw.len()
     let i = start
@@ -143,7 +121,6 @@ fn find_tag_end(raw: str, start: u64) -> u64 {
     }
     n
 }
-
 pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let doc = DomDocument {
         url: url.clone(),
@@ -155,7 +132,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
         script_tags: [],
         ready_state: "complete",
     }
-    // Root node 0: document
     doc.nodes.push(DomNode {
         id: 0, parent: -1, tag: "#document", text: "", attrs: [], children: [], ref_num: 0, checked: false, value: "",
     })
@@ -173,10 +149,8 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     let title_buf = std.bytes.Bytes.new()
     let style_buf = std.bytes.Bytes.new()
     let cur_style_nid: u64 = 0
-
     loop () {
         if i >= n { break }
-        // HTML5 13.2.5.6 Script data state: inside <script>, scan verbatim until </script
         if in_script {
             let j: u64 = i
             let end_s: u64 = n
@@ -236,7 +210,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
         }
         let b = raw_html.byte(i)
         if b == 60 { // '<'
-            // Check comment <!-- ... --> (preserve as #comment node for SSR hydration anchors)
             if i + 3 < n && raw_html.byte(i + 1) == 33 && raw_html.byte(i + 2) == 45 && raw_html.byte(i + 3) == 45 {
                 let end_c = try { raw_html.find_from("-->", i + 4)? } catch { _ => n }
                 if !in_script && !in_style && doc.nodes.len() < 24000 {
@@ -252,7 +225,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 i = if end_c < n { end_c + 3 } else { n }
                 continue
             }
-            // Check doctype <!...>
             if i + 1 < n && raw_html.byte(i + 1) == 33 {
                 let end_d = try { raw_html.find_from(">", i + 2)? } catch { _ => n }
                 i = if end_d < n { end_d + 1 } else { n }
@@ -263,8 +235,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             let inside = raw_html[i + 1..gt].trim()
             i = gt + 1
             if inside.is_empty() { continue }
-
-            // Closing tag </tag>
             if inside.byte(0) == 47 {
                 let ctag = inside[1..inside.len()].trim().lower()
                 if ctag == "script" && in_script {
@@ -304,13 +274,11 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 }
                 continue
             }
-
             if in_script {
                 script_buf.push_str("<$inside>")
                 continue
             }
             if in_style { continue }
-
             let self_close = inside.ends_with("/")
             let sp = try { inside.find(" ")? } catch { _ => inside.len() }
             let tb = try { inside.find("\t")? } catch { _ => inside.len() }
@@ -320,7 +288,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             let tag = inside[0..split2].trim().lower()
             let tag_clean = if tag.ends_with("/") { tag[0..tag.len() - 1].clone() } else { tag }
             if tag_clean.is_empty() { continue }
-
             let attr_str = if split2 < inside.len() { inside[split2..inside.len()] } else { "" }
             let attrs = parse_attrs(attr_str)
             let parent_id = stack[stack.len() - 1]
@@ -350,7 +317,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 value: init_val,
             })
             doc.nodes[parent_id].children.push(nid)
-
             if tag_clean == "script" {
                 let s_src = node_attr(doc.nodes[nid], "src")
                 let s_type = node_attr(doc.nodes[nid], "type").lower()
@@ -413,8 +379,6 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
     }
     doc
 }
-
-// Collects visible text inside a subtree (skipping script/style/head).
 pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
     let out = std.bytes.Bytes.new()
     let stack: Vec<u64> = [root_id]
@@ -443,7 +407,6 @@ pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
                 out.push_str(node.text)
             }
         } else {
-            // Push children in reverse order for left-to-right DFS
             let k = node.children.len()
             loop () {
                 if k == 0 { break }
@@ -454,17 +417,13 @@ pub fn subtree_text(doc: DomDocument, root_id: u64) -> str {
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
 pub fn document_text(doc: DomDocument) -> str {
     if doc.nodes.is_empty() { return "" }
     subtree_text(doc, 0)
 }
-
-// Resolves BloodX/MoliPanda/aicontrol selectors: @N, [eN], #id, .class, tag, tag[attr=val].
 pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
     let s = selector.trim()
     if s.is_empty() { return .None }
-    // @N ref
     if s.starts_with("@") {
         let num = try { std.num.parse_u64(s[1..s.len()])? } catch { _ => 0 }
         if num >= 1 && num <= doc.interactive_ids.len() {
@@ -472,7 +431,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
         }
         return .None
     }
-    // [eN] ref
     if s.starts_with("[e") && s.ends_with("]") && s.len() >= 4 {
         let num = try { std.num.parse_u64(s[2..s.len() - 1])? } catch { _ => 0 }
         if num >= 1 && num <= doc.interactive_ids.len() {
@@ -480,7 +438,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
         }
         return .None
     }
-    // #id
     if s.starts_with("#") {
         let want = s[1..s.len()]
         loop (i: u64 = 0) {
@@ -490,7 +447,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
         }
         return .None
     }
-    // .class
     if s.starts_with(".") {
         let want = s[1..s.len()]
         loop (i: u64 = 0) {
@@ -501,7 +457,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
         }
         return .None
     }
-    // tag[attr=val]
     let br = try { s.find("[")? } catch { _ => s.len() }
     if br < s.len() && s.ends_with("]") {
         let tag_w = s[0..br].lower()
@@ -522,7 +477,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
         }
         return .None
     }
-    // plain tag
     let low = s.lower()
     loop (i: u64 = 0) {
         if i >= doc.nodes.len() { break }
@@ -531,8 +485,6 @@ pub fn query_selector_id(doc: DomDocument, selector: str) -> Option<u64> {
     }
     .None
 }
-
-// Compact Accessibility Snapshot with stable [@N] ... [eN] refs (MoliPanda + aicontrol style).
 pub fn dom_compact_snapshot(doc: DomDocument, max_items: u64) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("- document \"${doc.title}\"\n")
@@ -549,15 +501,13 @@ pub fn dom_compact_snapshot(doc: DomDocument, max_items: u64) -> str {
                 if !ph.is_empty() { ph } else { node_attr(nd, "name") }
             }
         }
-        let trunc = if lbl.len() > 80 { lbl[0..80].clone() } else { lbl }
+        let trunc = if lbl.len() > 80 { let cut = lbl.floor_char_boundary(80); lbl[0..cut].clone() } else { lbl }
         let n_str = std.text.show(nd.ref_num)
         out.push_str("  - ${nd.tag} [@$n_str] \"$trunc\" [e$n_str]\n")
         continue(i + 1)
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
-// aicontrol Google SERP verifier: extracts organic links while excluding /aclk ads & internal nav.
 pub fn extract_google_serp(doc: DomDocument) -> Vec<SerpResult> {
     let out: Vec<SerpResult> = []
     loop (i: u64 = 0) {
@@ -577,8 +527,6 @@ pub fn extract_google_serp(doc: DomDocument) -> Vec<SerpResult> {
     }
     out
 }
-
-// High-speed 12,000-row table extractor (zero-copy slice scanner).
 test "bloodx dom parses html, resolves @N/#id/tag, and builds compact snapshot" {
     let sample = "<html><head><title>BloodX Demo</title></head><body><h1>Hello</h1><a id='go' href='https://example.com'>Click &amp; Go</a><button>Submit</button></body></html>"
     let doc = parse_html_dom("https://example.com", sample)
@@ -592,7 +540,6 @@ test "bloodx dom parses html, resolves @N/#id/tag, and builds compact snapshot" 
     assert snap.contains("Click & Go")
     assert snap.contains("[e2]")
 }
-
 test "google serp excludes /aclk ad urls" {
     let serp = "<html><body><a href='https://www.google.com/aclk?sa=l'>Sponsored</a><a href='https://blood-lang.org/'>Blood Lang</a></body></html>"
     let doc = parse_html_dom("https://www.google.com/search?q=blood", serp)
@@ -600,18 +547,12 @@ test "google serp excludes /aclk ad urls" {
     assert res.len() == 1
     assert res[0].url == "https://blood-lang.org/"
 }
-
-// =========================================================================
-// BloodX Native Layout Pass (block / flex / inline text geometry)
-// =========================================================================
-
 pub struct LayoutRect {
     pub x: f64
     pub y: f64
     pub width: f64
     pub height: f64
 }
-
 fn parse_css_px(style_str: str, prop_name: str) -> f64 {
     let low = ascii_lower(style_str)
     let key = "${prop_name}:"
@@ -633,7 +574,6 @@ fn parse_css_px(style_str: str, prop_name: str) -> f64 {
     }
     if got { acc } else { -1.0 }
 }
-
 fn dom_attr_val(doc: DomDocument, nid: u64, name: str) -> str {
     if nid >= doc.nodes.len() { return "" }
     let want = ascii_lower(name)
@@ -645,7 +585,6 @@ fn dom_attr_val(doc: DomDocument, nid: u64, name: str) -> str {
     }
     ""
 }
-
 pub fn dom_compute_layout_rect(doc: DomDocument, node_id: u64) -> LayoutRect {
     if node_id >= doc.nodes.len() {
         return LayoutRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
@@ -663,8 +602,6 @@ pub fn dom_compute_layout_rect(doc: DomDocument, node_id: u64) -> LayoutRect {
     let exp_h = parse_css_px(st, "height")
     let exp_x = parse_css_px(st, "left")
     let exp_y = parse_css_px(st, "top")
-
-    // Measure text content width/height using coherent font metrics (~8.2px/char, 19.2px line height)
     let txt = subtree_text(doc, node_id).trim()
     let is_inline = tag == "span" || tag == "a" || tag == "b" || tag == "i" || tag == "strong" || tag == "em" || tag == "code" || tag == "label"
     let w = if exp_w >= 0.0 {
@@ -676,7 +613,6 @@ pub fn dom_compute_layout_rect(doc: DomDocument, node_id: u64) -> LayoutRect {
         let tw = txt.len().to_f64() * 8.2
         if tw > 1400.0 { 1400.0 } else if tw > 0.0 { tw } else { 16.0 }
     } else {
-        // Block or flex container defaults to viewport-minus-margin width
         1424.0
     }
     let h = if exp_h >= 0.0 {
@@ -693,8 +629,17 @@ pub fn dom_compute_layout_rect(doc: DomDocument, node_id: u64) -> LayoutRect {
         let base_h = lines * 20.0 + ch_count * 12.0
         if base_h < 24.0 { 24.0 } else if base_h > 4000.0 { 4000.0 } else { base_h }
     }
-    // Compute deterministic flow y offset from sibling index in parent
     let x = if exp_x >= 0.0 { exp_x } else { 8.0 }
     let y = if exp_y >= 0.0 { exp_y } else { 8.0 + (node_id.to_f64() * 24.0) }
     LayoutRect { x: x, y: y, width: w, height: h }
+}
+test "v077 dom_compact_snapshot utf8 boundary truncation" {
+    let s2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé"
+    let s3 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb中文"
+    let s4 = "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc🔒é"
+    let html = "<button>${s2}</button><a href=\"/x\">${s3}</a><button>${s4}</button>"
+    let doc = parse_html_dom("https://example.test/", html)
+    let snap = dom_compact_snapshot(doc, 20)
+    assert(snap.contains("button [@"))
+    assert(snap.contains("a [@"))
 }

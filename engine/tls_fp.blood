@@ -1,15 +1,10 @@
 namespace engine
-
-
-
 fn u32_rotl(x: u32, c: u32) -> u32 {
     (x << c) | (x >> (32 - c))
 }
-
 fn u32_add(a: u32, b: u32) -> u32 {
     ((a.to_u64() + b.to_u64()) & 0xFFFFFFFF).to_u32()
 }
-
 pub fn md5_bytes(data: [u8]) -> Vec<u8> {
     let s: Vec<u32> = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
@@ -108,7 +103,6 @@ pub fn md5_bytes(data: [u8]) -> Vec<u8> {
     }
     out
 }
-
 pub fn bytes_to_hex(data: [u8]) -> str {
     let hex_chars = "0123456789abcdef"
     let out = ""
@@ -122,14 +116,11 @@ pub fn bytes_to_hex(data: [u8]) -> str {
     }
     out
 }
-
 pub fn md5_hex(s: str) -> str {
     let b = std.bytes.of_str(s)
     let digest = md5_bytes(b.view_of())
     bytes_to_hex(digest.view_of())
 }
-
-
 fn fe_zero() -> Vec<i64> {
     let r: Vec<i64> = []
     loop (i: u64 = 0) {
@@ -139,13 +130,11 @@ fn fe_zero() -> Vec<i64> {
     }
     r
 }
-
 fn fe_one() -> Vec<i64> {
     let r = fe_zero()
     r[0] = 1
     r
 }
-
 fn fe_from_bytes(b: [u8]) -> Vec<i64> {
     let r = fe_zero()
     loop (i: u64 = 0) {
@@ -158,7 +147,6 @@ fn fe_from_bytes(b: [u8]) -> Vec<i64> {
     r[15] = r[15] & 0x7FFF
     r
 }
-
 fn fe_carry(mut a: Vec<i64>) {
     loop (i: u64 = 0) {
         if i >= 16 { break }
@@ -173,7 +161,6 @@ fn fe_carry(mut a: Vec<i64>) {
         continue(i + 1)
     }
 }
-
 fn fe_add(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     let r = fe_zero()
     loop (i: u64 = 0) {
@@ -183,7 +170,6 @@ fn fe_add(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     }
     r
 }
-
 fn fe_sub(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     let r = fe_zero()
     loop (i: u64 = 0) {
@@ -193,7 +179,6 @@ fn fe_sub(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     }
     r
 }
-
 fn fe_mul(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     let t: Vec<i64> = []
     loop (i: u64 = 0) {
@@ -225,11 +210,9 @@ fn fe_mul(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     fe_carry(mut r)
     r
 }
-
 fn fe_sq(a: Vec<i64>) -> Vec<i64> {
     fe_mul(a.clone(), a)
 }
-
 fn fe_inv(z: Vec<i64>) -> Vec<i64> {
     let c = z.clone()
     loop (a: i64 = 253) {
@@ -242,7 +225,6 @@ fn fe_inv(z: Vec<i64>) -> Vec<i64> {
     }
     c
 }
-
 fn fe_cswap(mut a: Vec<i64>, mut b: Vec<i64>, swap: i64) {
     let mask = 0 - swap
     loop (i: u64 = 0) {
@@ -253,7 +235,6 @@ fn fe_cswap(mut a: Vec<i64>, mut b: Vec<i64>, swap: i64) {
         continue(i + 1)
     }
 }
-
 fn fe_to_bytes(inp: Vec<i64>) -> Vec<u8> {
     let t = inp.clone()
     fe_carry(mut t)
@@ -284,7 +265,6 @@ fn fe_to_bytes(inp: Vec<i64>) -> Vec<u8> {
     }
     out
 }
-
 pub fn x25519_scalarmult(scalar: [u8], point: [u8]) -> Vec<u8> {
     let z: Vec<u8> = []
     loop (i: u64 = 0) {
@@ -334,7 +314,6 @@ pub fn x25519_scalarmult(scalar: [u8], point: [u8]) -> Vec<u8> {
     let res = fe_mul(x2, fe_inv(z2))
     fe_to_bytes(res)
 }
-
 pub fn x25519(scalar: [u8], point: [u8]) -> Vec<u8> {
     let z: Vec<u8> = []
     loop (i: u64 = 0) {
@@ -382,7 +361,6 @@ pub fn x25519(scalar: [u8], point: [u8]) -> Vec<u8> {
     let res = fe_mul(x2, fe_inv(z2))
     fe_to_bytes(res)
 }
-
 pub fn x25519_public(priv_key: [u8]) -> Vec<u8> {
     let base: Vec<u8> = []
     base.push(9)
@@ -393,19 +371,15 @@ pub fn x25519_public(priv_key: [u8]) -> Vec<u8> {
     }
     x25519(priv_key, base.view_of())
 }
-
-
 fn push_u16_be(mut buf: Vec<u8>, v: u64) {
     buf.push(((v >> 8) & 0xFF).to_u8())
     buf.push((v & 0xFF).to_u8())
 }
-
 fn push_u24_be(mut buf: Vec<u8>, v: u64) {
     buf.push(((v >> 16) & 0xFF).to_u8())
     buf.push(((v >> 8) & 0xFF).to_u8())
     buf.push((v & 0xFF).to_u8())
 }
-
 fn push_ext(mut exts: Vec<u8>, ext_type: u64, payload: Vec<u8>) {
     push_u16_be(mut exts, ext_type)
     push_u16_be(mut exts, payload.len())
@@ -415,13 +389,11 @@ fn push_ext(mut exts: Vec<u8>, ext_type: u64, payload: Vec<u8>) {
         continue(i + 1)
     }
 }
-
 pub fn is_grease_u16(v: u64) -> bool {
     let hi = (v >> 8) & 0xFF
     let lo = v & 0xFF
     hi == lo && (lo & 0x0F) == 0x0A
 }
-
 fn grease_val(idx: u64) -> u64 {
     let table: Vec<u64> = [
         0x0a0a, 0x1a1a, 0x2a2a, 0x3a3a, 0x4a4a, 0x5a5a, 0x6a6a, 0x7a7a,
@@ -429,7 +401,6 @@ fn grease_val(idx: u64) -> u64 {
     ]
     table[idx % 16]
 }
-
 pub fn build_chrome_client_hello(
     sni: str,
     random32: [u8],
@@ -443,7 +414,6 @@ pub fn build_chrome_client_hello(
     let g_group = grease_val(grease_seed + 2)
     let g_ver = grease_val(grease_seed + 3)
     let g_ext2 = grease_val(grease_seed + 4)
-
     let body: Vec<u8> = []
     push_u16_be(mut body, 0x0303)
     loop (i: u64 = 0) {
@@ -473,7 +443,6 @@ pub fn build_chrome_client_hello(
     }
     body.push(1)
     body.push(0)
-
     let exts: Vec<u8> = []
     push_ext(mut exts, g_ext1, [])
     if !sni.is_empty() {
@@ -576,14 +545,12 @@ pub fn build_chrome_client_hello(
         }
         push_ext(mut exts, 0x0015, pad)
     }
-
     push_u16_be(mut body, exts.len())
     loop (i: u64 = 0) {
         if i >= exts.len() { break }
         body.push(exts[i])
         continue(i + 1)
     }
-
     let hs: Vec<u8> = []
     hs.push(1) // ClientHello
     push_u24_be(mut hs, body.len())
@@ -604,8 +571,6 @@ pub fn build_chrome_client_hello(
     }
     rec
 }
-
-
 @derive(std.Json)
 pub struct TlsFingerprint {
     pub tls_version: str,
@@ -620,12 +585,10 @@ pub struct TlsFingerprint {
     pub ja4_r: str,
     pub record_len: u64,
 }
-
 fn read_u16_be(b: [u8], pos: u64) -> u64 {
     if pos + 1 >= b.len() { return 0 }
     (b[pos].to_u64() << 8) | b[pos + 1].to_u64()
 }
-
 fn hex4(v: u64) -> str {
     let hc = "0123456789abcdef"
     let d3 = (v >> 12) & 0xF
@@ -634,12 +597,10 @@ fn hex4(v: u64) -> str {
     let d0 = v & 0xF
     "${hc[d3..d3 + 1]}${hc[d2..d2 + 1]}${hc[d1..d1 + 1]}${hc[d0..d0 + 1]}"
 }
-
 fn pad2(v: u64) -> str {
     let clamped = if v > 99 { 99 } else { v }
     if clamped < 10 { "0${std.text.show(clamped)}" } else { std.text.show(clamped) }
 }
-
 fn sort_u64_vec(inp: Vec<u64>) -> Vec<u64> {
     let a = inp.clone()
     loop (i: u64 = 0) {
@@ -657,7 +618,6 @@ fn sort_u64_vec(inp: Vec<u64>) -> Vec<u64> {
     }
     a
 }
-
 fn sha256_12(s: str) -> str {
     if s.is_empty() { return "000000000000" }
     let d = std.crypto.sha256(std.bytes.of_str(s).view_of())
@@ -666,7 +626,6 @@ fn sha256_12(s: str) -> str {
     let hex = bytes_to_hex(dv.view_of())
     if hex.len() >= 12 { hex[0..12].clone() } else { hex }
 }
-
 pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
     let empty = TlsFingerprint {
         tls_version: "",
@@ -715,7 +674,6 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
     let alpn_protos: Vec<str> = []
     let sni = ""
     let max_tls_ver = legacy_ver
-
     if pos + 2 <= rec.len() {
         let ext_total = read_u16_be(rec, pos)
         pos += 2
@@ -806,7 +764,6 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
             pos = edata + elen
         }
     }
-
     let cs_s: Vec<str> = []
     loop (i: u64 = 0) {
         if i >= ciphers.len() { break }
@@ -833,17 +790,15 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
     }
     let ja3_string = "${std.text.show(legacy_ver)},${std.text.join(cs_s, "-")},${std.text.join(ex_s, "-")},${std.text.join(gr_s, "-")},${std.text.join(ec_s, "-")}"
     let ja3_hash = md5_hex(ja3_string)
-
     let ver_tag = if max_tls_ver == 0x0304 { "13" } else if max_tls_ver == 0x0303 { "12" } else if max_tls_ver == 0x0302 { "11" } else { "10" }
     let sni_tag = if sni.is_empty() { "i" } else { "d" }
     let alpn_tag = if alpn_protos.is_empty() {
         "00"
     } else {
         let p0 = alpn_protos[0]
-        if p0.len() >= 2 { "${p0[0..1]}${p0[p0.len() - 1..p0.len()]}" } else { "${p0}0" }
+        if p0.len() >= 2 && p0.byte(0) < 128 && p0.byte(p0.len() - 1) < 128 { "${p0[0..1]}${p0[p0.len() - 1..p0.len()]}" } else if p0.len() == 1 && p0.byte(0) < 128 { "${p0}0" } else { "00" }
     }
     let ja4_a = "t${ver_tag}${sni_tag}${pad2(ciphers.len())}${pad2(exts.len())}${alpn_tag}"
-
     let sorted_c = sort_u64_vec(ciphers)
     let jb_parts: Vec<str> = []
     loop (i: u64 = 0) {
@@ -852,7 +807,6 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
         continue(i + 1)
     }
     let ja4_b_raw = std.text.join(jb_parts, ",")
-
     let filtered_e: Vec<u64> = []
     loop (i: u64 = 0) {
         if i >= exts.len() { break }
@@ -881,7 +835,6 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
     }
     let ja4 = "${ja4_a}_${sha256_12(ja4_b_raw)}_${sha256_12(ja4_c_raw)}"
     let ja4_r = "${ja4_a}_${ja4_b_raw}_${ja4_c_raw}"
-
     TlsFingerprint {
         tls_version: if max_tls_ver == 0x0304 { "TLS 1.3" } else { "TLS 1.2" },
         sni: sni,
@@ -896,8 +849,6 @@ pub fn parse_client_hello_fingerprint(rec: [u8]) -> TlsFingerprint {
         record_len: rec.len(),
     }
 }
-
-
 pub fn build_chrome_h2_preface() -> Vec<u8> {
     let out: Vec<u8> = []
     let magic = std.bytes.of_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -926,13 +877,11 @@ pub fn build_chrome_h2_preface() -> Vec<u8> {
     out.push(0x00); out.push(0xef); out.push(0x00); out.push(0x01)
     out
 }
-
 pub fn build_alps_client_ee(alps_ext_type: u64) -> Vec<u8> {
     let hi = ((alps_ext_type >> 8) & 0xff).to_u8()
     let lo = (alps_ext_type & 0xff).to_u8()
     [0x08, 0x00, 0x00, 0x06, 0x00, 0x04, hi, lo, 0x00, 0x00]
 }
-
 test "md5, x25519, chrome clienthello, and ja3/ja4 match rfc and chrome cohort" {
     assert md5_hex("") == "d41d8cd98f00b204e9800998ecf8427e"
     assert md5_hex("abc") == "900150983cd24fb0d6963f7d28e17f72"

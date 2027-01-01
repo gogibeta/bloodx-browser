@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars).
-
-Verifies v0.56.0 generic HTML5/Web-API fixes end-to-end against ./bin/bloodx:
-  1. location.reload() executes same-URL reload with updated cookies (bounded to
-     prevent infinite reload loops) + XMLHttpRequest Content-Type & addEventListener("load").
-  2. Cold-RTT / slow-TTFB main document does not starve post-load JS event-loop
-     and network drain budgets (js_t0 isolation parity between fresh and warm).
-  3. Heavy (>512KB) dynamic script bundle execution credit + eff_cap script gate
-     preserves post-bundle hydration round.
-  4. Version 0.56.0 doctor check.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -126,7 +116,6 @@ def test_cold_ttfb_drain_isolation():
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/":
-                # Simulate 1.2s cold DNS+TCP+TLS+TTFB before HTML arrives
                 time.sleep(1.2)
                 body = b"""<!doctype html><html><body><div id="out">pending</div><script>
 setTimeout(() => {
@@ -174,7 +163,6 @@ setTimeout(() => {
 
 
 def test_heavy_bundle_exec_credit():
-    # >512KB dynamic bundle that runs JS work and then triggers a follow-up script hydration
     pad = b"//" + (b"a" * 560000) + b"\n"
     heavy_js = pad + b"""
 let acc = 0;
@@ -232,7 +220,7 @@ def test_version_049_doctor():
     r = run_bloodx(["doctor"])
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["ok"] is True and data["version"] == "0.73.0", data
+    assert data["ok"] is True and data["version"] == _V, data
 
 
 def main():

@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Verifies all v0.56.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
-  1. Stateful Canvas 2D (dynamic PNG toDataURL, getImageData, font-aware measureText,
-     Path2D, OffscreenCanvas) + WebGL 1 & 2 (HIGH_INT precision=0, stateful readPixels,
-     distinct WebGL vs 2D hashes, >=20 extensions).
-  2. Coherent OfflineAudioContext/AudioContext (AudioBuffer copyFromChannel + non-zero
-     rendered curve) + document.fonts EventTarget + FontFace local() Linux desktop set.
-  3. Node.prototype.getRootNode (Svelte 5 HuggingFace hydration), DocumentFragment
-     getElementById, nested <template> depth tracking, HTMLMediaElement.play(),
-     per-realm iframe DOM constructors (cw.HTMLElement !== HTMLElement).
-  4. Monotonic performance.now(), 60Hz rAF, PerformanceObserver buffered navigation/paint,
-     navigator.sendBeacon POST + Image beacon HTTP dispatch, permissions.query, v0.56.0.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -222,7 +209,7 @@ def test_4_timers_perf_beacons_and_version():
     finally:
         srv.shutdown()
     rc, vout, _ = run_bloodx("doctor")
-    assert rc == 0 and json.loads(vout).get("version") == "0.73.0", vout
+    assert rc == 0 and json.loads(vout).get("version") == _V, vout
 
 
 def main():

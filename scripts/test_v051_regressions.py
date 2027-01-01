@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite (zero BLOODX_* env vars except diag test).
-
-Verifies v0.56.0 generic HTML5/Web-API fixes end-to-end against ./bin/bloodx:
-  1. HTML5 document.readyState lifecycle: 'loading' during inline script parse ->
-     'interactive' + readystatechange -> DOMContentLoaded -> 'complete' + readystatechange -> load.
-  2. XMLHttpRequest single-fire semantics: onreadystatechange, onload, and
-     addEventListener('load') each fire exactly once (no double-fire).
-  3. Redacted [diag-sgss] token-length/gen-time telemetry logs length/timing without
-     ever printing the SG_SS cookie value.
-  4. Version 0.56.0 doctor check.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import os
@@ -164,7 +154,7 @@ def test_version_051_doctor():
     r = run_bloodx(["doctor"])
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["ok"] is True and data["version"] == "0.73.0", data
+    assert data["ok"] is True and data["version"] == _V, data
 
 
 def main():

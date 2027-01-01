@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 proven-cause regression suite.
-
-Verifies v0.56.0 fixes end-to-end against ./bin/bloodx (zero BLOODX_* env):
-  1. Real SSR #text + #comment + Element sibling projection without comment starvation (>300 comments before elements).
-  2. Chrome-accurate RFC 6265 Google-shaped cookie jar: creation-time order within equal path, longer path first, in-place rotation, and expiry deletion.
-  3. Non-duplicated text serialization when real #text children exist on projected elements.
-  4. Version 0.56.0 doctor check.
-"""
+_V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json
 import tempfile
@@ -56,7 +49,6 @@ def run_html(html):
 
 
 def test_1_ssr_text_and_comment_no_starvation():
-    # 300 leading comments must NOT starve subsequent non-interactive elements or real #text nodes
     comments = "".join(f"<!--c{i}-->" for i in range(300))
     html = f"""<!doctype html><html><body>{comments}<div id="wrap"><!--[-->Hello<span>Mid</span>World<!--]--></div><div id="out"></div><script>
 const w = document.getElementById("wrap");
@@ -82,7 +74,6 @@ def test_2_google_shaped_cookie_jar_chrome_order_and_rotation():
                 self.send_header("Location", "/hop2")
                 self.end_headers()
             elif self.path == "/hop2":
-                # Rotate AEC in-place (must keep creation order!) and expire NID
                 self.send_response(302)
                 self.send_header("Set-Cookie", "AEC=a2; Path=/")
                 self.send_header("Set-Cookie", "NID=; Path=/; Max-Age=0")
@@ -112,7 +103,6 @@ def test_2_google_shaped_cookie_jar_chrome_order_and_rotation():
         )
         ck = seen.get("cookie", "")
         assert r.returncode == 0, r.stderr
-        # Longer path (/search) first, then creation-time order with AEC rotated in-place, NID deleted
         expected = "SG_SS=g1; __Secure-STRP=s1; SEARCH_SAMESITE=CgQI; AEC=a2"
         assert ck == expected, f"expected {expected!r}, got {ck!r}"
     finally:
@@ -135,7 +125,7 @@ def test_4_version_0280():
         text=True,
         timeout=10,
     )
-    assert r.returncode == 0 and json.loads(r.stdout).get("version") == "0.73.0", r.stdout
+    assert r.returncode == 0 and json.loads(r.stdout).get("version") == _V, r.stdout
 
 
 def main():

@@ -1,6 +1,4 @@
 namespace engine
-
-
 fn crc32_ieee(data: [u8]) -> u32 {
     let crc: u32 = 0xFFFFFFFF
     loop (i: u64 = 0) {
@@ -19,7 +17,6 @@ fn crc32_ieee(data: [u8]) -> u32 {
     }
     crc ^ 0xFFFFFFFF
 }
-
 fn adler32_raw(data: [u8]) -> u32 {
     let a: u32 = 1
     let b: u32 = 0
@@ -31,7 +28,6 @@ fn adler32_raw(data: [u8]) -> u32 {
     }
     (b << 16) | a
 }
-
 fn push_png_chunk(mut out: std.bytes.Bytes, ctype: str, payload: [u8]) {
     out.push_u32_be(payload.len().to_u32())
     let body = std.bytes.Bytes.with_capacity(4 + payload.len())
@@ -41,7 +37,6 @@ fn push_png_chunk(mut out: std.bytes.Bytes, ctype: str, payload: [u8]) {
     out.push_bytes(body.view_of())
     out.push_u32_be(crc)
 }
-
 pub fn base64_encode(data: [u8]) -> str {
     let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     let out = std.bytes.Bytes.with_capacity(((data.len() + 2) / 3) * 4)
@@ -62,7 +57,6 @@ pub fn base64_encode(data: [u8]) -> str {
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
 fn glyph_bits(ch: u8) -> u32 {
     let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
     if c == 65 { return 0x69F99 } // A
@@ -108,7 +102,6 @@ fn glyph_bits(ch: u8) -> u32 {
     if c == 32 { return 0x00000 } // space
     0x69696
 }
-
 fn fill_rect(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, rw: u64, rh: u64, r: u8, g: u8, b: u8) {
     loop (dy: u64 = 0) {
         if dy >= rh { break }
@@ -127,7 +120,6 @@ fn fill_rect(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, rw: u64, rh: u64
         continue(dy + 1)
     }
 }
-
 fn draw_text(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, text: str, scale: u64, r: u8, g: u8, b: u8, max_chars: u64) {
     let cx = x0
     loop (i: u64 = 0) {
@@ -150,7 +142,6 @@ fn draw_text(mut px: Vec<u8>, w: u64, h: u64, x0: u64, y0: u64, text: str, scale
         continue(i + 1)
     }
 }
-
 pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(w * h * 3 + 256)
     out.push_byte(137)
@@ -161,7 +152,6 @@ pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
     out.push_byte(10)
     out.push_byte(26)
     out.push_byte(10)
-
     let ihdr = std.bytes.Bytes.with_capacity(13)
     ihdr.push_u32_be(w.to_u32())
     ihdr.push_u32_be(h.to_u32())
@@ -171,7 +161,6 @@ pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
     ihdr.push_byte(0)
     ihdr.push_byte(0)
     push_png_chunk(mut out, "IHDR", ihdr.view_of())
-
     let row_bytes = w * 3
     let raw = std.bytes.Bytes.with_capacity(h * (row_bytes + 1))
     loop (y: u64 = 0) {
@@ -185,7 +174,6 @@ pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
         }
         continue(y + 1)
     }
-
     let raw_v = raw.view_of()
     let z = std.bytes.Bytes.with_capacity(raw_v.len() + 64)
     z.push_byte(0x78)
@@ -210,12 +198,10 @@ pub fn encode_rgb_png(px: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
     }
     z.push_u32_be(adler32_raw(raw_v))
     push_png_chunk(mut out, "IDAT", z.view_of())
-
     let empty: Vec<u8> = []
     push_png_chunk(mut out, "IEND", empty.view_of())
     std.bytes.Bytes.into_vec(move out)
 }
-
 pub fn render_webgl_png_bytes(gl: WebGlContext) -> Vec<u8> {
     let n = gl.width * gl.height
     let rgb = Vec.filled<u8>(n * 3, 0)
@@ -232,12 +218,10 @@ pub fn render_webgl_png_bytes(gl: WebGlContext) -> Vec<u8> {
     }
     encode_rgb_png(rgb, gl.width, gl.height)
 }
-
 pub fn render_webgl_png_base64(gl: WebGlContext) -> str {
     let png = render_webgl_png_bytes(gl)
     base64_encode(png.view_of())
 }
-
 pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPage, gl: WebGlContext) -> Vec<u8> {
     let w: u64 = 480
     let h: u64 = 300
@@ -245,14 +229,11 @@ pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPag
     fill_rect(mut px, w, h, 0, 0, w, 34, 22, 27, 34)
     draw_text(mut px, w, h, 10, 10, "BLOODX NATIVE", 2, 88, 166, 255, 16)
     draw_text(mut px, w, h, 185, 12, url, 1, 201, 209, 217, 56)
-
     let heading = if !title.is_empty() { title } else { "UNTITLED PAGE" }
     draw_text(mut px, w, h, 14, 46, heading, 2, 15, 23, 42, 42)
     fill_rect(mut px, w, h, 14, 62, w - 28, 2, 203, 213, 225)
-
     let has_gl = gl.draw_calls > 0 || gl.cleared
     let text_cols: u64 = if has_gl { 42 } else { 78 }
-
     let y: u64 = 74
     let pos: u64 = 0
     loop (ln: u64 = 0) {
@@ -264,7 +245,6 @@ pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPag
         pos = end
         continue(ln + 1)
     }
-
     if has_gl && gl.width > 0 && gl.height > 0 {
         let vx: u64 = 286
         let vy: u64 = 72
@@ -291,7 +271,6 @@ pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPag
         fill_rect(mut px, w, h, vx, vy, 68, 12, 15, 23, 42)
         draw_text(mut px, w, h, vx + 4, vy + 2, "NATIVE WEBGL", 1, 88, 166, 255, 14)
     }
-
     let bx: u64 = 14
     let by: u64 = h - 44
     loop (i: u64 = 0) {
@@ -301,11 +280,8 @@ pub fn render_page_png_bytes(url: str, title: str, text: str, page: ExtractedPag
         bx += 110
         continue(i + 1)
     }
-
     encode_rgb_png(px, w, h)
 }
-
-
 pub struct PaintBox {
     pub x: i64,
     pub y: i64,
@@ -316,7 +292,6 @@ pub struct PaintBox {
     pub b: u8,
     pub fixed: bool,
 }
-
 pub fn render_paint_boxes_png_base64(
     w_in: u64,
     h_in: u64,
@@ -368,17 +343,14 @@ pub fn render_paint_boxes_png_base64(
     let png = encode_rgb_png(px, w, h)
     (w, h, base64_encode(png.view_of()))
 }
-
 pub fn render_page_png_base64_gl(url: str, title: str, text: str, page: ExtractedPage, gl: WebGlContext) -> str {
     let png_bytes = render_page_png_bytes(url, title, text, page, gl)
     base64_encode(png_bytes.view_of())
 }
-
 pub fn render_page_png_base64(url: str, title: str, text: str, page: ExtractedPage) -> str {
     let empty_gl = webgl_new(1, 1, "webgl")
     render_page_png_base64_gl(url, title, text, page, empty_gl)
 }
-
 test "native png renderer produces valid PNG signature and non-empty base64" {
     let pg = parse_html_page("https://example.com", 200, "<html><head><title>Hello</title></head><body><h1>BloodX</h1><p>Native screenshot test.</p><a href='/docs'>Docs</a></body></html>")
     let png = encode_rgb_png(Vec.filled<u8>(16 * 16 * 3, 200), 16, 16)

@@ -1,8 +1,5 @@
 namespace engine
-
-
 pub const H2_AKAMAI_FP: str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
-
 pub const H2_FRAME_DATA: u8 = 0x00
 pub const H2_FRAME_HEADERS: u8 = 0x01
 pub const H2_FRAME_PRIORITY: u8 = 0x02
@@ -13,18 +10,15 @@ pub const H2_FRAME_PING: u8 = 0x06
 pub const H2_FRAME_GOAWAY: u8 = 0x07
 pub const H2_FRAME_WINDOW_UPDATE: u8 = 0x08
 pub const H2_FRAME_CONTINUATION: u8 = 0x09
-
 pub const H2_FLAG_END_STREAM: u8 = 0x01
 pub const H2_FLAG_ACK: u8 = 0x01
 pub const H2_FLAG_END_HEADERS: u8 = 0x04
 pub const H2_FLAG_PADDED: u8 = 0x08
 pub const H2_FLAG_PRIORITY: u8 = 0x20
-
 pub struct H2Header {
     pub name: str,
     pub value: str,
 }
-
 pub struct H2FrameHeader {
     pub ok: bool,
     pub length: u64,
@@ -32,17 +26,14 @@ pub struct H2FrameHeader {
     pub flags: u8,
     pub stream_id: u64,
 }
-
 pub struct HpackDecoder {
     pub dynamic: Vec<H2Header>,
     pub dynamic_size: u64,
     pub max_size: u64,
 }
-
 pub fn hpack_decoder_new(max_size: u64) -> HpackDecoder {
     HpackDecoder { dynamic: [], dynamic_size: 0, max_size: max_size }
 }
-
 fn hpack_evict(mut dec: HpackDecoder) {
     while dec.dynamic_size > dec.max_size && !dec.dynamic.is_empty() {
         let last = dec.dynamic[dec.dynamic.len() - 1]
@@ -51,7 +42,6 @@ fn hpack_evict(mut dec: HpackDecoder) {
         if dec.dynamic_size >= esz { dec.dynamic_size -= esz } else { dec.dynamic_size = 0 }
     }
 }
-
 fn hpack_insert(mut dec: HpackDecoder, name: str, value: str) {
     let esz = name.len() + value.len() + 32
     if esz > dec.max_size {
@@ -69,7 +59,6 @@ fn hpack_insert(mut dec: HpackDecoder, name: str, value: str) {
     dec.dynamic_size += esz
     hpack_evict(mut dec)
 }
-
 pub fn hpack_static_get(idx: u64) -> H2Header {
     if idx == 1 { return H2Header { name: ":authority", value: "" } }
     if idx == 2 { return H2Header { name: ":method", value: "GET" } }
@@ -134,7 +123,6 @@ pub fn hpack_static_get(idx: u64) -> H2Header {
     if idx == 61 { return H2Header { name: "www-authenticate", value: "" } }
     H2Header { name: "", value: "" }
 }
-
 fn hpack_table_get(dec: HpackDecoder, idx: u64) -> H2Header {
     if idx >= 1 && idx <= 61 { return hpack_static_get(idx) }
     if idx >= 62 {
@@ -143,7 +131,6 @@ fn hpack_table_get(dec: HpackDecoder, idx: u64) -> H2Header {
     }
     H2Header { name: "", value: "" }
 }
-
 fn hpack_huffman_lookup(blen: u64, code: u64) -> i64 {
     if blen == 5 && code >= 0 && code <= 9 {
         let syms: Vec<u64> = [48, 49, 50, 97, 99, 101, 105, 111, 115, 116]
@@ -231,7 +218,6 @@ fn hpack_huffman_lookup(blen: u64, code: u64) -> i64 {
     }
     -1
 }
-
 pub fn hpack_huffman_decode(data: [u8]) -> str {
     let out = std.bytes.Bytes.with_capacity(data.len() * 2)
     let acc: u64 = 0
@@ -261,7 +247,6 @@ pub fn hpack_huffman_decode(data: [u8]) -> str {
     }
     try { out.to_str()? } catch { _ => "" }
 }
-
 fn hpack_decode_int(data: [u8], mut pos: u64, prefix_bits: u64) -> u64 {
     if pos >= data.len() { return 0 }
     let mask = (1u64 << prefix_bits) - 1
@@ -279,7 +264,6 @@ fn hpack_decode_int(data: [u8], mut pos: u64, prefix_bits: u64) -> u64 {
     }
     v
 }
-
 fn hpack_decode_string(data: [u8], mut pos: u64) -> str {
     if pos >= data.len() { return "" }
     let huff = (data[pos] & 0x80u8) != 0u8
@@ -298,7 +282,6 @@ fn hpack_decode_string(data: [u8], mut pos: u64) -> str {
         try { b.to_str()? } catch { _ => "" }
     }
 }
-
 pub fn hpack_decode_block(mut dec: HpackDecoder, block: [u8]) -> Vec<H2Header> {
     let out: Vec<H2Header> = []
     let pos: u64 = 0
@@ -328,7 +311,6 @@ pub fn hpack_decode_block(mut dec: HpackDecoder, block: [u8]) -> Vec<H2Header> {
     }
     out
 }
-
 fn hpack_encode_int(mut out: Vec<u8>, prefix_mask: u8, prefix_bits: u64, val: u64) {
     let max_p = (1u64 << prefix_bits) - 1
     if val < max_p {
@@ -346,13 +328,11 @@ fn hpack_encode_int(mut out: Vec<u8>, prefix_mask: u8, prefix_bits: u64, val: u6
         rem = rem >> 7
     }
 }
-
 fn hpack_encode_str_raw(mut out: Vec<u8>, s: str) {
     let sb = std.bytes.of_str(s)
     hpack_encode_int(mut out, 0x00u8, 7, sb.len())
     loop (i: u64 = 0) { if i >= sb.len() { break }; out.push(sb[i]); continue(i + 1) }
 }
-
 fn hpack_static_name_idx(name: str) -> u64 {
     if name == "accept" { return 19 }
     if name == "accept-encoding" { return 16 }
@@ -368,7 +348,6 @@ fn hpack_static_name_idx(name: str) -> u64 {
     if name == "user-agent" { return 58 }
     0
 }
-
 pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, path: str, headers: Vec<H2Header>) -> Vec<u8> {
     let out: Vec<u8> = []
     if method == "GET" {
@@ -416,7 +395,6 @@ pub fn hpack_encode_request_headers(method: str, authority: str, scheme: str, pa
     }
     out
 }
-
 pub fn h2_frame_encode(ftype: u8, flags: u8, stream_id: u64, payload: [u8]) -> Vec<u8> {
     let plen = payload.len()
     let out: Vec<u8> = []
@@ -433,7 +411,6 @@ pub fn h2_frame_encode(ftype: u8, flags: u8, stream_id: u64, payload: [u8]) -> V
     loop (i: u64 = 0) { if i >= plen { break }; out.push(payload[i]); continue(i + 1) }
     out
 }
-
 pub fn h2_parse_frame_header(buf: [u8], off: u64) -> H2FrameHeader {
     if off + 9 > buf.len() {
         return H2FrameHeader { ok: false, length: 0, ftype: 0u8, flags: 0u8, stream_id: 0 }
@@ -444,19 +421,16 @@ pub fn h2_parse_frame_header(buf: [u8], off: u64) -> H2FrameHeader {
     let sid = ((buf[off + 5].to_u64() & 0x7F) << 24) | (buf[off + 6].to_u64() << 16) | (buf[off + 7].to_u64() << 8) | buf[off + 8].to_u64()
     H2FrameHeader { ok: true, length: length, ftype: ftype, flags: flags, stream_id: sid }
 }
-
 fn h2_push_u16_be(mut out: Vec<u8>, v: u64) {
     out.push(((v >> 8) & 0xFF).to_u8())
     out.push((v & 0xFF).to_u8())
 }
-
 fn h2_push_u32_be(mut out: Vec<u8>, v: u64) {
     out.push(((v >> 24) & 0xFF).to_u8())
     out.push(((v >> 16) & 0xFF).to_u8())
     out.push(((v >> 8) & 0xFF).to_u8())
     out.push((v & 0xFF).to_u8())
 }
-
 pub fn h2_build_chrome_preface_and_settings() -> Vec<u8> {
     let out: Vec<u8> = []
     let preface = std.bytes.of_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -472,35 +446,29 @@ pub fn h2_build_chrome_preface_and_settings() -> Vec<u8> {
     loop (i: u64 = 0) { if i >= wu.len() { break }; out.push(wu[i]); continue(i + 1) }
     out
 }
-
 pub fn h2_build_settings_ack() -> Vec<u8> {
     let empty: Vec<u8> = []
     h2_frame_encode(H2_FRAME_SETTINGS, H2_FLAG_ACK, 0, empty.view_of())
 }
-
 pub fn h2_build_ping_ack(opaque8: [u8]) -> Vec<u8> {
     h2_frame_encode(H2_FRAME_PING, H2_FLAG_ACK, 0, opaque8)
 }
-
 pub fn h2_build_window_update(stream_id: u64, inc: u64) -> Vec<u8> {
     let p: Vec<u8> = []
     h2_push_u32_be(mut p, inc & 0x7FFFFFFF)
     h2_frame_encode(H2_FRAME_WINDOW_UPDATE, 0x00u8, stream_id, p.view_of())
 }
-
 pub fn h2_build_rst_stream(stream_id: u64, err_code: u64) -> Vec<u8> {
     let p: Vec<u8> = []
     h2_push_u32_be(mut p, err_code)
     h2_frame_encode(H2_FRAME_RST_STREAM, 0x00u8, stream_id, p.view_of())
 }
-
 pub fn h2_build_goaway(last_stream: u64, err_code: u64) -> Vec<u8> {
     let p: Vec<u8> = []
     h2_push_u32_be(mut p, last_stream & 0x7FFFFFFF)
     h2_push_u32_be(mut p, err_code)
     h2_frame_encode(H2_FRAME_GOAWAY, 0x00u8, 0, p.view_of())
 }
-
 pub fn h2_build_request_frames(stream_id: u64, method: str, authority: str, scheme: str, path: str, headers: Vec<H2Header>, body: [u8]) -> Vec<u8> {
     let hblock = hpack_encode_request_headers(method, authority, scheme, path, headers)
     let out: Vec<u8> = []

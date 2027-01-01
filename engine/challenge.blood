@@ -1,14 +1,4 @@
 namespace engine
-
-// BloodX engine challenge detection, classification, geo-splash policy,
-// for native BloodX navigation.
-// Strictly NO captcha solver defeat: detects, classifies, reports, fast-fails unsupported
-// challenges, waits on Cloudflare auto-pass interstitials, and dismisses geo-splashes.
-//
-// Adapted from:
-// - gogibeta/aicontrol-browser: plugins/captchafix/index.js, server.js (L2490, L4207), lib/google-serp.js
-// - gogibeta/molipanda: src/engine.rs (MOLI_INCOMPATIBILITY_PROBE_JS)
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum ChallengeKind {
     None,
@@ -26,7 +16,6 @@ pub enum ChallengeKind {
     UnsupportedBrowser,
     RateLimit,
 }
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum ChallengeAction {
     Allow,
@@ -35,7 +24,6 @@ pub enum ChallengeAction {
     ChallengeBlocked,
     FastFailReport,
 }
-
 @derive(Eq, Show, std.Json)
 pub struct ChallengeReport {
     pub kind: ChallengeKind,
@@ -43,7 +31,6 @@ pub struct ChallengeReport {
     pub fast_fail: bool,
     pub reason: str,
 }
-
 pub fn ascii_lower(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let i: u64 = 0
@@ -60,7 +47,6 @@ pub fn ascii_lower(s: str) -> str {
     }
     try { out.to_str()? } catch { _ => s.clone() }
 }
-
 pub fn classify_page(
     url: str,
     status: u64,
@@ -70,7 +56,6 @@ pub fn classify_page(
 ) -> ChallengeReport {
     classify_page_with_low(url, status, title, text, ascii_lower(raw_html))
 }
-
 pub fn classify_page_with_low(
     url: str,
     status: u64,
@@ -81,8 +66,6 @@ pub fn classify_page_with_low(
     let u = ascii_lower(url)
     let t = ascii_lower(title)
     let body = ascii_lower(text)
-
-    // Google /sorry wall
     if u.contains("/sorry/index") || u.contains("google.com/sorry") || body.contains("unusual traffic from your computer network") {
         return ChallengeReport {
             kind: ChallengeKind.GoogleSorry,
@@ -91,15 +74,7 @@ pub fn classify_page_with_low(
             reason: "Google /sorry automated-traffic wall",
         }
     }
-
-    // Only treat vendor script markers as a blocking wall when HTTP != 200
-    // or page text is thin (<1000 chars); rich pages carry latent
-    // footer/login/challenge-platform scripts (HF AwsWaf, SO CF) that must
-    // not false-positive. Strong title/body wall text stays unguarded.
     let is_thin_or_blocked = status != 200 || text.trim().len() < 1000
-
-    // Akamai / splashui bot-wall check BEFORE generic "checking your browser" so non-CF bot walls
-    // (e.g. eBay /splashui/challenge) classify honestly as Akamai and fast-fail in NativeOnly mode.
     if u.contains("/splashui/challenge") || u.contains("/splashui/captcha") || ((t.contains("access denied") || body.contains("access denied")) && body.contains("reference #")) || body.contains("pardon our interruption") {
         return ChallengeReport {
             kind: ChallengeKind.Akamai,
@@ -108,8 +83,6 @@ pub fn classify_page_with_low(
             reason: "Akamai/WAF access denied or splash challenge (native fast-fail)",
         }
     }
-
-    // Cloudflare Managed Interstitial (auto-pass waitable in a real engine)
     if t.contains("just a moment") || body.contains("checking your browser") || body.contains("verifying you are human") || (is_thin_or_blocked && (html_l.contains("cf-browser-verification") || html_l.contains("/cdn-cgi/challenge-platform"))) {
         if html_l.contains("challenges.cloudflare.com/turnstile") || html_l.contains("cf-turnstile") {
             return ChallengeReport {
@@ -126,8 +99,6 @@ pub fn classify_page_with_low(
             reason: "Cloudflare interstitial detected; wait for auto-clearance",
         }
     }
-
-    // Cloudflare Turnstile standalone
     if is_thin_or_blocked && (html_l.contains("challenges.cloudflare.com/turnstile") || html_l.contains("cf-turnstile")) {
         return ChallengeReport {
             kind: ChallengeKind.CloudflareTurnstile,
@@ -136,10 +107,6 @@ pub fn classify_page_with_low(
             reason: "Cloudflare Turnstile present (auto in-browser only)",
         }
     }
-
-    // Unsupported human-required captchas -> fast-fail immediately (0.001s instead of 30s)
-    // Only treat as blocking wall when HTTP != 200 or page text is thin (<1000 chars);
-    // full pages with a latent footer/login recaptcha script must not false-positive.
     if is_thin_or_blocked && (html_l.contains("hcaptcha.com") || html_l.contains("h-captcha")) {
         return ChallengeReport {
             kind: ChallengeKind.HCaptcha,
@@ -188,7 +155,6 @@ pub fn classify_page_with_low(
             reason: "AWS WAF challenge detected; fast-fail",
         }
     }
-
     if status == 429 {
         return ChallengeReport {
             kind: ChallengeKind.RateLimit,
@@ -197,8 +163,6 @@ pub fn classify_page_with_low(
             reason: "HTTP 429 rate limit; fast-fail",
         }
     }
-
-    // Geo-splash / consent interstitial (e.g. BestBuy country selector, EU consent)
     if body.contains("choose a country") || body.contains("choose your country") || body.contains("select your country") || body.contains("select your region") || body.contains("before you continue to google") {
         return ChallengeReport {
             kind: ChallengeKind.GeoSplash,
@@ -207,8 +171,6 @@ pub fn classify_page_with_low(
             reason: "Geo-splash or consent dialog detected",
         }
     }
-
-    // Browser incompatibility wall (MoliPanda MOLI_INCOMPATIBILITY_PROBE_JS)
     if body.contains("your browser is not supported") || body.contains("browser is no longer supported") || body.contains("please enable javascript") || body.contains("javascript is required") {
         return ChallengeReport {
             kind: ChallengeKind.UnsupportedBrowser,
@@ -217,8 +179,6 @@ pub fn classify_page_with_low(
             reason: "Browser/JS incompatibility wall (native fast-fail)",
         }
     }
-
-    // Thin SPA shell (text < 40 chars with >= 3 script tags and HTTP 200)
     if status == 200 && text.trim().len() < 40 && count_sub(html_l, "<script") >= 3 {
         return ChallengeReport {
             kind: ChallengeKind.EmptySpaShell,
@@ -227,7 +187,6 @@ pub fn classify_page_with_low(
             reason: "Empty SPA shell (<40 chars with >=3 scripts); escalate to JS engine",
         }
     }
-
     ChallengeReport {
         kind: ChallengeKind.None,
         action: ChallengeAction.Allow,
@@ -235,7 +194,6 @@ pub fn classify_page_with_low(
         reason: "ok",
     }
 }
-
 pub fn count_sub(haystack: str, needle: str) -> u64 {
     if needle.is_empty() { return 0 }
     let count: u64 = 0
@@ -246,9 +204,6 @@ pub fn count_sub(haystack: str, needle: str) -> u64 {
     }
     count
 }
-
-// Adapted from aicontrol-browser/lib/google-serp.js:
-// verifies real organic search results exist and excludes /aclk ad redirects.
 pub fn has_google_organic_results(links: [str]) -> bool {
     let organic: u64 = 0
     loop (i: u64 = 0) {
@@ -264,24 +219,20 @@ pub fn has_google_organic_results(links: [str]) -> bool {
     }
     organic >= 2
 }
-
 test "classify detects cloudflare interstitial and hcaptcha fast-fail" {
     let cf = classify_page("https://example.com", 403, "Just a moment...", "Checking your browser", "<html><div class=\"cf-browser-verification\"></div></html>")
     assert cf.kind == ChallengeKind.CloudflareInterstitial
     assert cf.action == ChallengeAction.WaitInterstitial
     assert cf.fast_fail == false
-
     let hc = classify_page("https://example.com", 200, "Verify", "Please verify", "<div class=\"h-captcha\" src=\"https://hcaptcha.com/1/api.js\"></div>")
     assert hc.kind == ChallengeKind.HCaptcha
     assert hc.fast_fail == true
 }
-
 test "classify detects empty spa shell for escalation" {
     let spa = classify_page("https://app.example.com", 200, "App", "", "<html><script src=a.js></script><script src=b.js></script><script src=c.js></script></html>")
     assert spa.kind == ChallengeKind.EmptySpaShell
     assert spa.action == ChallengeAction.ChallengeBlocked
 }
-
 test "google organic check ignores aclk ads" {
     let ads_only: Vec<str> = [
         "https://www.googleadservices.com/pagead/aclk?sa=L",
@@ -295,7 +246,6 @@ test "google organic check ignores aclk ads" {
     ]
     assert has_google_organic_results(real_serp.view_of()) == true
 }
-
 test "passive recaptcha script on full 200 page does not false-positive" {
     let long_text = std.bytes.Bytes.with_capacity(1200)
     loop (i: u64 = 0) {
@@ -308,7 +258,6 @@ test "passive recaptcha script on full 200 page does not false-positive" {
     assert rep.kind == ChallengeKind.None
     assert rep.fast_fail == false
 }
-
 test "rich page with latent waf/cf scripts does not false-positive" {
     let long_text = std.bytes.Bytes.with_capacity(1600)
     loop (i: u64 = 0) {

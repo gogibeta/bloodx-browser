@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.19.0 proven-cause regression suite.
-
-Tests:
-1. dynamic_script_src_loading: dynamically inserted <script src="..."> fetches, executes, and fires onload.
-2. web_share_and_content_index: W3C navigator.share/canShare + ContentIndex + ServiceWorkerRegistration.prototype.index.
-3. subresource_preload_script_no_double_fetch: <link rel="preload" as="script"> is not double-fetched while CSS/style preload are fetched cleanly.
-"""
 
 import http.server
 import os
