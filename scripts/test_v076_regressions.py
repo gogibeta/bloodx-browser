@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX regression suite:
-1. WHATWG HTML 13.2.5.6/13.2.5.2/13.2.5.42 rawtext/comment skip in native_fetch_subresources
-   (REG038 /from_js.css fix + <style>/<noscript>/<template>/<textarea>/<!-- --> skip +
-   pre-V8 token/beacon order protection).
-2. REG062 (#746 #bg) & REG063 (#249 #ro) CSS ID selector integrity guard.
-3. Live H2 mux 16/16 2x8 batch histogram preservation guard (h2_mux_fixture --self-test).
-4. Single-source-of-truth version + README + PASS-criteria alignment.
-"""
 _V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import os

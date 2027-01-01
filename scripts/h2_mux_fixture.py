@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.75.0 live local TLS 1.3 + ALPN h2 16-subresource mux fixture.
-
-Serves /index.html with 16 same-origin H2 subresources (4 css, 4 js preloads,
-4 font preloads, 4 images — interleaved with images/fonts before stylesheets to
-prove Fetch/HTML preload priority partitioning and zero render-blocking inversion),
-staggered sizes (2 KiB..48 KiB), and 25 ms per-stream delay.
-"""
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 NODE_SERVER_JS = r"""

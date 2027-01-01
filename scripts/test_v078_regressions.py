@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""BloodX (tests-only): REG077 wire header byte proof, REG076 negative controls, tests-only guard."""
 _V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import importlib.util, os, pathlib, re, socket, subprocess, sys, threading
 R = pathlib.Path(__file__).resolve().parent.parent
-
 def load_mod(name, path):
   spec = importlib.util.spec_from_file_location(name, path)
   m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-
 def raw_get(port, path):
   with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
     s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
@@ -20,7 +17,6 @@ def raw_get(port, path):
   sep = raw.find(b"\r\n\r\n")
   assert sep > 0, raw[:200]
   return raw[:sep], raw[sep + 4:]
-
 def t1_reg077_header_wire_bytes():
   # Negative proof: v0.77 latin-1 encode crash in http.server
   try:
@@ -44,7 +40,6 @@ def t1_reg077_header_wire_bytes():
     print("PASS 1: REG077 fixture wire headers verified (RFC 9110 ASCII + raw obs-text bytes)")
   finally:
     srv.shutdown(); srv.server_close()
-
 def t2_reg076_guard_negative_controls():
   m76 = load_mod("t76", R / "scripts/test_v076_regressions.py")
   nat = (R / "controller/native.blood").read_text(encoding="utf-8")
@@ -68,7 +63,6 @@ def t2_reg076_guard_negative_controls():
   except AssertionError as e:
     assert "install.sh version" in str(e), e
   print("PASS 2: REG076 guards + 3 negative controls verified")
-
 def t3_version_and_registration():
   ver = re.search(r'version:\s*"([^"]+)"', (R / "controller/package.blood").read_text(encoding="utf-8")).group(1)
   assert re.fullmatch(r'\d+\.\d+\.\d+', ver) and ver == _V, ver
@@ -84,13 +78,11 @@ def t3_version_and_registration():
   rm = (R / "README.md").read_text(encoding="utf-8")
   assert f"v0.15–v0.{max_m}" in rm and f"`{excl}` files" in rm and "## Installer & WSL2 Notes" in rm
   print(f"PASS 3: {_V} alignment & run_all_tests.sh registration")
-
 def t4_preservation():
   for s in ("h2_mux_fixture.py", "bench_interleaved_suite.py"):
     r = subprocess.run([sys.executable, str(R / "scripts" / s), "--self-test"], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stdout + r.stderr
   print("PASS 4: H2 mux & interleaved self-tests preserved")
-
 if __name__ == "__main__":
   t1_reg077_header_wire_bytes(); t2_reg076_guard_negative_controls(); t3_version_and_registration(); t4_preservation()
   print("ALL current REGRESSIONS PASSED (4/4)")

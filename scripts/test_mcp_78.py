@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.56.0 MCP 83/83 Full Tool Verification Suite (stdio + HTTP multi-session).
-Enumerates tools/list over BOTH stdio and HTTP, invokes every one of the 78 tools
-against a live local page/session, and writes raw request/response excerpts to
-evidence_v0140/after/mcp_78.log (or BLOODX_MCP_LOG).
-"""
 import http.server, json, os, socket, subprocess, sys, tempfile, threading, time, urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "bin", "bloodx")

@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""BloodX v0.79+ regression suite: version-agnostic REG073 derived-count guard, meta-guard, negative controls."""
 import importlib.util, pathlib, re, subprocess, sys
 R = pathlib.Path(__file__).resolve().parent.parent
 _V = re.search(r'version:\s*"([^"]+)"', (R / "controller/package.blood").read_text(encoding="utf-8")).group(1)
-
 def load_mod(name, path):
   spec = importlib.util.spec_from_file_location(name, path)
   m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-
 def check_meta_guard(test_texts=None, disk_names=None, sh_text=None):
   if test_texts is None:
     files = sorted((R / "scripts").glob("test_v0*.py")) + [R / "tests/test_bloodx_static.py"]
@@ -22,7 +19,6 @@ def check_meta_guard(test_texts=None, disk_names=None, sh_text=None):
     sh_text = (R / "scripts/run_all_tests.sh").read_text(encoding="utf-8")
   sh_names = sorted(set(re.findall(r"test_v0\d+_regressions\.py", sh_text)))
   assert disk_names == sh_names, f"run_all_tests.sh drift: disk={len(disk_names)} sh={len(sh_names)}"
-
 def t1_reg073_derived_count_and_negative_controls():
   m73 = load_mod("t73", R / "scripts/test_v073_regressions.py")
   rm = (R / "README.md").read_text(encoding="utf-8")
@@ -40,7 +36,6 @@ def t1_reg073_derived_count_and_negative_controls():
     except AssertionError as e:
       if needle: assert needle in str(e), (label, e)
   print("PASS 1: REG073 derived-count guard + 4 negative controls")
-
 def t2_meta_guard_and_negative_controls():
   check_meta_guard()
   # Negative control A: hardcoded current version literal in test file
@@ -63,7 +58,6 @@ def t2_meta_guard_and_negative_controls():
   except AssertionError as e:
     assert "stale README count" in str(e), e
   print("PASS 2: meta-guard + 3 negative controls")
-
 def t3_version_surface_consistency():
   assert re.fullmatch(r"\d+\.\d+\.\d+", _V), _V
   for fn in ("engine/package.blood", "v8bridge/package.blood"):
@@ -71,7 +65,6 @@ def t3_version_surface_consistency():
   assert f'VERSION="{_V}"' in (R / "install.sh").read_text(encoding="utf-8")
   assert f'VERSION="${{1:-{_V}}}"' in (R / "scripts/release.sh").read_text(encoding="utf-8")
   print(f"PASS 3: single-source-of-truth version alignment ({_V})")
-
 def t4_preservation():
   for s in ("h2_mux_fixture.py", "bench_interleaved_suite.py"):
     r = subprocess.run([sys.executable, str(R / "scripts" / s), "--self-test"], capture_output=True, text=True, timeout=30)
@@ -79,7 +72,6 @@ def t4_preservation():
   m76 = load_mod("t76", R / "scripts/test_v076_regressions.py")
   m76.check_rawtext_source_guards()
   print("PASS 4: preservation (H2 mux, interleaved, REG076 guards)")
-
 if __name__ == "__main__":
   t1_reg073_derived_count_and_negative_controls()
   t2_meta_guard_and_negative_controls()

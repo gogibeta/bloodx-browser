@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX regression suite:
-1. Deterministic interleaved A/B Suite40 median harness self-test (alternating order,
-   per-site paired deltas, median-of-medians, 95% CI).
-2. Direct-vs-form token/header/cookie parity + round-2 sendBeacon preservation on cold
-   direct nav (dynamic script -> fetch -> round-2 sendBeacon Set-Cookie -> location.reload()
-   with WHATWG HTML §7.4.2.3 Referer + Sec-Fetch-Site: same-origin, zero fragment leak).
-3. Sites-36 PASS-criteria integrity + suite H2 pooled-FD cleanup guard (h2_pool_close).
-4. Single-source-of-truth version alignment + README/install guard.
-"""
 _V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import http.server
 import json

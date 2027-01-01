@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX deterministic interleaved A/B Suite40 median harness.
-
-Alternates build execution order across rounds (Round 0: A->B, Round 1: B->A, ...)
-on the identical 40-site matrix so live network/CDN drift cancels symmetrically.
-Reports per-round medians/p95/PSS, per-site paired deltas (B - A), median-of-medians,
-nonparametric 95% confidence interval for the median paired delta, sign counts,
-and top movers. Supports --self-test for deterministic offline verification.
-"""
 import argparse
 import json
 import math
@@ -51,7 +43,6 @@ def parse_suite_output(text):
       }
   return sites, summary
 def median_ci_95(values):
-  """Exact order-statistic 95% CI for the median (normal approx for n >= 6)."""
   xs = sorted(values)
   n = len(xs)
   if n == 0:

@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""v081 regressions: RFC 6265 Expires/Max-Age epoch rotation, beacon drain/flush, Suite40 honesty."""
 import http.server, json, os, re, socketserver, subprocess, sys, tempfile, threading
 from pathlib import Path
-
 R = Path(__file__).resolve().parent.parent
 COOK = (R / "engine/cookies.blood").read_text(encoding="utf-8")
 NAT = (R / "controller/native.blood").read_text(encoding="utf-8")
@@ -11,15 +9,12 @@ SH = (R / "scripts/run_all_tests.sh").read_text(encoding="utf-8")
 _V = re.search(r'version:\s*"([^"]+)"', (R / "engine/package.blood").read_text(encoding="utf-8")).group(1)
 BIN = R / "bin/bloodx"
 P = F = S = 0
-
 def ok(n, c, d=""):
   global P, F
   if c: P += 1; print(f"  PASS  {n}")
   else: F += 1; print(f"  FAIL  {n}" + (f" ({d})" if d else ""))
-
 def sk(n, r):
   global S; S += 1; print(f"  SKIP  {n} ({r})")
-
 def audit_v081(cook, nat, ste):
   errs = []
   if "pub expires_at: i64" not in cook: errs.append("missing expires_at")
@@ -36,7 +31,6 @@ def audit_v081(cook, nat, ste):
   if "&& engine.jar_has_persistent(s.cookie_jar)" in nat: errs.append("stale cookies.json persistence gate")
   if "tlen >= 1000 ||" not in ste: errs.append("Suite40 PASS criteria weakened")
   return errs
-
 print("=== v081 source + negative-control guards ===")
 errs = audit_v081(COOK, NAT, STE)
 ok("v081_source_guards", not errs, str(errs))
@@ -49,7 +43,6 @@ neg_cases = [
 bad_neg = [n for n, c, nt, st in neg_cases if not audit_v081(c, nt, st)]
 ok("v081_negative_controls_all_fail_on_v080", not bad_neg, f"missed={bad_neg}")
 ok("v081_registered_and_version", "test_v081_regressions.py" in SH and f'version: "{_V}"' in (R / "controller/package.blood").read_text(encoding="utf-8") and len(list((R / "scripts").glob("test_v*_regressions.py"))) == len(re.findall(r"test_v\d+_regressions\.py", SH)))
-
 print("=== v081 local HTTP token-lifecycle fixture ===")
 HITS = []
 class _H(http.server.BaseHTTPRequestHandler):
@@ -74,7 +67,6 @@ class _H(http.server.BaseHTTPRequestHandler):
     if n: self.rfile.read(n)
     HITS.append(("POST", self.path, self.headers.get("Cookie", "")))
     self.send_response(204); self.send_header("Set-Cookie", "BCN=ok1; Path=/; Max-Age=60"); self.end_headers()
-
 srv = socketserver.TCPServer(("127.0.0.1", 0), _H)
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -91,6 +83,5 @@ try:
       ok("v081_live_beacon_and_expiry", r1.returncode == 0 and r2.returncode == 0 and any(m == "POST" and p == "/b" for m, p, _ in HITS) and "OLD=dead0" not in r2.stdout and "BCN=ok1" in r2.stdout and "OLD" not in cs, f"hits={HITS} out={r2.stdout[:120]}")
 finally:
   srv.shutdown(); srv.server_close()
-
 print(f"RESULT: {P} passed, {F} failed, {S} skipped")
 sys.exit(1 if F else 0)

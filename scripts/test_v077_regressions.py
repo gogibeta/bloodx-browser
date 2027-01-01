@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""BloodX: multibyte UTF-8 sweep, slice audit, live UTF-8+MCP truncation, preservation."""
 import http.server, json, os, pathlib, re, socketserver, subprocess, sys, threading
 R = pathlib.Path(__file__).resolve().parent.parent
 B = pathlib.Path(os.environ.get("BLOODX_BIN", str(R / "bin" / "bloodx")))
-
 def fixture():
   c = [
     '<!doctype html><html><head><meta charset="utf-8"><title>TLS — 日本語 🔒</title>',
@@ -21,7 +19,6 @@ def fixture():
       c.append(f"<p>{p}<{ch}a>{ch}<a{ch}><span>TLS {ch}</span></p>")
   c += [f'<button>{"a"*79}é tail</button>', f'<a href="/w">{"b"*78}中文 link</a>', f'<button>{"c"*77}🔒e\u0301 end</button></body></html>']
   return "\n".join(c)
-
 def scan(html, buggy):
   b = html.encode("utf-8")
   low = bytes(x + 32 if 65 <= x <= 90 else x for x in b)
@@ -56,7 +53,6 @@ def scan(html, buggy):
         m = re.search(rb'href=["\']([^"\']+)["\']', b[lt + 1:gt])
         if m: urls.append(m.group(1).decode("utf-8"))
   return urls, 0
-
 def make_utf8_server(seen):
   hb = fixture().encode("utf-8")
   css = b"body{color:#111}"
@@ -90,14 +86,12 @@ def make_utf8_server(seen):
     allow_reuse_address = True
     daemon_threads = True
   return Srv(("127.0.0.1", 0), H)
-
 def t1():
   h = fixture()
   assert scan(h, True)[1] == 1
   u, tr = scan(h, False)
   assert tr == 0 and u == ["/ok.css"], (tr, u)
   print("PASS 1: multibyte UTF-8 sweep")
-
 def t2():
   cn = (R / "controller/native.blood").read_text(encoding="utf-8")
   ed = (R / "engine/dom.blood").read_text(encoding="utf-8")
@@ -110,7 +104,6 @@ def t2():
   bad = [f"{p.relative_to(R)}:{i}" for d in ("controller", "engine", "v8bridge") for p in sorted((R / d).glob("*.blood")) if p.name != "web_bootstrap.blood" for i, l in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if r1.search(l) or r2.search(l)]
   assert not bad, bad
   print("PASS 2: static UTF-8 slice-audit guard")
-
 def t3():
   if not B.exists():
     print("SKIP 3: bin/bloodx absent")
@@ -141,7 +134,6 @@ def t3():
     print(f"PASS 3: live UTF-8 + obs-text header + MCP ({seen})")
   finally:
     srv.shutdown(); srv.server_close()
-
 def t4():
   for s in ("h2_mux_fixture.py", "bench_interleaved_suite.py"):
     r = subprocess.run([sys.executable, str(R / "scripts" / s), "--self-test"], capture_output=True, text=True, timeout=30)
@@ -153,7 +145,6 @@ def t4():
   rm = (R / "README.md").read_text(encoding="utf-8")
   assert ver in rm and "## Installer & WSL2 Notes" in rm and "--uninstall" in rm
   print(f"PASS 4: preservation & {ver} alignment")
-
 if __name__ == "__main__":
   t1(); t2(); t3(); t4()
   print("ALL current REGRESSIONS PASSED (4/4)")

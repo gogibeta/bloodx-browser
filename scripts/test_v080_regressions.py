@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.80+ regression suite: REG075 stray-f AST proof, py_compile+AST undefined-name/stray-token meta-guard & negative controls."""
 import ast, builtins, importlib.util, pathlib, py_compile, re, subprocess, sys, tempfile
 R = pathlib.Path(__file__).resolve().parent.parent
 _V = re.search(r'version:\s*"([^"]+)"', (R / "controller/package.blood").read_text(encoding="utf-8")).group(1)

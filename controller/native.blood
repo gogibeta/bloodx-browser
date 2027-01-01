@@ -1507,6 +1507,24 @@ fn flush_pending_beacons(mut s: BrowserSession, mut sess: v8bridge.V8PageSession
     }
     s.wire_drain_reqs += sent
 }
+fn fire_pagehide_and_flush(mut s: BrowserSession, url: str) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    if !url.is_empty() {
+        match s.v8_sess {
+            .Some(prev_sess0) => {
+                let prev_sess = prev_sess0.clone()
+                s.v8_sess = .None
+                let _ = v8bridge.v8_session_run_script(mut prev_sess,
+                    "try{Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('pagehide'));}catch(_){}",
+                    "bloodx:pagehide.js", false)
+                v8bridge.v8_session_drain_event_loop(mut prev_sess, false, 256, false)
+                flush_pending_beacons(mut s, mut prev_sess, url, std.perf.now_ns())
+                s.v8_sess = .Some(prev_sess)
+            }
+            .None => ()
+        }
+    }
+    engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
+}
 fn record_sgss_diag(mut s: BrowserSession, raw_cookie: str, hop_t0: u64) {
     let t = raw_cookie.trim()
     if !t.starts_with("SG_SS=") { return }
@@ -1830,6 +1848,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     let http_m = if req.method == "__BEACON_POST__" { "POST" } else { "GET" }
                     let bp = engine.parse_url(target_u)
                     let b_sfs = compute_sec_fetch_site(page_parts, bp)
+                    engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
                     let b_ck = engine.jar_cookie_header(s.cookie_jar, bp.host, bp.path, bp.scheme == "https")
                     let b_ref = apply_referrer_policy(page_url, target_u, s.referrer_policy)
                     let b_hdrs = engine.subresource_headers(s.profile, b_ck, b_ref, "empty", "no-cors", b_sfs, "")
@@ -2377,7 +2396,7 @@ fn native_run_v8blood_page(
             }
         }
     }
-    if !ssr_rich { flush_pending_beacons(mut s, mut sess, page_url, adj_hop_t0) }
+    flush_pending_beacons(mut s, mut sess, page_url, adj_hop_t0)
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
     loop (jci: u64 = 0) {
         if jci >= js_cookies.len() { break }
@@ -2458,22 +2477,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         }
         return "{\"ok\":true,\"url\":${json_quote(s.current_url)},\"title\":${json_quote(s.current_title)},\"status\":${std.text.show(s.current_status)},\"hash_only\":true,\"path\":\"native\"}"
     }
-    engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
-    if !s.current_url.is_empty() {
-        match s.v8_sess {
-            .Some(prev_sess0) => {
-                let prev_sess = prev_sess0.clone()
-                s.v8_sess = .None
-                let _ = v8bridge.v8_session_run_script(mut prev_sess,
-                    "try{Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('pagehide'));}catch(_){}",
-                    "bloodx:pagehide.js", false)
-                v8bridge.v8_session_drain_event_loop(mut prev_sess, false, 256, false)
-                flush_pending_beacons(mut s, mut prev_sess, s.current_url, std.perf.now_ns())
-                s.v8_sess = .Some(prev_sess)
-            }
-            .None => ()
-        }
-    }
+    fire_pagehide_and_flush(mut s, s.current_url)
     let args_cur = std.json.Cursor.new(std.bytes.of_str(args_json))
     let from_page = cur_bool(args_cur, "from_page", false)
     let cur_ref = ""
@@ -2501,9 +2505,10 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         let wp = engine.parse_url(cur_target)
         if (wp.scheme == "https" || wp.scheme == "http") && !wp.host.is_empty() && wp.path != "/" {
             let root_u = "${wp.scheme}://${wp.host_header}/"
-            let wout = native_fetch_with_ref(mut s, root_u.clone(), "", "none")
-            if wout.ok {
-                cur_ref = wout.final_url.clone()
+            let _ = native_navigate(mut s, root_u.clone(), false, false, "{}")
+            if !s.current_url.is_empty() && s.current_status >= 200 && s.current_status < 400 {
+                fire_pagehide_and_flush(mut s, s.current_url)
+                cur_ref = apply_referrer_policy(s.current_url, cur_target, s.referrer_policy)
                 cur_sfs = "same-origin"
             }
         }
@@ -2577,6 +2582,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
                 let fp_body = try { fcur.field("body")?.as_str()? } catch { _ => "" }
                 let fp_ct = try { fcur.field("content_type")?.as_str()? } catch { _ => "application/x-www-form-urlencoded" }
                 if !fp_url.is_empty() {
+                    fire_pagehide_and_flush(mut s, out.final_url)
                     let tp_n = engine.parse_url(fp_url)
                     let p_sfs_n = compute_sec_fetch_site(nav_parts, tp_n)
                     let p_ref_n = apply_referrer_policy(out.final_url, fp_url, s.referrer_policy)
@@ -2609,6 +2615,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             let raw_nav = if is_reload { js_nav[11..js_nav.len()].clone() } else { js_nav }
             let next_u = engine.resolve_url(out.final_url, raw_nav)
             if !next_u.is_empty() && (next_u != out.final_url || (is_reload && reload_hops < 2)) {
+                fire_pagehide_and_flush(mut s, out.final_url)
                 let is_self_reload = is_reload && next_u == out.final_url
                 if is_self_reload { reload_hops += 1 }
                 let np2 = engine.parse_url(next_u)
@@ -2702,7 +2709,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.81.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.82.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 fn sync_discarded_tabs(mut s: BrowserSession) {
     if s.router.tabs.len() <= 1 { return }
@@ -3227,6 +3234,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                     nav_url = late_nav
                 }
             }
+            flush_pending_beacons(mut s, mut sess, s.current_url, clk_t0)
             let clk_cookies = v8bridge.v8_session_take_cookies(sess)
             let clk_host = engine.parse_url(s.current_url).host
             loop (cci: u64 = 0) {
@@ -3241,6 +3249,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             if !ok_flag { return res_json }
             let navigated = false
             if !post_url.is_empty() {
+                fire_pagehide_and_flush(mut s, s.current_url)
                 let pp_c = engine.parse_url(s.current_url)
                 let tp_c = engine.parse_url(post_url)
                 let p_sfs = compute_sec_fetch_site(pp_c, tp_c)
@@ -3325,6 +3334,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             s.v8_sess = .None
             v8bridge.v8_session_drain_event_loop(mut sess, false, 1024, false)
             let _ = native_v8_drain_network(mut s, mut sess, s.current_url, false, ty_t0, ty_t0, false, false)
+            flush_pending_beacons(mut s, mut sess, s.current_url, ty_t0)
             let ty_ck = v8bridge.v8_session_take_cookies(sess)
             if !ty_ck.is_empty() {
                 let ty_host = engine.parse_url(s.current_url).host
@@ -3374,6 +3384,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             s.v8_sess = .None
             v8bridge.v8_session_drain_event_loop(mut sess, false, 1024, false)
             let _ = native_v8_drain_network(mut s, mut sess, s.current_url, false, fl_t0, fl_t0, false, false)
+            flush_pending_beacons(mut s, mut sess, s.current_url, fl_t0)
             let ty_ck = v8bridge.v8_session_take_cookies(sess)
             if !ty_ck.is_empty() {
                 let ty_host = engine.parse_url(s.current_url).host
@@ -3460,6 +3471,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
                     nav_url = late_nav
                 }
             }
+            flush_pending_beacons(mut s, mut sess, s.current_url, pk_t0)
             let pk_cookies = v8bridge.v8_session_take_cookies(sess)
             let pk_host = engine.parse_url(s.current_url).host
             loop (pkci: u64 = 0) {
@@ -3471,6 +3483,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             s.v8_sess = .Some(sess)
             let navigated = false
             if !post_url.is_empty() {
+                fire_pagehide_and_flush(mut s, s.current_url)
                 let pp_k = engine.parse_url(s.current_url)
                 let tp_k = engine.parse_url(post_url)
                 let p_sfs = compute_sec_fetch_site(pp_k, tp_k)

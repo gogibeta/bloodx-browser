@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.33.0 Muse-Style Agentic Control Verification (ZERO Screenshots, MCP Only).
-Drives BloodX across 10 real public sites purely via structured accessibility/DOM snapshots
-and ref-based actions (e1, e2...), recording per-site raw logs in evidence_v0140/after/mcp_agentic_<site>.log.
-"""
 import json, os, statistics, subprocess, sys, time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "bin", "bloodx")

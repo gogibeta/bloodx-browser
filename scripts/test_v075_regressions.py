@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX regression suite:
-1. H2 mux collection source guards + live local H2 fixture --self-test (v0.74 cap=2 FAIL vs v0.75 2x8=16 PASS).
-2. Live local H2 mux fixture against compiled bloodx binary (16 mixed css/js/font/img subresources,
-   max concurrent streams == 8, batch histogram, priority order, zero duplicates, cookie/header parity,
-   wall-time vs sequential baseline).
-3. Interleaved A/B Suite40 harness (--self-test + per-build isolated HOME guard).
-4. Version single-source-of-truth + README alignment + preservation guards.
-"""
 _V = __import__("re").search(r'version:\s*"([^"]+)"', open(__import__("pathlib").Path(__file__).resolve().parent.parent / "controller/package.blood").read()).group(1)
 import os
 import subprocess

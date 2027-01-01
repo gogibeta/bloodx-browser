@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.33.0 Headless vs Headed Parity Verification.
-Runs identical flows (CreepJS, real-site matrix subset, agentic form/click/type,
-and PNG screenshot dimensions + non-blank SHA-256) in BOTH:
-  - Headless mode: `./bin/bloodx mcp` (stdio)
-  - Headed mode:   `./bin/bloodx serve --port 19479` (HTTP live-view + MCP)
-Writes raw evidence to evidence_v0140/after/headless_vs_headed.log.
-"""
 import base64, hashlib, json, os, struct, subprocess, sys, time, urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "bin", "bloodx")

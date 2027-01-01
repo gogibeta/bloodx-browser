@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Live 20-Wikipedia-tab retention, switch_tab, and RAM benchmark for BloodX."""
 import json
 import os
 import shutil
