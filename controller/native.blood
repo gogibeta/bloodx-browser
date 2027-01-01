@@ -310,7 +310,7 @@ fn native_proxy_http_once(mut s: BrowserSession, proxy_host: str, proxy_port: u6
     let body_s = decode_http_body(body_b, resp_hdr.content_encoding)
     FetchOutcome { ok: true, status: resp_hdr.status, final_url: url.clone(), html: body_s, error_code: "", error_detail: resp_hdr.location }
 }
-fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str, user_activated: bool) -> FetchOutcome needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
+fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, referer: str, sec_fetch_site: str, user_activated: bool) -> FetchOutcome needs { std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32.to_u32() }, port: parts.port.to_u16() }
     let ts = std.os.Timespec { sec: 5, nsec: 0 }
     let fd = try { std.sys.Net.connect(addr, .Some(ts))? } catch {
@@ -374,7 +374,7 @@ fn native_http_once(mut s: BrowserSession, parts: engine.UrlParts, ip_u32: u64, 
         if hlow.starts_with("set-cookie:") && hl.len() > 11 {
             let scv = hl[11..hl.len()].trim()
             raw_sc.push(scv.clone())
-            engine.jar_ingest_set_cookie(mut s.cookie_jar, scv, parts.host)
+            engine.jar_ingest_set_cookie_at(mut s.cookie_jar, scv, parts.host, now_epoch_sec())
         } else if hlow.starts_with("content-security-policy:") && hl.len() > 24 {
             s.current_csp = hl[24..hl.len()].trim().clone()
         } else if hlow.starts_with("referrer-policy:") && hl.len() > 16 {
@@ -546,7 +546,7 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
             if !cr_rp.is_empty() { s.referrer_policy = engine.ascii_lower(cr_rp) }
             loop (ci: u64 = 0) {
                 if ci >= cr.set_cookies.len() { break }
-                engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], parts.host)
+                engine.jar_ingest_set_cookie_at(mut s.cookie_jar, cr.set_cookies[ci], parts.host, now_epoch_sec())
                 continue(ci + 1)
             }
             if net_trace_enabled() {
@@ -602,7 +602,7 @@ fn native_tls_http_once(mut s: BrowserSession, url: str, parts: engine.UrlParts,
     let set_cookies = resp.headers.get_all("set-cookie")
     loop (ci: u64 = 0) {
         if ci >= set_cookies.len() { break }
-        engine.jar_ingest_set_cookie(mut s.cookie_jar, set_cookies[ci], parts.host)
+        engine.jar_ingest_set_cookie_at(mut s.cookie_jar, set_cookies[ci], parts.host, now_epoch_sec())
         continue(ci + 1)
     }
     if net_trace_enabled() {
@@ -825,7 +825,7 @@ pub fn native_http_request(
             if cr.ok {
                 loop (ci: u64 = 0) {
                     if ci >= cr.set_cookies.len() { break }
-                    engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[ci], cur_p.host)
+                    engine.jar_ingest_set_cookie_at(mut s.cookie_jar, cr.set_cookies[ci], cur_p.host, now_epoch_sec())
                     continue(ci + 1)
                 }
                 let is_redir = (cr.status == 301 || cr.status == 302 || cr.status == 303 || cr.status == 307 || cr.status == 308) && !cr.location.is_empty() && redir < 4
@@ -927,7 +927,7 @@ pub fn native_http_request(
             let hl = hlines[hi].trim()
             let hlow = engine.ascii_lower(hl)
             if hlow.starts_with("set-cookie:") && hl.len() > 11 {
-                engine.jar_ingest_set_cookie(mut s.cookie_jar, hl[11..hl.len()].trim(), parts.host)
+                engine.jar_ingest_set_cookie_at(mut s.cookie_jar, hl[11..hl.len()].trim(), parts.host, now_epoch_sec())
             } else if hlow.starts_with("content-type:") && hl.len() > 13 {
                 ct_val = hl[13..hl.len()].trim()
             }
@@ -1003,7 +1003,7 @@ pub fn native_http_request(
     let set_cookies = resp.headers.get_all("set-cookie")
     loop (ci: u64 = 0) {
         if ci >= set_cookies.len() { break }
-        engine.jar_ingest_set_cookie(mut s.cookie_jar, set_cookies[ci], parts.host)
+        engine.jar_ingest_set_cookie_at(mut s.cookie_jar, set_cookies[ci], parts.host, now_epoch_sec())
         continue(ci + 1)
     }
     let ce = match resp.header("content-encoding") {
@@ -1350,7 +1350,7 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
                             let u = burls[bi]
                             let d = bdests[bi]
                             let bp = engine.parse_url(u)
-                            loop (ci: u64 = 0) { if ci >= r.set_cookies.len() { break }; engine.jar_ingest_set_cookie(mut s.cookie_jar, r.set_cookies[ci], bp.host); continue(ci + 1) }
+                            loop (ci: u64 = 0) { if ci >= r.set_cookies.len() { break }; engine.jar_ingest_set_cookie_at(mut s.cookie_jar, r.set_cookies[ci], bp.host, now_epoch_sec()); continue(ci + 1) }
                             let blen = r.body.len()
                             total_bytes += blen
                             fetched += 1
@@ -1461,6 +1461,52 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     }
     fetched
 }
+fn now_epoch_sec() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+fn flush_pending_beacons(mut s: BrowserSession, mut sess: v8bridge.V8PageSession, page_url: str, hop_t0: u64) needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+    let pp = engine.parse_url(page_url)
+    let f_t0 = std.perf.now_ns()
+    let pre_ck = v8bridge.v8_session_take_cookies(sess)
+    let now_s = now_epoch_sec()
+    loop (ci: u64 = 0) {
+        if ci >= pre_ck.len() { break }
+        record_sgss_diag(mut s, pre_ck[ci], hop_t0)
+        engine.jar_ingest_set_cookie_at(mut s.cookie_jar, pre_ck[ci], pp.host, now_s)
+        continue(ci + 1)
+    }
+    let reqs = v8bridge.v8_session_take_http_reqs(sess)
+    let sent: u64 = 0
+    loop (ri: u64 = 0) {
+        if ri >= reqs.len() || sent >= 4 || (std.perf.now_ns() - f_t0) / 1_000_000 > 400 { break }
+        let rq = reqs[ri]
+        if rq.method != "__BEACON_POST__" && rq.method != "__BEACON_GET__" { continue(ri + 1) }
+        sent += 1
+        let http_m = if rq.method == "__BEACON_POST__" { "POST" } else { "GET" }
+        let resolved = engine.resolve_url(page_url, rq.url)
+        let target_u = if resolved.is_empty() { rq.url.clone() } else { resolved }
+        let bp = engine.parse_url(target_u)
+        let b_sfs = compute_sec_fetch_site(pp, bp)
+        engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
+        let b_ck = engine.jar_cookie_header(s.cookie_jar, bp.host, bp.path, bp.scheme == "https")
+        let b_ref = apply_referrer_policy(page_url, target_u, s.referrer_policy)
+        let b_hdrs = engine.subresource_headers(s.profile, b_ck, b_ref, "empty", "no-cors", b_sfs, "")
+        if http_m != "GET" || b_sfs != "same-origin" { b_hdrs.push(engine.NavHeader { name: "Origin", value: "${pp.scheme}://${pp.host_header}" }) }
+        if !rq.content_type.is_empty() { b_hdrs.push(engine.NavHeader { name: "Content-Type", value: rq.content_type.clone() }) }
+        let res = native_http_request(mut s, http_m, target_u, b_hdrs, rq.body, b_ref)
+        engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
+        if res.ok {
+            let b_fresh_ck = engine.jar_document_cookie_header(s.cookie_jar, pp.host, pp.path, pp.scheme == "https")
+            if !b_fresh_ck.is_empty() {
+                let _ = v8bridge.v8_session_run_script(mut sess,
+                    "try{const __st=globalThis.__bx_internal_state;__st&&__st.mergeServerCookies&&__st.mergeServerCookies(${json_quote(b_fresh_ck)});}catch(_){}",
+                    "bloodx:beacon_flush_ck.js", false)
+            }
+        }
+        continue(ri + 1)
+    }
+    s.wire_drain_reqs += sent
+}
 fn record_sgss_diag(mut s: BrowserSession, raw_cookie: str, hop_t0: u64) {
     let t = raw_cookie.trim()
     if !t.starts_with("SG_SS=") { return }
@@ -1520,7 +1566,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
         loop (pci: u64 = 0) {
             if pci >= pre_ck.len() { break }
             record_sgss_diag(mut s, pre_ck[pci], hop_t0)
-            engine.jar_ingest_set_cookie(mut s.cookie_jar, pre_ck[pci], page_parts.host)
+            engine.jar_ingest_set_cookie_at(mut s.cookie_jar, pre_ck[pci], page_parts.host, now_epoch_sec())
             continue(pci + 1)
         }
         let raw_reqs = v8bridge.v8_session_take_http_reqs(sess)
@@ -1531,11 +1577,11 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
             if oi >= raw_reqs.len() { break }
             let rq = raw_reqs[oi]
             let is_beacon = rq.method == "__BEACON_POST__" || rq.method == "__BEACON_GET__"
-            let is_low = (is_beacon && !(beacon_reqs < 4 && cur_ms < 900 && round < 4)) || rq.url.ends_with(".svg")
+            let is_low = (is_beacon && !(beacon_reqs < 8 && cur_ms < 2200 && round < 8)) || rq.url.ends_with(".svg")
             if is_low { deferred.push(rq.clone()) } else { ordered.push(rq.clone()) }
             continue(oi + 1)
         }
-        let keep_low = !ssr_rich && cur_ms < 900 && round < 4
+        let keep_low = !ssr_rich && cur_ms < 2200 && round < 8
         if keep_low {
             loop (di: u64 = 0) {
                 if di >= deferred.len() { break }
@@ -1778,8 +1824,9 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     v8bridge.v8_session_resolve_script(sess, req.id, false, target_u, "")
                 }
             } else if req.method == "__BEACON_POST__" || req.method == "__BEACON_GET__" {
-                if beacon_reqs < 4 && elapsed_ms < 900 {
+                if beacon_reqs < 8 && elapsed_ms < 2200 {
                     beacon_reqs += 1
+                    round_resolved += 1
                     let http_m = if req.method == "__BEACON_POST__" { "POST" } else { "GET" }
                     let bp = engine.parse_url(target_u)
                     let b_sfs = compute_sec_fetch_site(page_parts, bp)
@@ -1792,6 +1839,7 @@ fn native_v8_drain_network(mut s: BrowserSession, mut sess: v8bridge.V8PageSessi
                     if js_trace { std.sys.Stdio.eprintln("[v8blood-trace] beacon ${http_m} ${target_u} -> ${std.text.show(res.status)} len=${std.text.show(res.html.len())}") }
                     engine.context_record_network(mut s.native_ctx, res.final_url, res.status, res.error_code, res.html.len())
                     if res.ok {
+                        if res.status >= 200 && res.status < 400 { last_progress_ms = (std.perf.now_ns() - base_t0) / 1_000_000 }
                         let b_fresh_ck = engine.jar_document_cookie_header(s.cookie_jar, page_parts.host, page_parts.path, page_parts.scheme == "https")
                         if !b_fresh_ck.is_empty() {
                             let _ = v8bridge.v8_session_run_script(mut sess,
@@ -1934,7 +1982,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
     loop (jci: u64 = 0) {
         if jci >= js_cookies.len() { break }
-        engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], nav_parts.host)
+        engine.jar_ingest_set_cookie_at(mut s.cookie_jar, js_cookies[jci], nav_parts.host, now_epoch_sec())
         continue(jci + 1)
     }
     if !s.native_ctx.contexts.is_empty() {
@@ -2115,7 +2163,7 @@ fn native_run_v8blood_page(
                                 if bi >= b_res.len() { break }
                                 let cr = b_res[bi]
                                 if cr.reused { s.wire_reused_cnt += 1 }
-                                loop (sci: u64 = 0) { if sci >= cr.set_cookies.len() { break }; engine.jar_ingest_set_cookie(mut s.cookie_jar, cr.set_cookies[sci], sp0.host); continue(sci + 1) }
+                                loop (sci: u64 = 0) { if sci >= cr.set_cookies.len() { break }; engine.jar_ingest_set_cookie_at(mut s.cookie_jar, cr.set_cookies[sci], sp0.host, now_epoch_sec()); continue(sci + 1) }
                                 if cr.ok && cr.status >= 200 && cr.status < 300 {
                                     let b_body = decode_http_body(cr.body, cr.content_encoding)
                                     if b_body.len() <= 12582912 {
@@ -2329,11 +2377,12 @@ fn native_run_v8blood_page(
             }
         }
     }
+    if !ssr_rich { flush_pending_beacons(mut s, mut sess, page_url, adj_hop_t0) }
     let js_cookies = v8bridge.v8_session_take_cookies(sess)
     loop (jci: u64 = 0) {
         if jci >= js_cookies.len() { break }
         record_sgss_diag(mut s, js_cookies[jci], t0)
-        engine.jar_ingest_set_cookie(mut s.cookie_jar, js_cookies[jci], host)
+        engine.jar_ingest_set_cookie_at(mut s.cookie_jar, js_cookies[jci], host, now_epoch_sec())
         continue(jci + 1)
     }
     let js_nav = v8bridge.v8_session_take_nav_url(sess)
@@ -2408,6 +2457,22 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             s.history_pos = s.history.len()
         }
         return "{\"ok\":true,\"url\":${json_quote(s.current_url)},\"title\":${json_quote(s.current_title)},\"status\":${std.text.show(s.current_status)},\"hash_only\":true,\"path\":\"native\"}"
+    }
+    engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
+    if !s.current_url.is_empty() {
+        match s.v8_sess {
+            .Some(prev_sess0) => {
+                let prev_sess = prev_sess0.clone()
+                s.v8_sess = .None
+                let _ = v8bridge.v8_session_run_script(mut prev_sess,
+                    "try{Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('pagehide'));}catch(_){}",
+                    "bloodx:pagehide.js", false)
+                v8bridge.v8_session_drain_event_loop(mut prev_sess, false, 256, false)
+                flush_pending_beacons(mut s, mut prev_sess, s.current_url, std.perf.now_ns())
+                s.v8_sess = .Some(prev_sess)
+            }
+            .None => ()
+        }
     }
     let args_cur = std.json.Cursor.new(std.bytes.of_str(args_json))
     let from_page = cur_bool(args_cur, "from_page", false)
@@ -2495,6 +2560,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
             if nav_parts.scheme == "http" || nav_parts.scheme == "https" {
                 wire_subres += native_fetch_subresources(mut s, out.final_url, nav_parts.host, out.html, html_low, hop_t0)
             }
+            engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
             let ck_v8 = engine.jar_document_cookie_header(s.cookie_jar, nav_parts.host, nav_parts.path, nav_parts.scheme == "https")
             if s.init_scripts.is_empty() && !has_runnable_scripts(script_tags, fetch_ext) {
                 native_dispose_v8_session(mut s)
@@ -2573,7 +2639,8 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
         ctx_rep = engine.context_finish_load(mut s.native_ctx, out.final_url, out.status, "text/html", out.html)
         break
     }
-    if !s.profile_dir.is_empty() && engine.jar_has_persistent(s.cookie_jar) {
+    engine.jar_prune_expired(mut s.cookie_jar, now_epoch_sec())
+    if !s.profile_dir.is_empty() {
         let _ = try { std.sys.write_text("${s.profile_dir}/cookies.json", engine.jar_persistent_to_json(s.cookie_jar))?; true } catch { _ => false }
     }
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
@@ -2635,7 +2702,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.80.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.81.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 fn sync_discarded_tabs(mut s: BrowserSession) {
     if s.router.tabs.len() <= 1 { return }
@@ -3165,7 +3232,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             loop (cci: u64 = 0) {
                 if cci >= clk_cookies.len() { break }
                 record_sgss_diag(mut s, clk_cookies[cci], clk_t0)
-                engine.jar_ingest_set_cookie(mut s.cookie_jar, clk_cookies[cci], clk_host)
+                engine.jar_ingest_set_cookie_at(mut s.cookie_jar, clk_cookies[cci], clk_host, now_epoch_sec())
                 continue(cci + 1)
             }
             let dlgs = v8bridge.v8_session_take_dialogs(sess)
@@ -3261,7 +3328,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let ty_ck = v8bridge.v8_session_take_cookies(sess)
             if !ty_ck.is_empty() {
                 let ty_host = engine.parse_url(s.current_url).host
-                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; record_sgss_diag(mut s, ty_ck[tci], ty_t0); engine.jar_ingest_set_cookie(mut s.cookie_jar, ty_ck[tci], ty_host); continue(tci + 1) }
+                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; record_sgss_diag(mut s, ty_ck[tci], ty_t0); engine.jar_ingest_set_cookie_at(mut s.cookie_jar, ty_ck[tci], ty_host, now_epoch_sec()); continue(tci + 1) }
             }
             let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
             s.v8_sess = .Some(sess)
@@ -3310,7 +3377,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let ty_ck = v8bridge.v8_session_take_cookies(sess)
             if !ty_ck.is_empty() {
                 let ty_host = engine.parse_url(s.current_url).host
-                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; record_sgss_diag(mut s, ty_ck[tci], fl_t0); engine.jar_ingest_set_cookie(mut s.cookie_jar, ty_ck[tci], ty_host); continue(tci + 1) }
+                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; record_sgss_diag(mut s, ty_ck[tci], fl_t0); engine.jar_ingest_set_cookie_at(mut s.cookie_jar, ty_ck[tci], ty_host, now_epoch_sec()); continue(tci + 1) }
             }
             let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
             s.v8_sess = .Some(sess)
@@ -3337,7 +3404,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             let ty_ck = v8bridge.v8_session_take_cookies(sess)
             if !ty_ck.is_empty() {
                 let ty_host = engine.parse_url(s.current_url).host
-                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; engine.jar_ingest_set_cookie(mut s.cookie_jar, ty_ck[tci], ty_host); continue(tci + 1) }
+                loop (tci: u64 = 0) { if tci >= ty_ck.len() { break }; engine.jar_ingest_set_cookie_at(mut s.cookie_jar, ty_ck[tci], ty_host, now_epoch_sec()); continue(tci + 1) }
             }
             let snap_now = v8bridge.v8_session_agent_snapshot(sess, 16000)
             s.last_snapshot = snap_now.clone()
@@ -3398,7 +3465,7 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
             loop (pkci: u64 = 0) {
                 if pkci >= pk_cookies.len() { break }
                 record_sgss_diag(mut s, pk_cookies[pkci], pk_t0)
-                engine.jar_ingest_set_cookie(mut s.cookie_jar, pk_cookies[pkci], pk_host)
+                engine.jar_ingest_set_cookie_at(mut s.cookie_jar, pk_cookies[pkci], pk_host, now_epoch_sec())
                 continue(pkci + 1)
             }
             s.v8_sess = .Some(sess)

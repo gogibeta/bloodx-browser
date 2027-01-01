@@ -17,7 +17,6 @@ def clean_env(home_dir: str | None = None) -> dict:
     env["HOME"] = home_dir
   return env
 def test_1_session_cookies_not_persisted_across_process_restarts():
-  """RFC 6265 §5.3: persistent cookies survive cookies.json; session-only cookies do not."""
   seen_cookies = []
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -73,7 +72,6 @@ def test_1_session_cookies_not_persisted_across_process_restarts():
       srv.shutdown()
   print("PASS test_1_session_cookies_not_persisted_across_process_restarts")
 def test_2_http_redirect_preserves_referer_and_sec_fetch_site():
-  """Fetch §4.4: 3xx same-origin redirect on direct nav preserves empty Referer and Sec-Fetch-Site: none."""
   captured = {}
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -113,7 +111,6 @@ def test_2_http_redirect_preserves_referer_and_sec_fetch_site():
       srv.shutdown()
   print("PASS test_2_http_redirect_preserves_referer_and_sec_fetch_site")
 def test_3_slow_ttfb_does_not_starve_async_script_budget():
-  """Cold RTT / slow TTFB (>1.5s) must not starve JS <script async> execution budget."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass

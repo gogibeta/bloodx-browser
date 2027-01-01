@@ -41,7 +41,6 @@ def run_bloodx_mcp(commands, extra_env=None):
   p.wait(timeout=10)
   return out, stderr_txt
 def test_1_google_multihop_cookie_and_profile():
-  """Verify multi-hop Set-Cookie + document.cookie + JS redirect + profile_dir persistence + redacted trace."""
   port = free_port()
   seen_cookies = []
   seen_sfs = []
@@ -99,7 +98,6 @@ def test_1_google_multihop_cookie_and_profile():
     shutil.rmtree(prof, ignore_errors=True)
   return "PASS (3-cookie hop-2 SERP + redacted trace + Sec-Fetch-User + profile_dir reload)"
 def test_2_tls12_coalesced_nginx_pattern():
-  """Verify TLS 1.2 handshake with OpenSSL/nginx server + TLS 1.3 JA4 unchanged."""
   r_doc = subprocess.run([BIN, "doctor"], capture_output=True, text=True, env=dict(os.environ, BLOODX_MODE="native"), timeout=10)
   doc = json.loads(r_doc.stdout)
   assert doc.get("version") == _V, f"expected {_V} got {doc.get('version')}"
@@ -141,7 +139,6 @@ def test_2_tls12_coalesced_nginx_pattern():
     shutil.rmtree(td, ignore_errors=True)
   return "PASS (OpenSSL TLS 1.2 coalesced flight 200 OK)"
 def test_3_npm_scrollto_api():
-  """Verify window/Element scrollTo/scroll/scrollBy options-object + numeric forms + scrollingElement."""
   res, _ = run_bloodx_mcp([
     ("goto", {"url": "data:text/html,<html><body><div id='box'>hi</div></body></html>"}),
         ("evaluate", {"script": """
@@ -166,7 +163,6 @@ def test_3_npm_scrollto_api():
   assert val["isDocEl"] is True
   return "PASS (window+Element scrollTo/scroll/scrollBy + scrollingElement)"
 def test_4_polymer_web_components_lifecycle():
-  """Verify HTMLTemplateElement.content fragment parsing, connectedCallback, attributeChangedCallback, shadowRoot."""
   res, _ = run_bloodx_mcp([
     ("goto", {"url": "data:text/html,<html><body><x-card title='Hello'></x-card></body></html>"}),
         ("evaluate", {"script": """
@@ -202,7 +198,6 @@ def test_4_polymer_web_components_lifecycle():
   assert "Stamped" in val["shadowText"] and "World" in val["shadowText"], f"template stamp failed: {val}"
   return "PASS (observedAttributes + connectedCallback + template.content comment/element tree + shadowRoot)"
 def test_5_vite_sveltekit_hydration_primitives():
-  """Verify URLSearchParams iterators, <link> load microtask, Headers/Request/Response/DOMParser."""
   res, _ = run_bloodx_mcp([
     ("goto", {"url": "data:text/html,<html><head></head><body><div id='app'></div></body></html>"}),
         ("evaluate", {"script": """

@@ -17,7 +17,6 @@ def clean_env(home_dir: str | None = None) -> dict:
     env["HOME"] = home_dir
   return env
 def test_1_ssr_rich_skips_blocking_beacons_and_long_timers():
-  """SSR-rich pages (>=1500 chars) skip low-priority blocking beacons and speculative long timers."""
   beacon_hits = []
   ssr_para = "BloodX SSR content paragraph for median speed verification. " * 40
   class Handler(http.server.BaseHTTPRequestHandler):
@@ -66,7 +65,6 @@ def test_1_ssr_rich_skips_blocking_beacons_and_long_timers():
       srv.shutdown()
   print("PASS test_1_ssr_rich_skips_blocking_beacons_and_long_timers")
 def test_2_form_submit_collects_post_submit_hidden_inputs_and_syncs_cookies():
-  """HTML5 §4.10.21.3: submit listener hidden-input mutations + document.cookie sync before nav."""
   seen = []
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -134,7 +132,6 @@ def test_2_form_submit_collects_post_submit_hidden_inputs_and_syncs_cookies():
       srv.shutdown()
   print("PASS test_2_form_submit_collects_post_submit_hidden_inputs_and_syncs_cookies")
 def test_3_fast_fail_bot_wall_skips_v8_spin():
-  """Hard fast_fail bot-walls (e.g. DataDome 403) stop immediately without spinning V8."""
   heavy_hits = []
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):

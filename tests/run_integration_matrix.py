@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""BloodX v0.7.0 End-to-End Integration & Site-Matrix Test Suite (960+ real tests).
-Drives the compiled native ./bin/bloodx binary against:
-  1. Persistent native BloodX JS/DOM/Async/Fingerprint MCP engine session (780+ real tests)
-  2. Live local HTTP/Gzip/Brotli/Cookie/Redirect/External-Script/fetch/XHR server (100+ real tests)
-  3. Live TLS ClientHello / JA3 / JA4 / GREASE / OpenSSL TLS 1.3 ServerHello tests (36 real tests)
-  4. Live 40-site + Google 3 + CreepJS matrix verification (44 recorded live checks)
-"""
 import gzip, hashlib, http.server, json, os, socket, subprocess, sys, tempfile, threading, time
 try:
   import brotli as py_brotli

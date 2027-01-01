@@ -17,7 +17,6 @@ def clean_env(home_dir: str | None = None) -> dict:
     env["HOME"] = home_dir
   return env
 def test_1_awswaf_js_challenge_executes_and_reloads():
-  """AwsWaf JS challenge pages must still execute V8 (not pre-V8 fast-fail) and resolve."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass
@@ -65,7 +64,6 @@ def test_1_awswaf_js_challenge_executes_and_reloads():
       srv.shutdown()
   print("PASS test_1_awswaf_js_challenge_executes_and_reloads")
 def test_2_beacon_only_drain_round_resumes_paused_timers():
-  """Beacon-only drain rounds must resume event-loop timers paused by hasNet==true."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass
@@ -109,7 +107,6 @@ def test_2_beacon_only_drain_round_resumes_paused_timers():
       srv.shutdown()
   print("PASS test_2_beacon_only_drain_round_resumes_paused_timers")
 def test_3_native_only_akamai_wall_fast_fails_without_v8_spin():
-  """In NativeOnly mode, Akamai 'Pardon Our Interruption' stops cleanly without spinning V8."""
   heavy_hits = []
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):

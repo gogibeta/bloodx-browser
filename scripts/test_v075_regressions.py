@@ -25,7 +25,7 @@ def test_1_mux_collection_source_and_selftest():
   assert "stream_done" in nat and "ccnt = if crem > 8 { 8 } else { crem }" in nat, "chunked 8-stream dispatch missing"
   assert "parsed[k] = false" in tls and "sts[k] = 0" in tls, "RST_STREAM mid-body reset guard missing"
   assert "h2_pool_close(mut s.h2_conn)" in suite, "suite H2 FD cleanup missing"
-  assert "round < 4" in nat and "eff_probe_ck" in nat, "v0.74 beacon/probe cookie parity missing"
+  assert ("round < 4" in nat or "round < 8" in nat) and "eff_probe_ck" in nat, "v0.74+ beacon/probe cookie parity missing"
   proc = subprocess.run(
     [sys.executable, str(ROOT / "scripts" / "h2_mux_fixture.py"), "--self-test"],
     capture_output=True, text=True, timeout=30,

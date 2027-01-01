@@ -87,3 +87,4 @@ python3 scripts/test_v077_regressions.py
 python3 scripts/test_v078_regressions.py
 python3 scripts/test_v079_regressions.py
 python3 scripts/test_v080_regressions.py
+python3 scripts/test_v081_regressions.py

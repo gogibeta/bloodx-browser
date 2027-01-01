@@ -17,7 +17,6 @@ def clean_env(home_dir: str | None = None) -> dict:
     env["HOME"] = home_dir
   return env
 def test_1_2000_step_message_channel_fast_no_watchdog_flake():
-  """2,000 chained MessageChannel macrotasks must finish well under 1.5s without hitting the 1,800ms drain cap."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass
@@ -57,7 +56,6 @@ def test_1_2000_step_message_channel_fast_no_watchdog_flake():
       srv.shutdown()
   print(f"PASS test_1_2000_step_message_channel_fast_no_watchdog_flake ({dt_ms:.0f}ms)")
 def test_2_runaway_timer_still_terminated_by_single_watchdog():
-  """An infinite loop inside a setTimeout callback must still be terminated by the reusable watchdog thread."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass
@@ -91,7 +89,6 @@ def test_2_runaway_timer_still_terminated_by_single_watchdog():
       srv.shutdown()
   print(f"PASS test_2_runaway_timer_still_terminated_by_single_watchdog ({dt_ms:.0f}ms)")
 def test_3_drain_step_does_not_leak_global_keys():
-  """Pre-compiled drainReset/drainStep live on non-enumerable __bx_internal_state and leak zero global keys."""
   class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
       pass
