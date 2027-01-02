@@ -98,3 +98,5 @@ python3 scripts/test_v088_regressions.py
 python3 scripts/test_v089_regressions.py
 python3 scripts/test_v090_regressions.py
 python3 scripts/test_v091_regressions.py
+python3 scripts/test_v092_regressions.py
+python3 scripts/test_v093_regressions.py

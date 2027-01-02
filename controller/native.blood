@@ -145,10 +145,10 @@ fn extract_meta_referrer(html: str) -> str {
 }
 fn record_net_body(mut s: BrowserSession, url: str, body: str) {
     if url.is_empty() { return }
-    if s.net_body_urls.len() >= 64 {
-        let ku = Vec.with_capacity<str>(64)
-        let kv = Vec.with_capacity<str>(64)
-        loop (i: u64 = 16) {
+    if s.net_body_urls.len() >= 32 {
+        let ku = Vec.with_capacity<str>(32)
+        let kv = Vec.with_capacity<str>(32)
+        loop (i: u64 = 8) {
             if i >= s.net_body_urls.len() { break }
             ku.push(s.net_body_urls[i].clone())
             kv.push(s.net_body_vals[i].clone())
@@ -158,7 +158,7 @@ fn record_net_body(mut s: BrowserSession, url: str, body: str) {
         s.net_body_vals = move kv
     }
     s.net_body_urls.push(url.clone())
-    s.net_body_vals.push(engine.cap_str(body, 65536))
+    s.net_body_vals.push(engine.cap_str(body, 32768))
 }
 fn origin_key(url: str) -> str {
     let p = engine.parse_url(url)
@@ -1243,6 +1243,7 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
     let c_script: u64 = 0
     let c_font: u64 = 0
     let c_icon: u64 = 0
+    let c_manifest: u64 = 0
     let c_img: u64 = 0
     let c_img_tag: u64 = 0
     let total_bytes: u64 = 0
@@ -1345,12 +1346,15 @@ fn native_fetch_subresources(mut s: BrowserSession, page_url: str, page_host: st
                 } else if tag_low.contains("as=\"image\"") || tag_low.contains("as='image'") || tag_low.contains("as=image") {
                     dest = "image"; mode = if has_cors { "cors" } else { "no-cors" }; prio = 3
                 }
-            } else if is_icon && c_icon == 0 && !s.text_only_fetch {
+            } else if (is_icon && c_icon == 0 && !s.text_only_fetch) || (is_icon && c_icon < 3 && !s.text_only_fetch) {
                 dest = "image"; mode = "no-cors"; prio = 3
+            } else if (rel_val == "manifest" || tag_low.contains("rel=\"manifest\"") || tag_low.contains("rel='manifest'") || tag_low.contains("rel=manifest")) && c_manifest == 0 && !s.text_only_fetch {
+                dest = "manifest"; mode = "cors"; prio = 2
             }
             if !dest.is_empty() {
                 res_href = extract_tag_attr(tag_raw, "href")
                 if is_icon && dest == "image" && !res_href.is_empty() { c_icon += 1 }
+                if dest == "manifest" && !res_href.is_empty() { c_manifest += 1 }
             }
         } else if !s.text_only_fetch && (tag_low.starts_with("img ") || tag_low.starts_with("img	") || tag_low.starts_with("img
 ")) && cand_urls.len() < 16 && c_img_tag < 4 {
@@ -1626,7 +1630,7 @@ fn flush_pending_beacons(mut s: BrowserSession, mut sess: v8bridge.V8PageSession
             continue(ri + 1)
         }
         if pass_sent == 0 { break }
-        v8bridge.v8_session_drain_event_loop(mut sess, false, 64, false)
+        v8bridge.v8_session_drain_event_loop(mut sess, false, 512, false)
         continue(pass + 1)
     }
     let post_ck = v8bridge.v8_session_take_cookies(sess)
@@ -2117,7 +2121,7 @@ pub fn native_v8_eval(mut s: BrowserSession, expr: str) -> v8bridge.V8EvalResult
                 let fire_st = !st_tab.is_empty() && st_tab != std.text.show(s.router.active_tab_id) && !ls_j.is_empty()
                 let init_ls = if fire_st && !st_prev.is_empty() { st_prev.clone() } else { ls_j.clone() }
                 let _ = v8bridge.v8_session_run_script(mut ns,
-                    "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg(${std.text.show(s.profile.screen.inner_width)},${std.text.show(s.profile.screen.inner_height)},${json_quote(s.dpr)},${std.text.show(s.max_touch_points)},${json_quote(s.emulated_media)},${json_quote(s.emulated_color_scheme)},${json_quote(s.current_csp)},${json_quote(s.referrer_policy)},${json_quote(init_ls)},${json_quote(idb_j)},${std.text.show(s.saved_scroll_x)},${std.text.show(s.saved_scroll_y)});}catch(_){}",
+                    "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg({vpCustom:${if s.viewport_custom { "true" } else { "false" }},vpW:${std.text.show(s.profile.screen.inner_width)},vpH:${std.text.show(s.profile.screen.inner_height)},dpr:${json_quote(s.dpr)},maxTouch:${std.text.show(s.max_touch_points)},media:${json_quote(s.emulated_media)},colorScheme:${json_quote(s.emulated_color_scheme)},csp:${json_quote(s.current_csp)},refPol:${json_quote(s.referrer_policy)},ls:${json_quote(init_ls)},idb:${json_quote(idb_j)},scrollX:${std.text.show(s.saved_scroll_x)},scrollY:${std.text.show(s.saved_scroll_y)}});}catch(_){}",
                     "bloodx:v061_eval_cfg.js", false)
                 if fire_st {
                     if s.current_html.is_empty() && !s.current_url.is_empty() && s.current_url != "about:blank" {
@@ -2496,7 +2500,8 @@ fn native_run_v8blood_page(
     }
     let js_t1 = std.perf.now_ns()
     let fresh_cookie_str = engine.jar_document_cookie_header(s.cookie_jar, page_parts_v8.host, page_parts_v8.path, page_parts_v8.scheme == "https")
-    let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, if !fresh_cookie_str.is_empty() { fresh_cookie_str } else { cookie_str }, use_jit, 2500)
+    let v8_budget_ms: u64 = if !use_jit && !ssr_rich { 3500 } else { 2500 }
+    let sess_res = v8bridge.v8_session_new(doc.clone(), s.profile, if !fresh_cookie_str.is_empty() { fresh_cookie_str } else { cookie_str }, use_jit, v8_budget_ms)
     let sess = match sess_res {
         .Ok(v) => v,
         .Err(e) => {
@@ -2895,7 +2900,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.current_text = if dom_mutated || dom_text.len() > np.page.text.len() { dom_text.clone() } else { np.page.text.clone() }
     s.current_markdown = if dom_mutated && dom_text.len() > np.page.text.len() { "# ${s.current_title}\n\n${dom_text}" } else { np.page.markdown.clone() }
     s.current_html = out.html.clone()
-    record_captured_resource(mut s, s.current_url.clone(), "text/html", "document", out.status, out.html.clone(), "navigation", elapsed_ms.to_i64(), [])
+    record_captured_resource(mut s, s.current_url.clone(), "text/html", "document", out.status, engine.cap_str(out.html, 131072), "navigation", elapsed_ms.to_i64(), [])
     s.current_status = out.status
     s.last_challenge = report.clone()
     s.last_elapsed_ms = elapsed_ms
@@ -2905,6 +2910,11 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     s.module_cache_urls = []
     s.module_cache_bodies = []
     s.native_page = np.page
+    if !s.native_ctx.contexts.is_empty() {
+        let ai_c = s.native_ctx.active_idx
+        s.native_ctx.contexts[ai_c].doc.scripts = []
+        s.native_ctx.contexts[ai_c].doc.script_tags = []
+    }
     if push_history {
         history_push(mut s, out.final_url)
     }
@@ -2912,6 +2922,7 @@ pub fn native_navigate(mut s: BrowserSession, url: str, smart: bool, push_histor
     let utid = engine.update_active_tab(mut s.router, out.final_url, s.current_title.clone(), active_cid)
     if s.router.tabs.len() > 1 {
         engine.touch_tab_ms(mut s.router, utid, now_epoch_ms())
+        engine.compact_background_contexts(mut s.native_ctx)
         sync_discarded_tabs(mut s)
     }
     if prev_html_bytes >= 32768 || s.router.tabs.len() > 1 {
@@ -2923,7 +2934,7 @@ pub fn native_health_json(mut s: BrowserSession) -> str needs { std.sys.Fs } {
     let mem = read_self_mem()
     let id_ok = try { engine.validate_identity(s.profile)?; true } catch { _ => false }
     let cores_match = s.profile.hardware_concurrency == engine.coherent_cores(s.host_cores)
-    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.91.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
+    "{\"ok\":true,\"name\":\"bloodx\",\"version\":\"0.93.0\",\"path\":\"native\",\"net_trace_available\":true,\"engine\":\"bloodx-native\",\"mcp_tools\":${std.text.show(count_mcp_tools())},\"mode\":\"Native\",\"js_jit\":${if s.js_jit { "\"maglev\"" } else { "\"off\"" }},\"js_jit_wx\":true,\"js_jit_fallbacks\":${std.text.show(s.jit_fallback_count)},\"last_jit_fallback\":${json_quote(s.last_jit_fallback)},\"identity_valid\":${if id_ok { "true" } else { "false" }},\"identity_sealed\":${if s.profile.sealed { "true" } else { "false" }},\"host_cores\":${std.text.show(s.host_cores)},\"profile_cores\":${std.text.show(s.profile.hardware_concurrency)},\"cores_match\":${if cores_match { "true" } else { "false" }},\"profile_voices\":${std.text.show(s.profile.voice_count)},\"profile_fonts\":${std.text.show(s.profile.font_count)},\"timezone\":${json_quote(s.profile.timezone)},\"timezone_offset_min\":${std.text.show(s.profile.timezone_offset_min)},\"current_url\":${json_quote(s.current_url)},\"pss_kb\":${std.text.show(mem.pss_kb)},\"rss_kb\":${std.text.show(mem.rss_kb)}}"
 }
 fn sync_discarded_tabs(mut s: BrowserSession) {
     if s.router.tabs.len() <= 1 { return }
@@ -3006,6 +3017,8 @@ fn freeze_single_tab(mut s: BrowserSession, tid: u64) -> bool needs { v8.Rt, v8b
         s.net_body_urls = []
         s.net_body_vals = []
         s.current_html = ""
+        s.current_images = []
+        s.last_snapshot = ""
     }
     let old_cid = engine.mark_tab_frozen(mut s.router, tid, sy, hist, fjson)
     if !old_cid.is_empty() {
@@ -3156,8 +3169,10 @@ fn record_captured_resource(
     let eff_mime = if !mime.is_empty() { mime.clone() } else { infer_captured_mime(url, rtype) }
     let max_body: u64 = 131072
     let max_total: u64 = 2097152
+    let eff_max_body: u64 = if s.router.tabs.len() > 3 { 65536 } else { max_body }
+    let eff_max_total: u64 = if s.router.tabs.len() > 3 { 1048576 } else { max_total }
     let max_entries: u64 = 64
-    let capped = if body.len() > max_body { engine.cap_str(body, max_body) } else { body.clone() }
+    let capped = if body.len() > eff_max_body { engine.cap_str(body, eff_max_body) } else { body.clone() }
     let cur_total: u64 = 0
     let match_idx: u64 = s.captured_resources.len()
     loop (i: u64 = 0) {
@@ -3170,7 +3185,7 @@ fn record_captured_resource(
         continue(i + 1)
     }
     if match_idx >= s.captured_resources.len() && s.captured_resources.len() >= max_entries { return }
-    let stored_body = if cur_total + capped.len() <= max_total { capped } else { "" }
+    let stored_body = if cur_total + capped.len() <= eff_max_total { capped } else { "" }
     let rh = engine.redact_headers_json(raw_headers)
     let rec = engine.CapturedResource {
         url: url.clone(),
@@ -4185,6 +4200,9 @@ pub fn dispatch_native_tool(mut s: BrowserSession, name: str, args_json: str) ->
     if name == "new_tab" {
         sync_v8_storage_out(mut s)
         s.captured_resources = []
+        s.net_body_urls = []
+        s.net_body_vals = []
+        engine.compact_background_contexts(mut s.native_ctx)
         let u = cur_str(args, "url")
         let target = if u.is_empty() { "about:blank" } else { u }
         native_dispose_v8_session(mut s)

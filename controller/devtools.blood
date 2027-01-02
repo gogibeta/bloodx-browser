@@ -14,7 +14,20 @@ pub struct CdpAuthenticator {
     pub id: str,
     pub protocol: str,
     pub transport: str,
+    pub has_resident_key: bool,
+    pub has_user_verification: bool,
+    pub is_user_verified: bool,
+    pub auto_presence: bool,
     pub credentials: Vec<str>,
+}
+
+pub struct CdpExtension {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub manifest_version: i64,
+    pub enabled: bool,
+    pub content_script: str,
 }
 
 pub struct CdpState {
@@ -43,6 +56,11 @@ pub struct CdpState {
     pub touch_enabled: bool,
     pub next_id: u64,
     pub wd_session_id: str,
+    pub io_stream_ids: Vec<str>,
+    pub io_stream_data: Vec<str>,
+    pub io_stream_offsets: Vec<u64>,
+    pub bidi_subs: Vec<str>,
+    pub extensions: Vec<CdpExtension>,
 }
 
 pub fn cdp_state_new() -> CdpState {
@@ -72,6 +90,11 @@ pub fn cdp_state_new() -> CdpState {
         touch_enabled: false,
         next_id: 1,
         wd_session_id: "bx-wd-1",
+        io_stream_ids: [],
+        io_stream_data: [],
+        io_stream_offsets: [],
+        bidi_subs: [],
+        extensions: [],
     }
 }
 
@@ -243,7 +266,7 @@ pub fn sync_emulation_to_v8(mut s: BrowserSession, locale: str) needs { http.Cli
     let has_sess = match s.v8_sess { .Some(_) => true, .None => false }
     if !has_sess { return }
     let eff_loc = if !locale.is_empty() { locale.clone() } else { s.profile.locale.clone() }
-    let js = "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg(${std.text.show(s.profile.screen.inner_width)},${std.text.show(s.profile.screen.inner_height)},${json_quote(s.dpr)},${std.text.show(s.max_touch_points)},${json_quote(s.emulated_media)},${json_quote(s.emulated_color_scheme)},'','','','',0,0);if(typeof globalThis.__bx_set_emulation_locale_tz==='function')globalThis.__bx_set_emulation_locale_tz(${json_quote(eff_loc)},${json_quote(s.profile.timezone)},${std.text.show(s.profile.timezone_offset_min)});Object.defineProperty(Object.getPrototypeOf(navigator),'userAgent',{get(){return ${json_quote(s.profile.user_agent)};},configurable:true,enumerable:true});}catch(_){}"
+    let js = "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg({vpCustom:${if s.viewport_custom { "true" } else { "false" }},vpW:${std.text.show(s.profile.screen.inner_width)},vpH:${std.text.show(s.profile.screen.inner_height)},dpr:${json_quote(s.dpr)},maxTouch:${std.text.show(s.max_touch_points)},media:${json_quote(s.emulated_media)},colorScheme:${json_quote(s.emulated_color_scheme)}});if(typeof globalThis.__bx_set_emulation_locale_tz==='function')globalThis.__bx_set_emulation_locale_tz(${json_quote(eff_loc)},${json_quote(s.profile.timezone)},${std.text.show(s.profile.timezone_offset_min)});Object.defineProperty(Object.getPrototypeOf(navigator),'userAgent',{get(){return ${json_quote(s.profile.user_agent)};},configurable:true,enumerable:true});}catch(_){}"
     let _ = native_v8_eval(mut s, js)
 }
 fn sync_cdp_init_scripts(mut s: BrowserSession, cdp: CdpState) {
@@ -273,7 +296,7 @@ fn cdp_dispatch_method(
 
     // --- Browser ---
     if method == "Browser.getVersion" {
-        return (cdp_ok(id_json, "{\"protocolVersion\":\"1.3\",\"product\":\"BloodX/0.91.0\",\"revision\":\"native-blood\",\"userAgent\":${json_quote(s.profile.user_agent)},\"jsVersion\":\"v8-blood\"}"), events)
+        return (cdp_ok(id_json, "{\"protocolVersion\":\"1.3\",\"product\":\"BloodX/0.93.0\",\"revision\":\"native-blood\",\"userAgent\":${json_quote(s.profile.user_agent)},\"jsVersion\":\"v8-blood\"}"), events)
     }
     if method == "Browser.close" {
         return (cdp_ok(id_json, "{}"), events)
@@ -336,11 +359,31 @@ fn cdp_dispatch_method(
         let nav_res = native_navigate(mut s, u, false, true, "{}")
         sync_emulation_to_v8(mut s, s.profile.locale)
         if cdp.network_enabled {
+            let ts_now = now_epoch_sec()
             let rid = "req-${std.text.show(cdp.next_id)}"
             cdp.next_id = cdp.next_id + 1
-            events.push("{\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"documentURL\":${json_quote(s.current_url)},\"request\":{\"url\":${json_quote(u)},\"method\":\"GET\",\"headers\":{}},\"timestamp\":0,\"type\":\"Document\"}}")
-            events.push("{\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"timestamp\":0,\"type\":\"Document\",\"response\":{\"url\":${json_quote(s.current_url)},\"status\":${std.text.show(s.current_status)},\"statusText\":\"OK\",\"headers\":{},\"mimeType\":\"text/html\",\"encodedDataLength\":${std.text.show(s.current_html.len())}}}}")
-            events.push("{\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":${json_quote(rid)},\"timestamp\":0,\"encodedDataLength\":${std.text.show(s.current_html.len())}}}")
+            let up = engine.parse_url(s.current_url)
+            let sec_json = if up.scheme == "https" && !up.host.is_empty() {
+                ",\"securityState\":\"secure\",\"securityDetails\":{\"protocol\":\"TLS 1.3\",\"subjectName\":${json_quote(up.host)},\"sanList\":[${json_quote(up.host)}]}"
+            } else { "" }
+            events.push("{\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"documentURL\":${json_quote(s.current_url)},\"request\":{\"url\":${json_quote(u)},\"method\":\"GET\",\"headers\":{\"User-Agent\":${json_quote(s.profile.user_agent)}}},\"timestamp\":${std.text.show(ts_now)},\"type\":\"Document\"}}")
+            events.push("{\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":${json_quote(rid)},\"loaderId\":\"loader-1\",\"timestamp\":${std.text.show(ts_now)},\"type\":\"Document\",\"response\":{\"url\":${json_quote(s.current_url)},\"status\":${std.text.show(s.current_status)},\"statusText\":\"OK\",\"headers\":{\"content-type\":\"text/html\"},\"mimeType\":\"text/html\",\"encodedDataLength\":${std.text.show(s.current_html.len())}${sec_json}}}}")
+            events.push("{\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":${json_quote(rid)},\"timestamp\":${std.text.show(ts_now)},\"encodedDataLength\":${std.text.show(s.current_html.len())}}}")
+            loop (ci: u64 = 0) {
+                if ci >= s.captured_resources.len() || ci >= 32 { break }
+                let cr = s.captured_resources[ci]
+                if cr.url == s.current_url && cr.rtype == "document" { continue(ci + 1) }
+                let srid = "req-${std.text.show(cdp.next_id)}"
+                cdp.next_id = cdp.next_id + 1
+                let srp = engine.parse_url(cr.url)
+                let ssec = if srp.scheme == "https" && !srp.host.is_empty() {
+                    ",\"securityState\":\"secure\",\"securityDetails\":{\"protocol\":\"TLS 1.3\",\"subjectName\":${json_quote(srp.host)},\"sanList\":[${json_quote(srp.host)}]}"
+                } else { "" }
+                events.push("{\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":${json_quote(srid)},\"loaderId\":\"loader-1\",\"documentURL\":${json_quote(s.current_url)},\"request\":{\"url\":${json_quote(cr.url)},\"method\":\"GET\",\"headers\":{}},\"timestamp\":${std.text.show(ts_now)},\"type\":${json_quote(cr.rtype)}}}")
+                events.push("{\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":${json_quote(srid)},\"loaderId\":\"loader-1\",\"timestamp\":${std.text.show(ts_now)},\"type\":${json_quote(cr.rtype)},\"response\":{\"url\":${json_quote(cr.url)},\"status\":${std.text.show(cr.status)},\"statusText\":\"OK\",\"headers\":{\"content-type\":${json_quote(cr.mime)}},\"mimeType\":${json_quote(cr.mime)},\"encodedDataLength\":${std.text.show(cr.size_bytes)}${ssec}}}}")
+                events.push("{\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":${json_quote(srid)},\"timestamp\":${std.text.show(ts_now)},\"encodedDataLength\":${std.text.show(cr.size_bytes)}}}")
+                continue(ci + 1)
+            }
         }
         if cdp.page_enabled {
             events.push("{\"method\":\"Page.frameNavigated\",\"params\":{\"frame\":{\"id\":\"main\",\"url\":${json_quote(s.current_url)},\"mimeType\":\"text/html\"}}}")
@@ -398,22 +441,61 @@ fn cdp_dispatch_method(
             return (cdp_err(id_json, -32602, "pageRanges out of range or invalid"), events)
         }
         let b64 = engine.base64_encode(pbytes.view_of())
+        let tmode = cur_str(params, "transferMode")
+        if tmode == "ReturnAsStream" {
+            let sid = "stream-${std.text.show(cdp.next_id)}"
+            cdp.next_id = cdp.next_id + 1
+            if cdp.io_stream_ids.len() >= 16 {
+                cdp.io_stream_ids = []
+                cdp.io_stream_data = []
+                cdp.io_stream_offsets = []
+            }
+            cdp.io_stream_ids.push(sid.clone())
+            cdp.io_stream_data.push(b64)
+            cdp.io_stream_offsets.push(0)
+            return (cdp_ok(id_json, "{\"stream\":${json_quote(sid)}}"), events)
+        }
         return (cdp_ok(id_json, "{\"data\":${json_quote(b64)}}"), events)
     }
     if method == "Page.getAppManifest" {
-        // Parse <link rel="manifest" href="..."> from current HTML
         let low = engine.ascii_lower(s.current_html)
-        let mpos = try { low.find("rel=\"manifest\"")? } catch { _ => low.len() }
         let murl = ""
-        if mpos < low.len() {
-            let hpos = try { low[mpos..low.len()].find("href=\"")? } catch { _ => low.len() }
-            if hpos < low.len() && mpos + hpos + 6 < s.current_html.len() {
-                let start = mpos + hpos + 6
-                let end = try { s.current_html[start..s.current_html.len()].find("\"")? } catch { _ => 0 }
-                if end > 0 { murl = engine.resolve_url(s.current_url, s.current_html[start..start + end]) }
+        let pos: u64 = 0
+        loop () {
+            let lp = try { low.find_from("<link", pos)? } catch { _ => low.len() }
+            if lp >= low.len() { break }
+            let gt = try { low.find_from(">", lp + 5)? } catch { _ => low.len() }
+            if gt >= low.len() { break }
+            let tag_raw = s.current_html[lp + 1..gt]
+            let rel_v = engine.ascii_lower(extract_tag_attr(tag_raw, "rel"))
+            if rel_v == "manifest" {
+                let href_v = extract_tag_attr(tag_raw, "href")
+                if !href_v.is_empty() { murl = engine.resolve_url(s.current_url, href_v); break }
+            }
+            pos = gt + 1
+        }
+        let mdata = ""
+        if !murl.is_empty() {
+            loop (ci: u64 = 0) {
+                if ci >= s.captured_resources.len() { break }
+                if s.captured_resources[ci].url == murl { mdata = s.captured_resources[ci].body.clone(); break }
+                continue(ci + 1)
             }
         }
-        return (cdp_ok(id_json, "{\"url\":${json_quote(murl)},\"errors\":[],\"data\":\"\"}"), events)
+        let m_name = ""
+        let m_short = ""
+        let m_start = ""
+        let m_disp = ""
+        let installable = false
+        if !mdata.is_empty() {
+            let mc = std.json.Cursor.new(std.bytes.of_str(mdata))
+            m_name = cur_str(mc, "name")
+            m_short = cur_str(mc, "short_name")
+            m_start = cur_str(mc, "start_url")
+            m_disp = cur_str(mc, "display")
+            installable = (!m_name.is_empty() || !m_short.is_empty()) && !m_start.is_empty() && (m_disp == "standalone" || m_disp == "fullscreen" || m_disp == "minimal-ui")
+        }
+        return (cdp_ok(id_json, "{\"url\":${json_quote(murl)},\"errors\":[],\"data\":${json_quote(mdata)},\"parsed\":{\"name\":${json_quote(m_name)},\"short_name\":${json_quote(m_short)},\"start_url\":${json_quote(m_start)},\"display\":${json_quote(m_disp)},\"installable\":${if installable { "true" } else { "false" }}}}"), events)
     }
     if method == "Page.setLifecycleEventsEnabled" {
         return (cdp_ok(id_json, "{}"), events)
@@ -449,11 +531,31 @@ fn cdp_dispatch_method(
         cdp.runtime_enabled = false
         return (cdp_ok(id_json, "{}"), events)
     }
-    if method == "Runtime.runIfWaitingForDebugger" || method == "Runtime.releaseObject" {
+    if method == "Runtime.runIfWaitingForDebugger" {
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Runtime.releaseObject" {
+        let oid = cur_str(params, "objectId")
+        if oid.is_empty() { return (cdp_err(id_json, -32602, "Missing objectId"), events) }
+        let _ = native_v8_eval(mut s, "(() => { const m = globalThis.__bx_remote_objs; if (m) delete m[${json_quote(oid)}]; })()")
         return (cdp_ok(id_json, "{}"), events)
     }
     if method == "Runtime.evaluate" {
         let expr = cur_str(params, "expression")
+        let ret_by_val = cur_bool(params, "returnByValue", true)
+        if !ret_by_val {
+            let oid = "obj-${std.text.show(cdp.next_id)}"
+            cdp.next_id = cdp.next_id + 1
+            let wrap_js = "(() => { const __v = (${expr}); if (__v !== null && (typeof __v === 'object' || typeof __v === 'function')) { if (!globalThis.__bx_remote_objs) Object.defineProperty(globalThis, '__bx_remote_objs', { value: Object.create(null), enumerable: false, configurable: true, writable: true }); const __m = globalThis.__bx_remote_objs; const __ks = Object.keys(__m); if (__ks.length >= 64) delete __m[__ks[0]]; __m[${json_quote(oid)}] = __v; const __cls = (__v && __v.constructor && __v.constructor.name) ? String(__v.constructor.name) : (typeof __v === 'function' ? 'Function' : 'Object'); return JSON.stringify({ type: typeof __v, className: __cls, description: __cls, objectId: ${json_quote(oid)} }); } return JSON.stringify({ type: typeof __v, value: __v }); })()"
+            let er = native_v8_eval(mut s, wrap_js)
+            if !er.ok {
+                return (cdp_ok(id_json, "{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":${json_quote(er.error)}},\"exceptionDetails\":{\"exceptionId\":1,\"text\":${json_quote(er.error)},\"lineNumber\":0,\"columnNumber\":0}}"), events)
+            }
+            if er.value.trim().starts_with("{") {
+                return (cdp_ok(id_json, "{\"result\":${er.value.trim()}}"), events)
+            }
+            return (cdp_ok(id_json, "{\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}"), events)
+        }
         let er = native_v8_eval(mut s, expr)
         if !er.ok {
             return (cdp_ok(id_json, "{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":${json_quote(er.error)}},\"exceptionDetails\":{\"exceptionId\":1,\"text\":${json_quote(er.error)},\"lineNumber\":0,\"columnNumber\":0}}"), events)
@@ -462,14 +564,34 @@ fn cdp_dispatch_method(
     }
     if method == "Runtime.callFunctionOn" {
         let fdecl = cur_str(params, "functionDeclaration")
-        let er = native_v8_eval(mut s, "($fdecl)()")
+        let oid = cur_str(params, "objectId")
+        let call_js = if !oid.is_empty() {
+            "(() => { const __m = globalThis.__bx_remote_objs; if (!__m || !(${json_quote(oid)} in __m)) throw new Error('Could not find object with given id'); const __r = (${fdecl}).call(__m[${json_quote(oid)}]); if (__r === undefined) return '{\"type\":\"undefined\"}'; if (__r === null) return '{\"type\":\"object\",\"subtype\":\"null\",\"value\":null}'; const __t = typeof __r; if (__t === 'number' || __t === 'boolean' || __t === 'string') return JSON.stringify({type: __t, value: __r}); return JSON.stringify({type: 'object', value: __r}); })()"
+        } else {
+            "(() => { const __r = ($fdecl)(); if (__r === undefined) return '{\"type\":\"undefined\"}'; if (__r === null) return '{\"type\":\"object\",\"subtype\":\"null\",\"value\":null}'; const __t = typeof __r; if (__t === 'number' || __t === 'boolean' || __t === 'string') return JSON.stringify({type: __t, value: __r}); return JSON.stringify({type: 'object', value: __r}); })()"
+        }
+        let er = native_v8_eval(mut s, call_js)
         if !er.ok {
+            if er.error.contains("Could not find object with given id") {
+                return (cdp_err(id_json, -32000, "Could not find object with given id"), events)
+            }
             return (cdp_ok(id_json, "{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":${json_quote(er.error)}},\"exceptionDetails\":{\"exceptionId\":1,\"text\":${json_quote(er.error)}}}"), events)
+        }
+        if er.value.starts_with("{") {
+            return (cdp_ok(id_json, "{\"result\":${er.value}}"), events)
         }
         return (cdp_ok(id_json, "{\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}"), events)
     }
     if method == "Runtime.getProperties" {
-        return (cdp_ok(id_json, "{\"result\":[]}"), events)
+        let oid = cur_str(params, "objectId")
+        if oid.is_empty() { return (cdp_err(id_json, -32602, "Missing objectId"), events) }
+        let props_js = "(() => { const __m = globalThis.__bx_remote_objs; if (!__m || !(${json_quote(oid)} in __m)) return '__NOT_FOUND__'; const __o = __m[${json_quote(oid)}]; const out = []; for (const k of Object.keys(__o)) { const v = __o[k]; out.push({ name: k, value: { type: typeof v, value: (v !== null && typeof v === 'object') ? String(v) : v }, configurable: true, enumerable: true, isOwn: true }); } return JSON.stringify(out); })()"
+        let er = native_v8_eval(mut s, props_js)
+        if !er.ok || er.value.trim() == "__NOT_FOUND__" {
+            return (cdp_err(id_json, -32000, "Could not find object with given id"), events)
+        }
+        let arr_j = if er.value.trim().starts_with("[") { er.value.trim() } else { "[]" }
+        return (cdp_ok(id_json, "{\"result\":${arr_j}}"), events)
     }
 
     // --- DOM ---
@@ -616,9 +738,21 @@ fn cdp_dispatch_method(
         let h = cur_i64(params, "height", 800)
         if w > 0 { s.profile.screen.inner_width = w.to_u64() }
         if h > 0 { s.profile.screen.inner_height = h.to_u64() }
+        s.viewport_custom = true
         let dsf = cur_i64(params, "deviceScaleFactor", 0)
         if dsf > 0 { s.dpr = std.text.show(dsf) }
         sync_emulation_to_v8(mut s, cdp.emulated_locale)
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "Emulation.clearDeviceMetricsOverride" {
+        s.viewport_custom = false
+        s.profile.screen.inner_width = 1920
+        s.profile.screen.inner_height = 963
+        s.dpr = "1"
+        let has_sess = match s.v8_sess { .Some(_) => true, .None => false }
+        if has_sess {
+            let _ = native_v8_eval(mut s, "try{if(typeof globalThis.__bx_apply_v061_cfg==='function')globalThis.__bx_apply_v061_cfg({clearEmulation:true});}catch(_){}")
+        }
         return (cdp_ok(id_json, "{}"), events)
     }
     if method == "Emulation.setTouchEmulationEnabled" {
@@ -667,6 +801,22 @@ fn cdp_dispatch_method(
     if method == "IO.read" {
         let h = cur_str(params, "handle")
         if h.is_empty() { return (cdp_err(id_json, -32602, "Invalid IO handle"), events) }
+        loop (si: u64 = 0) {
+            if si >= cdp.io_stream_ids.len() { break }
+            if cdp.io_stream_ids[si] == h {
+                let full = cdp.io_stream_data[si]
+                let off_i = cur_i64(params, "offset", -1)
+                let sz_i = cur_i64(params, "size", 0)
+                let cur_off: u64 = if si < cdp.io_stream_offsets.len() { cdp.io_stream_offsets[si] } else { 0 }
+                let off: u64 = if off_i >= 0 { off_i.to_u64() } else { cur_off }
+                let end_p: u64 = if sz_i > 0 && off + sz_i.to_u64() < full.len() { off + sz_i.to_u64() } else { full.len() }
+                let chunk = if off < full.len() { full[off..end_p].clone() } else { "" }
+                if si < cdp.io_stream_offsets.len() { cdp.io_stream_offsets[si] = end_p }
+                let eof = end_p >= full.len()
+                return (cdp_ok(id_json, "{\"data\":${json_quote(chunk)},\"eof\":${if eof { "true" } else { "false" }},\"base64Encoded\":true}"), events)
+            }
+            continue(si + 1)
+        }
         if h == "doc-0" || h == "trace-0" {
             let payload = if h == "doc-0" { s.current_html.clone() } else { "[]" }
             return (cdp_ok(id_json, "{\"data\":${json_quote(payload)},\"eof\":true,\"base64Encoded\":false}"), events)
@@ -676,6 +826,25 @@ fn cdp_dispatch_method(
     if method == "IO.close" {
         let h = cur_str(params, "handle")
         if h.is_empty() { return (cdp_err(id_json, -32602, "Invalid IO handle"), events) }
+        let k_ids: Vec<str> = []
+        let k_dat: Vec<str> = []
+        let k_off: Vec<u64> = []
+        let found_h = false
+        loop (si: u64 = 0) {
+            if si >= cdp.io_stream_ids.len() { break }
+            if cdp.io_stream_ids[si] == h { found_h = true } else {
+                k_ids.push(cdp.io_stream_ids[si].clone())
+                k_dat.push(cdp.io_stream_data[si].clone())
+                k_off.push(if si < cdp.io_stream_offsets.len() { cdp.io_stream_offsets[si] } else { 0 })
+            }
+            continue(si + 1)
+        }
+        cdp.io_stream_ids = k_ids
+        cdp.io_stream_data = k_dat
+        cdp.io_stream_offsets = k_off
+        if !found_h && h != "doc-0" && h != "trace-0" {
+            return (cdp_err(id_json, -32602, "Unknown IO handle: $h"), events)
+        }
         return (cdp_ok(id_json, "{}"), events)
     }
     if method == "Emulation.setEmulatedMedia" {
@@ -832,30 +1001,66 @@ fn cdp_dispatch_method(
     if method == "WebAuthn.addVirtualAuthenticator" {
         let aid = "auth-${std.text.show(cdp.next_id)}"
         cdp.next_id = cdp.next_id + 1
-        cdp.authenticators.push(CdpAuthenticator { id: aid.clone(), protocol: "ctap2", transport: "internal", credentials: [] })
+        let opt = try { params.field("options")? } catch { _ => params }
+        let proto = cur_str(opt, "protocol")
+        let trans = cur_str(opt, "transport")
+        let rk = cur_bool(opt, "hasResidentKey", false)
+        let uv = cur_bool(opt, "hasUserVerification", false)
+        let is_uv = cur_bool(opt, "isUserVerified", false)
+        let auto_p = cur_bool(opt, "automaticPresenceSimulation", true)
+        let eff_p = if proto.is_empty() { "ctap2" } else { proto.clone() }
+        let eff_t = if trans.is_empty() { "internal" } else { trans.clone() }
+        if eff_p != "ctap2" && eff_p != "u2f" {
+            return (cdp_err(id_json, -32602, "Invalid WebAuthn protocol: $eff_p"), events)
+        }
+        if eff_t != "usb" && eff_t != "nfc" && eff_t != "ble" && eff_t != "cable" && eff_t != "internal" && eff_t != "hybrid" {
+            return (cdp_err(id_json, -32602, "Invalid WebAuthn transport: $eff_t"), events)
+        }
+        cdp.authenticators.push(CdpAuthenticator {
+            id: aid.clone(),
+            protocol: eff_p,
+            transport: eff_t,
+            has_resident_key: rk,
+            has_user_verification: uv,
+            is_user_verified: is_uv,
+            auto_presence: auto_p,
+            credentials: [],
+        })
         return (cdp_ok(id_json, "{\"authenticatorId\":${json_quote(aid)}}"), events)
     }
     if method == "WebAuthn.removeVirtualAuthenticator" {
         let aid = cur_str(params, "authenticatorId")
         let kept: Vec<CdpAuthenticator> = []
+        let found_a = false
         loop (i: u64 = 0) {
             if i >= cdp.authenticators.len() { break }
-            if cdp.authenticators[i].id != aid { kept.push(cdp.authenticators[i].clone()) }
+            if cdp.authenticators[i].id == aid { found_a = true } else { kept.push(cdp.authenticators[i].clone()) }
             continue(i + 1)
         }
         cdp.authenticators = kept
+        if !found_a { return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events) }
         return (cdp_ok(id_json, "{}"), events)
     }
     if method == "WebAuthn.addCredential" {
         let aid = cur_str(params, "authenticatorId")
+        let c_cur = try { params.field("credential")? } catch { _ => params }
+        let cid = cur_str(c_cur, "credentialId")
+        let rpid = cur_str(c_cur, "rpId")
+        if cid.is_empty() { return (cdp_err(id_json, -32602, "Missing credentialId"), events) }
+        let sc = cur_i64(c_cur, "signCount", 0)
+        let is_res = cur_bool(c_cur, "isResidentCredential", false)
+        let cred_json = "{\"credentialId\":${json_quote(cid)},\"rpId\":${json_quote(rpid)},\"isResidentCredential\":${if is_res { "true" } else { "false" }},\"signCount\":${std.text.show(sc)}}"
+        let found_a = false
         loop (i: u64 = 0) {
             if i >= cdp.authenticators.len() { break }
             if cdp.authenticators[i].id == aid {
-                cdp.authenticators[i].credentials.push(params_json.clone())
+                cdp.authenticators[i].credentials.push(cred_json.clone())
+                found_a = true
                 break
             }
             continue(i + 1)
         }
+        if !found_a { return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events) }
         return (cdp_ok(id_json, "{}"), events)
     }
     if method == "WebAuthn.getCredentials" {
@@ -867,15 +1072,60 @@ fn cdp_dispatch_method(
             }
             continue(i + 1)
         }
-        return (cdp_ok(id_json, "{\"credentials\":[]}"), events)
+        return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events)
+    }
+    if method == "WebAuthn.removeCredential" {
+        let aid = cur_str(params, "authenticatorId")
+        let cid = cur_str(params, "credentialId")
+        if cid.is_empty() { return (cdp_err(id_json, -32602, "Missing credentialId"), events) }
+        let needle = "\"credentialId\":${json_quote(cid)}"
+        let found_a = false
+        let found_c = false
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id == aid {
+                found_a = true
+                let kc: Vec<str> = []
+                loop (ci: u64 = 0) {
+                    if ci >= cdp.authenticators[i].credentials.len() { break }
+                    if cdp.authenticators[i].credentials[ci].contains(needle) { found_c = true }
+                    else { kc.push(cdp.authenticators[i].credentials[ci].clone()) }
+                    continue(ci + 1)
+                }
+                cdp.authenticators[i].credentials = kc
+                break
+            }
+            continue(i + 1)
+        }
+        if !found_a { return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events) }
+        if !found_c { return (cdp_err(id_json, -32602, "Unknown credentialId: $cid"), events) }
+        return (cdp_ok(id_json, "{}"), events)
     }
     if method == "WebAuthn.clearCredentials" {
         let aid = cur_str(params, "authenticatorId")
+        let found_a = false
         loop (i: u64 = 0) {
             if i >= cdp.authenticators.len() { break }
-            if cdp.authenticators[i].id == aid { cdp.authenticators[i].credentials = [] }
+            if cdp.authenticators[i].id == aid { cdp.authenticators[i].credentials = []; found_a = true }
             continue(i + 1)
         }
+        if !found_a { return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events) }
+        return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "WebAuthn.setUserVerified" || method == "WebAuthn.setAutomaticPresenceSimulation" {
+        let aid = cur_str(params, "authenticatorId")
+        let found_a = false
+        loop (i: u64 = 0) {
+            if i >= cdp.authenticators.len() { break }
+            if cdp.authenticators[i].id == aid {
+                found_a = true
+                if method == "WebAuthn.setUserVerified" { cdp.authenticators[i].is_user_verified = cur_bool(params, "isUserVerified", true) }
+                else { cdp.authenticators[i].auto_presence = cur_bool(params, "enabled", true) }
+                break
+            }
+            continue(i + 1)
+        }
+        if !found_a { return (cdp_err(id_json, -32602, "Unknown authenticatorId: $aid"), events) }
         return (cdp_ok(id_json, "{}"), events)
     }
 
@@ -887,6 +1137,11 @@ fn cdp_dispatch_method(
     if method == "ServiceWorker.disable" {
         cdp.sw_enabled = false
         return (cdp_ok(id_json, "{}"), events)
+    }
+    if method == "ServiceWorker.getRegistrations" {
+        let er = native_v8_eval(mut s, "(() => { const sw = navigator && navigator.serviceWorker; if (!sw || !sw.getRegistrations) return '[]'; return JSON.stringify(sw._regs || []); })()")
+        let arr = if er.ok && er.value.trim().starts_with("[") { er.value.trim() } else { "[]" }
+        return (cdp_ok(id_json, "{\"registrations\":${arr}}"), events)
     }
     if method == "Storage.getUsageAndQuota" {
         return (cdp_ok(id_json, "{\"usage\":0,\"quota\":52428800,\"usageBreakdown\":[]}"), events)
@@ -933,8 +1188,93 @@ fn cdp_dispatch_method(
         let out = dispatch_native_tool(mut s, tname, if targs.is_empty() { "{}" } else { targs })
         return (cdp_ok(id_json, "{\"output\":${json_quote(out)}}"), events)
     }
+    if method == "Extensions.loadUnpacked" || method == "Extensions.load" {
+        let m_raw = cur_str(params, "manifest")
+        let p_dir = cur_str(params, "path")
+        if m_raw.is_empty() && !p_dir.is_empty() {
+            m_raw = try { std.sys.Fs.read_text("${p_dir}/manifest.json")? } catch { _ => "" }
+        }
+        if m_raw.is_empty() {
+            return (cdp_err(id_json, -32602, "Missing extension manifest JSON or path/manifest.json"), events)
+        }
+        let mc = std.json.Cursor.new(std.bytes.of_str(m_raw))
+        let ename = cur_str(mc, "name")
+        let ever = cur_str(mc, "version")
+        let mv = cur_i64(mc, "manifest_version", 0)
+        if ename.is_empty() || ever.is_empty() || (mv != 2 && mv != 3) {
+            return (cdp_err(id_json, -32602, "Invalid extension manifest: require name, version, manifest_version 2 or 3"), events)
+        }
+        let cs = cur_str(params, "contentScript")
+        let eid = "ext-${std.text.show(cdp.next_id)}"
+        cdp.next_id = cdp.next_id + 1
+        if cdp.extensions.len() >= 16 { return (cdp_err(id_json, -32000, "Extension cap (16) reached"), events) }
+        cdp.extensions.push(CdpExtension { id: eid.clone(), name: ename.clone(), version: ever.clone(), manifest_version: mv, enabled: true, content_script: cs.clone() })
+        if !cs.is_empty() {
+            cdp.init_scripts.push("$eid:$cs")
+            sync_cdp_init_scripts(mut s, cdp)
+        }
+        return (cdp_ok(id_json, "{\"id\":${json_quote(eid)},\"name\":${json_quote(ename)},\"version\":${json_quote(ever)},\"manifest_version\":${std.text.show(mv)},\"enabled\":true}"), events)
+    }
+    if method == "Extensions.list" || method == "Extensions.getExtensions" {
+        let items: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.extensions.len() { break }
+            let ex = cdp.extensions[i]
+            items.push("{\"id\":${json_quote(ex.id)},\"name\":${json_quote(ex.name)},\"version\":${json_quote(ex.version)},\"manifest_version\":${std.text.show(ex.manifest_version)},\"enabled\":${if ex.enabled { "true" } else { "false" }}}")
+            continue(i + 1)
+        }
+        return (cdp_ok(id_json, "{\"extensions\":[${std.text.join(items, ",")}]}"), events)
+    }
+    if method == "Extensions.setEnabled" {
+        let eid = cur_str(params, "id")
+        let en = cur_bool(params, "enabled", true)
+        let found_e = false
+        let cs_val = ""
+        loop (i: u64 = 0) {
+            if i >= cdp.extensions.len() { break }
+            if cdp.extensions[i].id == eid {
+                cdp.extensions[i].enabled = en
+                cs_val = cdp.extensions[i].content_script.clone()
+                found_e = true
+                break
+            }
+            continue(i + 1)
+        }
+        if !found_e { return (cdp_err(id_json, -32602, "Unknown extension id: $eid"), events) }
+        let kept_s: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.init_scripts.len() { break }
+            if !cdp.init_scripts[i].starts_with("$eid:") { kept_s.push(cdp.init_scripts[i].clone()) }
+            continue(i + 1)
+        }
+        if en && !cs_val.is_empty() { kept_s.push("$eid:$cs_val") }
+        cdp.init_scripts = kept_s
+        sync_cdp_init_scripts(mut s, cdp)
+        return (cdp_ok(id_json, "{\"id\":${json_quote(eid)},\"enabled\":${if en { "true" } else { "false" }}}"), events)
+    }
+    if method == "Extensions.unload" {
+        let eid = cur_str(params, "id")
+        let kept_e: Vec<CdpExtension> = []
+        let found_e = false
+        loop (i: u64 = 0) {
+            if i >= cdp.extensions.len() { break }
+            if cdp.extensions[i].id == eid { found_e = true } else { kept_e.push(cdp.extensions[i].clone()) }
+            continue(i + 1)
+        }
+        if !found_e { return (cdp_err(id_json, -32602, "Unknown extension id: $eid"), events) }
+        cdp.extensions = kept_e
+        let kept_s: Vec<str> = []
+        loop (i: u64 = 0) {
+            if i >= cdp.init_scripts.len() { break }
+            if !cdp.init_scripts[i].starts_with("$eid:") { kept_s.push(cdp.init_scripts[i].clone()) }
+            continue(i + 1)
+        }
+        cdp.init_scripts = kept_s
+        sync_cdp_init_scripts(mut s, cdp)
+        return (cdp_ok(id_json, "{}"), events)
+    }
     if method.starts_with("Extensions.") {
-        return (cdp_err(id_json, -32601, "BloodX has no browser extension subsystem ($method unsupported)"), events)
+        return (cdp_err(id_json, -32601, "Unsupported extension method ($method) — no browser extension subsystem for store/background/storage (lean slice: loadUnpacked, list, setEnabled, unload)"), events)
     }
 
     // Never fake unknown protocol methods — return standard JSON-RPC -32601
@@ -944,78 +1284,106 @@ fn cdp_dispatch_method(
 }
 
 // Batch C: WebDriver BiDi WebSocket dispatcher sharing the CDP core
+fn bidi_has_sub(cdp: CdpState, ev: str) -> bool {
+    loop (i: u64 = 0) {
+        if i >= cdp.bidi_subs.len() { break }
+        let sub = cdp.bidi_subs[i]
+        if sub == ev || ev.starts_with("${sub}.") { return true }
+        continue(i + 1)
+    }
+    false
+}
+
 pub fn bidi_dispatch_frame(
     mut s: BrowserSession,
     mut cdp: CdpState,
     raw_msg: str,
     host_str: str,
     port: u16,
-) -> str needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
+) -> (str, Vec<str>) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Stdio, v8.Rt, v8bridge.LibcMem } {
     let root = std.json.Cursor.new(std.bytes.of_str(raw_msg))
     let id_i = cur_i64(root, "id", 0)
     let id_s = std.text.show(id_i)
     let method = cur_str(root, "method")
     let p_cur = try { root.field("params")? } catch { _ => root }
 
+    let bidi_evs: Vec<str> = []
     if method == "session.status" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"ready\":true,\"message\":\"BloodX native BiDi ready\"}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"ready\":true,\"message\":\"BloodX native BiDi ready\"}}", bidi_evs)
     }
     if method == "session.new" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"sessionId\":${json_quote(cdp.wd_session_id)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.91.0\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"sessionId\":${json_quote(cdp.wd_session_id)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.93.0\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}", bidi_evs)
     }
     if method == "session.end" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "browsingContext.getTree" {
         let u = if s.current_url.is_empty() { "about:blank" } else { s.current_url }
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"contexts\":[{\"context\":\"ctx-0\",\"url\":${json_quote(u)},\"children\":[],\"parent\":null}]}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"contexts\":[{\"context\":\"ctx-0\",\"url\":${json_quote(u)},\"children\":[],\"parent\":null}]}}", bidi_evs)
     }
     if method == "browsingContext.navigate" {
         let u = cur_str(p_cur, "url")
+        let ts_ms = now_epoch_ms()
+        if bidi_has_sub(cdp, "browsingContext.navigationStarted") {
+            bidi_evs.push("{\"type\":\"event\",\"method\":\"browsingContext.navigationStarted\",\"params\":{\"context\":\"ctx-0\",\"navigation\":\"nav-1\",\"url\":${json_quote(u)},\"timestamp\":${std.text.show(ts_ms)}}}")
+        }
+        if bidi_has_sub(cdp, "network.beforeRequestSent") {
+            bidi_evs.push("{\"type\":\"event\",\"method\":\"network.beforeRequestSent\",\"params\":{\"context\":\"ctx-0\",\"request\":{\"url\":${json_quote(u)},\"method\":\"GET\"},\"timestamp\":${std.text.show(ts_ms)}}}")
+        }
         let _ = native_navigate(mut s, u, false, true, "{}")
         sync_emulation_to_v8(mut s, s.profile.locale)
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-1\",\"url\":${json_quote(s.current_url)}}}"
+        let ts_end = now_epoch_ms()
+        if bidi_has_sub(cdp, "network.responseCompleted") {
+            bidi_evs.push("{\"type\":\"event\",\"method\":\"network.responseCompleted\",\"params\":{\"context\":\"ctx-0\",\"response\":{\"url\":${json_quote(s.current_url)},\"status\":${std.text.show(s.current_status)}},\"timestamp\":${std.text.show(ts_end)}}}")
+        }
+        if bidi_has_sub(cdp, "browsingContext.domContentLoaded") {
+            bidi_evs.push("{\"type\":\"event\",\"method\":\"browsingContext.domContentLoaded\",\"params\":{\"context\":\"ctx-0\",\"navigation\":\"nav-1\",\"url\":${json_quote(s.current_url)},\"timestamp\":${std.text.show(ts_end)}}}")
+        }
+        if bidi_has_sub(cdp, "browsingContext.load") {
+            bidi_evs.push("{\"type\":\"event\",\"method\":\"browsingContext.load\",\"params\":{\"context\":\"ctx-0\",\"navigation\":\"nav-1\",\"url\":${json_quote(s.current_url)},\"timestamp\":${std.text.show(ts_end)}}}")
+        }
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-1\",\"url\":${json_quote(s.current_url)}}}", bidi_evs)
     }
     if method == "browsingContext.reload" {
         let _ = dispatch_native_tool(mut s, "reload", "{}")
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-reload\",\"url\":${json_quote(s.current_url)}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"navigation\":\"nav-reload\",\"url\":${json_quote(s.current_url)}}}", bidi_evs)
     }
     if method == "browsingContext.create" {
         let _ = dispatch_native_tool(mut s, "new_tab", "{\"url\":\"about:blank\"}")
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"context\":\"ctx-${std.text.show(s.router.active_tab_id)}\"}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"context\":\"ctx-${std.text.show(s.router.active_tab_id)}\"}}", bidi_evs)
     }
     if method == "browsingContext.close" {
         let _ = dispatch_native_tool(mut s, "close_tab", "{\"tab_id\":${std.text.show(s.router.active_tab_id)}}")
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "browsingContext.captureScreenshot" {
         let sc = dispatch_native_tool(mut s, "screenshot", "{}")
         let b64 = cur_str(std.json.Cursor.new(std.bytes.of_str(sc)), "data")
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}", bidi_evs)
     }
     if method == "browsingContext.print" {
         let opts = parse_pdf_opts_from_json(p_cur)
         let (pgs, pbytes) = engine.render_page_pdf_bytes(s.current_url, s.current_title, s.current_text, opts)
         if pgs == 0 || pbytes.is_empty() {
-            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":\"pageRanges out of range or invalid\"}"
+            return ("{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":\"pageRanges out of range or invalid\"}", bidi_evs)
         }
         let b64 = engine.base64_encode(pbytes.view_of())
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"data\":${json_quote(b64)}}}", bidi_evs)
     }
     if method == "script.evaluate" || method == "script.callFunction" {
         let expr = if method == "script.evaluate" { cur_str(p_cur, "expression") } else { "(${cur_str(p_cur, "functionDeclaration")})()" }
         let er = native_v8_eval(mut s, expr)
         if !er.ok {
-            return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"exception\",\"exceptionDetails\":{\"text\":${json_quote(er.error)}}}}"
+            return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"exception\",\"exceptionDetails\":{\"text\":${json_quote(er.error)}}}}", bidi_evs)
         }
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"success\",\"realm\":\"realm-0\",\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"type\":\"success\",\"realm\":\"realm-0\",\"result\":{\"type\":\"string\",\"value\":${json_quote(er.value)}}}}", bidi_evs)
     }
     if method == "network.addIntercept" {
         let iid = "int-${std.text.show(cdp.next_id)}"
         cdp.next_id = cdp.next_id + 1
         cdp.fetch_enabled = true
         cdp.fetch_rules.push(CdpFetchRule { id: iid.clone(), url_pattern: "*", stage: "Request" })
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"intercept\":${json_quote(iid)}}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"intercept\":${json_quote(iid)}}}", bidi_evs)
     }
     if method == "network.removeIntercept" {
         let iid = cur_str(p_cur, "intercept")
@@ -1026,23 +1394,32 @@ pub fn bidi_dispatch_frame(
             continue(i + 1)
         }
         cdp.fetch_rules = kept
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "network.continueRequest" || method == "network.provideResponse" || method == "network.failRequest" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "session.subscribe" {
         let sid = "sub-${std.text.show(cdp.next_id)}"
         cdp.next_id = cdp.next_id + 1
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{\"subscription\":${json_quote(sid)}}}"
+        let ev_names: Vec<str> = ["browsingContext.load", "browsingContext.domContentLoaded", "browsingContext.navigationStarted", "network.beforeRequestSent", "network.responseCompleted", "browsingContext", "network"]
+        loop (ei: u64 = 0) {
+            if ei >= ev_names.len() { break }
+            if raw_msg.contains(ev_names[ei]) && !bidi_has_sub(cdp, ev_names[ei]) {
+                cdp.bidi_subs.push(ev_names[ei].clone())
+            }
+            continue(ei + 1)
+        }
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{\"subscription\":${json_quote(sid)}}}", bidi_evs)
     }
     if method == "session.unsubscribe" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        cdp.bidi_subs = []
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "emulation.setTimezoneOverride" {
         let tz = cur_str(p_cur, "timezone").trim()
         if !is_valid_timezone_id(tz) {
-            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid timezone: $tz")}}"
+            return ("{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid timezone: $tz")}}", bidi_evs)
         }
         if tz.is_empty() {
             s.profile.timezone = s.orig_timezone.clone()
@@ -1052,12 +1429,12 @@ pub fn bidi_dispatch_frame(
             s.profile.timezone_offset_min = timezone_offset_for_id(tz)
         }
         sync_emulation_to_v8(mut s, s.profile.locale)
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
     if method == "emulation.setLocaleOverride" {
         let loc = cur_str(p_cur, "locale").trim()
         if !is_valid_locale_str(loc) {
-            return "{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid locale: $loc")}}"
+            return ("{\"type\":\"error\",\"id\":$id_s,\"error\":\"invalid argument\",\"message\":${json_quote("Invalid locale: $loc")}}", bidi_evs)
         }
         if loc.is_empty() {
             cdp.emulated_locale = ""
@@ -1069,12 +1446,16 @@ pub fn bidi_dispatch_frame(
             s.profile.accept_language = "${loc},en;q=0.9"
         }
         sync_emulation_to_v8(mut s, s.profile.locale)
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
-    if method == "input.performActions" || method == "input.releaseActions" {
-        return "{\"type\":\"success\",\"id\":$id_s,\"result\":{}}"
+    if method == "input.performActions" {
+        let _ = native_v8_eval(mut s, "(() => { const p = ${raw_msg}; const acts = (p && p.params && Array.isArray(p.params.actions)) ? p.params.actions : []; const tgt = document.activeElement || document.body; for (const seq of acts) { const list = Array.isArray(seq.actions) ? seq.actions : []; for (const a of list) { if (a.type === 'keyDown' && a.value) { if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA')) { tgt.value = String(tgt.value || '') + String(a.value); tgt.dispatchEvent(new Event('input', { bubbles: true })); } tgt && tgt.dispatchEvent(new KeyboardEvent('keydown', { key: String(a.value), bubbles: true })); } else if (a.type === 'keyUp' && a.value) { tgt && tgt.dispatchEvent(new KeyboardEvent('keyup', { key: String(a.value), bubbles: true })); } else if (a.type === 'pointerDown') { tgt && tgt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); } else if (a.type === 'pointerUp') { tgt && tgt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); tgt && tgt.dispatchEvent(new MouseEvent('click', { bubbles: true })); } } } })()")
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
     }
-    "{\"type\":\"error\",\"id\":$id_s,\"error\":\"unknown command\",\"message\":${json_quote("Unsupported BiDi method: $method")}}"
+    if method == "input.releaseActions" {
+        return ("{\"type\":\"success\",\"id\":$id_s,\"result\":{}}", bidi_evs)
+    }
+    ("{\"type\":\"error\",\"id\":$id_s,\"error\":\"unknown command\",\"message\":${json_quote("Unsupported BiDi method: $method")}}", bidi_evs)
 }
 
 // Batch C: WebDriver Classic HTTP endpoint handler sharing BrowserSession + CDP core
@@ -1130,7 +1511,7 @@ pub fn webdriver_handle_http(
         let sid = "bx-wd-${std.text.show(cdp.next_id)}"
         cdp.next_id = cdp.next_id + 1
         cdp.wd_session_id = sid.clone()
-        return ("200 OK", "{\"value\":{\"sessionId\":${json_quote(sid)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.91.0\",\"platformName\":\"linux\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}")
+        return ("200 OK", "{\"value\":{\"sessionId\":${json_quote(sid)},\"capabilities\":{\"browserName\":\"bloodx\",\"browserVersion\":\"0.93.0\",\"platformName\":\"linux\",\"webSocketUrl\":\"ws://$host_str:${std.text.show(port)}/session\"}}}")
     }
     if !req_path.starts_with("/session/") {
         return ("404 Not Found", "{\"value\":{\"error\":\"unknown command\",\"message\":\"Unknown WebDriver path\"}}")
@@ -1490,7 +1871,13 @@ pub fn run_devtools_server(
                         msg_b.push_bytes(fr.payload.view_of())
                         let msg_s = try { msg_b.to_str()? } catch { _ => "" }
                         if is_bidi {
-                            let rep = bidi_dispatch_frame(mut s, mut cdp, msg_s, host_str, port)
+                            let (rep, bevs) = bidi_dispatch_frame(mut s, mut cdp, msg_s, host_str, port)
+                            loop (bei: u64 = 0) {
+                                if bei >= bevs.len() { break }
+                                let bew = engine.ws_encode_text(bevs[bei])
+                                let _ = try { std.sys.Net.send(conn, bew.view_of())? } catch { _ => () }
+                                continue(bei + 1)
+                            }
                             let wire = engine.ws_encode_text(rep)
                             let _ = try { std.sys.Net.send(conn, wire.view_of())? } catch { _ => () }
                         } else {
@@ -1527,7 +1914,7 @@ pub fn run_devtools_server(
 
         // HTTP discovery endpoints (Batch A) + Native Inspector UI (Batch B) + WebDriver Classic (Batch C)
         let resp = if verb == "GET" && req_path == "/json/version" {
-            let vbody = "{\"Browser\":\"BloodX/0.91.0\",\"Protocol-Version\":\"1.3\",\"User-Agent\":${json_quote(s.profile.user_agent)},\"V8-Version\":\"v8-blood\",\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/browser/bloodx-0\"}"
+            let vbody = "{\"Browser\":\"BloodX/0.93.0\",\"Protocol-Version\":\"1.3\",\"User-Agent\":${json_quote(s.profile.user_agent)},\"V8-Version\":\"v8-blood\",\"webSocketDebuggerUrl\":\"ws://$host_str:$p_s/devtools/browser/bloodx-0\"}"
             http_response("200 OK", "application/json", "", vbody)
         } else if verb == "GET" && (req_path == "/json" || req_path == "/json/list") {
             http_response("200 OK", "application/json", "", cdp_targets_json(s, host_str, port))

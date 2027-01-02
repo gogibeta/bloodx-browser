@@ -278,7 +278,7 @@ pub fn render_page_pdf_bytes(url: str, title: str, text: str, opts: PdfOptions) 
     // Obj 4: Document Info (Fix 6)
     let safe_title = pdf_escape_text(if title.is_empty() { url } else { title })
     offsets.push(out.len())
-    out.push_str("4 0 obj\n<< /Title ($safe_title) /Creator (BloodX Native PDF Engine) /Producer (BloodX v0.91.0) >>\nendobj\n")
+    out.push_str("4 0 obj\n<< /Title ($safe_title) /Creator (BloodX Native PDF Engine) /Producer (BloodX v0.93.0) >>\nendobj\n")
 
     // Per-page objects & content streams
     loop (pi: u64 = 0) {

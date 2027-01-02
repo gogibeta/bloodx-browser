@@ -748,7 +748,7 @@ pub fn build_har_1_2_at(page_url: str, page_title: str, items: Vec<CapturedResou
         entries.push(entry)
         continue(i + 1)
     }
-    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"BloodX\",\"version\":\"0.91.0\"},\"pages\":[{\"startedDateTime\":${res_json_quote(ts)},\"id\":\"page_1\",\"title\":${res_json_quote(page_title)},\"pageTimings\":{\"onContentLoad\":-1,\"onLoad\":-1}}],\"entries\":[${std.text.join(entries, ",")}]}}"
+    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"BloodX\",\"version\":\"0.93.0\"},\"pages\":[{\"startedDateTime\":${res_json_quote(ts)},\"id\":\"page_1\",\"title\":${res_json_quote(page_title)},\"pageTimings\":{\"onContentLoad\":-1,\"onLoad\":-1}}],\"entries\":[${std.text.join(entries, ",")}]}}"
 }
 
 test "resources v0.86: classify, zip-slip guard, store zip, beautify idempotence, link rewrite, sourcemap, HAR 1.2" {

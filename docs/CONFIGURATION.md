@@ -41,5 +41,5 @@ Non-memoized 9-category varying-input benchmark thresholds (`scripts/test_v059_r
 
 ## Installer & WSL2 Notes
 
-- **Installer flags**: `sh install.sh --version` prints the installer version (`0.91.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
+- **Installer flags**: `sh install.sh --version` prints the installer version (`0.93.0`); `sh install.sh --uninstall` removes `$PREFIX/bloodx`. On x86-64 hosts, `install.sh` checks `/proc/cpuinfo` for AVX2 (`x86-64-v3`) and warns if building from source is recommended.
 - **WSL2 MCP stdio**: On Windows via WSL2, point your Windows MCP host at `wsl.exe -e /home/<user>/.local/bin/bloodx mcp` (or run `bloodx mcp-http --port 3123` inside WSL2 and connect over `http://127.0.0.1:3123/mcp`).

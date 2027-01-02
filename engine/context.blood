@@ -65,10 +65,12 @@ pub fn engine_new(profile: IdentityProfile) -> BrowserEngine {
 pub fn compact_background_contexts(mut eng: BrowserEngine) {
     loop (i: u64 = 0) {
         if i >= eng.contexts.len() { break }
-        if i != eng.active_idx && !eng.contexts[i].doc.raw_html.is_empty() {
+        if i != eng.active_idx && (!eng.contexts[i].doc.raw_html.is_empty() || !eng.contexts[i].doc.scripts.is_empty() || eng.contexts[i].network_log.len() > 16 || eng.contexts[i].console_logs.len() > 16) {
             eng.contexts[i].doc.raw_html = ""
             eng.contexts[i].doc.scripts = []
             eng.contexts[i].doc.script_tags = []
+            if eng.contexts[i].network_log.len() > 16 { eng.contexts[i].network_log = [] }
+            if eng.contexts[i].console_logs.len() > 16 { eng.contexts[i].console_logs = [] }
             eng.compacted_count += 1
         }
         continue(i + 1)

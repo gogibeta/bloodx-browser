@@ -1697,14 +1697,29 @@ this._badInput = true; this._val = "";
 return;
 }
 this._badInput = false;
-this._val = raw;
 if (tg === "SELECT" && this.querySelectorAll) {
 const opts = this.querySelectorAll("option");
+let matchedEnabled = -1;
 for (let i = 0; i < opts.length; i++) {
+if (__isOptionDisabled(opts[i])) continue;
 const ov = (opts[i]._attrs && opts[i]._attrs.value != null) ? String(opts[i]._attrs.value) : String(opts[i].textContent || "").trim();
-opts[i].selected = (ov === raw);
+if (ov === raw) { matchedEnabled = i; break; }
+}
+if (matchedEnabled >= 0) {
+for (let i = 0; i < opts.length; i++) opts[i].selected = (i === matchedEnabled);
+this._val = raw;
+} else {
+const curIdx = this.selectedIndex;
+if (curIdx >= 0 && curIdx < opts.length) {
+const co = opts[curIdx];
+this._val = (co._attrs && co._attrs.value != null) ? String(co._attrs.value) : String(co.textContent || "").trim();
+} else {
+this._val = "";
 }
 }
+return;
+}
+this._val = raw;
 }
 get willValidate() {
 const tg = this.tagName;
@@ -2633,12 +2648,19 @@ stack[stack.length - 1].appendChild(new Comment(s.slice(lt + 2, end)));
 i = end + 1;
 continue;
 }
-let gt = -1, qCh = "";
+let gt = -1, qCh = "", qSt = 0;
 for (let gi = lt + 1; gi < n; gi++) {
 const ch = s[gi];
-if (qCh) { if (ch === qCh) qCh = ""; }
-else if (ch === '"' || ch === "'") qCh = ch;
+if (qSt === 2) { if (ch === qCh) { qCh = ""; qSt = 0; } }
+else if (qSt === 1) {
+if (ch === " " || ch === "\\t" || ch === "\\n" || ch === "\\r") continue;
+if (ch === '"' || ch === "'") { qCh = ch; qSt = 2; }
 else if (ch === ">") { gt = gi; break; }
+else qSt = 0;
+} else {
+if (ch === ">") { gt = gi; break; }
+else if (ch === "=") qSt = 1;
+}
 }
 if (gt < 0) {
 stack[stack.length - 1].appendChild(new Text(s.slice(lt)));
@@ -3184,14 +3206,31 @@ const __navStorage = { estimate() { return Promise.resolve({ quota: 1073741824, 
 const __navMedia = { enumerateDevices() { return Promise.resolve([]); } };
 const __navUserAct = Object.freeze({ hasBeenActive: false, isActive: false });
 const __navClip = { readText() { return Promise.resolve(""); }, writeText() { return Promise.resolve(); }, read() { return Promise.resolve([]); }, write() { return Promise.resolve(); } };
+const __swRegs = [];
 const __navSw = {
 controller: null,
 ready: new Promise(() => {}),
-register() { return Promise.resolve(new ServiceWorkerRegistration()); },
-getRegistration() { return Promise.resolve(undefined); },
-getRegistrations() { return Promise.resolve([]); },
+register(scriptURL, opts) {
+const su = String(scriptURL || "");
+let resolved = su;
+try { resolved = new URL(su, location.href).href; } catch (_) {}
+const scope = (opts && opts.scope) ? String(opts.scope) : "/";
+const reg = new ServiceWorkerRegistration();
+reg.scope = scope;
+reg.active = { scriptURL: resolved, state: "activated" };
+const idx = __swRegs.findIndex(r => r && r.scope === scope);
+if (idx >= 0) __swRegs[idx] = reg; else if (__swRegs.length < 16) __swRegs.push(reg);
+return Promise.resolve(reg);
+},
+getRegistration(scope) {
+const sc = scope ? String(scope) : "";
+const hit = sc ? __swRegs.find(r => r && r.scope === sc) : __swRegs[0];
+return Promise.resolve(hit);
+},
+getRegistrations() { return Promise.resolve(__swRegs.slice()); },
 addEventListener() {}, removeEventListener() {}
 };
+Object.defineProperty(__navSw, "_regs", { value: __swRegs, enumerable: false, configurable: true });
 const __appVersion = __cfg.ua.replace(/^Mozilla\\//, "");
 __defWebIdl(Navigator, "Navigator", {
 userAgent: () => __cfg.ua,
@@ -3243,15 +3282,16 @@ canShare(data) { return !!(data && typeof data === "object" && (data.url || data
 share(data) { return Promise.resolve(); }
 }, null);
 const navigator = Object.create(Navigator.prototype);
-const __sw = __cfg.sw || 1920;
-const __sh = __cfg.sh || 1080;
-const __availW = __cfg.availW || __sw;
-const __availH = __cfg.availH || (__sh - 32);
-const __outerW = __cfg.outerW || __availW;
-const __outerH = __cfg.outerH || __availH;
-const __innerW = __cfg.innerW || __sw;
-const __innerH = __cfg.innerH || (__sh - 117);
-const __dpr = __cfg.dpr || 1;
+let __sw = __cfg.sw || 1920;
+let __sh = __cfg.sh || 1080;
+let __availW = __cfg.availW || __sw;
+let __availH = __cfg.availH || (__sh - 32);
+let __outerW = __cfg.outerW || __availW;
+let __outerH = __cfg.outerH || __availH;
+let __innerW = __cfg.innerW || __sw;
+let __innerH = __cfg.innerH || (__sh - 117);
+let __dpr = __cfg.dpr || 1;
+const __baseSw = __sw, __baseSh = __sh, __baseAvailW = __availW, __baseAvailH = __availH, __baseOuterW = __outerW, __baseOuterH = __outerH, __baseInnerW = __innerW, __baseInnerH = __innerH, __baseDpr = __dpr;
 const __screenOrient = { type: "landscape-primary", angle: 0, onchange: null, addEventListener() {}, removeEventListener() {} };
 __defWebIdl(Screen, "Screen", {
 width: () => __sw, height: () => __sh,
@@ -6015,8 +6055,12 @@ return __origMatchMedia.call(w, qs);
 return { media: qs, matches: matched, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } };
 };
 const __bx_apply_v061_cfg = function(vw, vh, dpr, touchPts, media, colorScheme, csp, refPol, lsJson, idbJson, sx, sy) {
+let vpCustom = false;
+let clearEmu = false;
 if (vw && typeof vw === "object") {
 const o = vw;
+vpCustom = (o.vpCustom !== undefined) ? !!o.vpCustom : (o.vpW > 0 && o.vpH > 0 && (o.vpW !== __baseInnerW || o.vpH !== __baseInnerH));
+clearEmu = !!o.clearEmulation;
 vw = o.vpW; vh = o.vpH; dpr = o.dpr; touchPts = o.maxTouch;
 media = o.media; colorScheme = o.colorScheme; csp = o.csp; refPol = o.refPol;
 lsJson = (o.ls && typeof o.ls === "object") ? JSON.stringify(o.ls) : o.ls;
@@ -6024,8 +6068,16 @@ idbJson = (o.idb && typeof o.idb === "object") ? JSON.stringify(o.idb) : o.idb;
 sx = o.scrollX || 0; sy = o.scrollY || 0;
 if (Array.isArray(o.initScripts) && o.initScripts.length > 0) Object.defineProperty(globalThis, "__bx_preload_src", { value: o.initScripts.join(";"), enumerable: false, configurable: true, writable: true });
 }
-if (vw > 0) { __cfg.innerW = vw; try { w.innerWidth = vw; w.outerWidth = vw; if (document.documentElement) document.documentElement.clientWidth = vw; } catch (_) {} }
-if (vh > 0) { __cfg.innerH = vh; try { w.innerHeight = vh; w.outerHeight = vh; if (document.documentElement) document.documentElement.clientHeight = vh; } catch (_) {} }
+if (clearEmu) {
+__sw = __baseSw; __sh = __baseSh; __availW = __baseAvailW; __availH = __baseAvailH;
+__outerW = __baseOuterW; __outerH = __baseOuterH; __innerW = __baseInnerW; __innerH = __baseInnerH; __dpr = __baseDpr;
+__screenOrient.type = __sh > __sw ? "portrait-primary" : "landscape-primary";
+visualViewport.width = __baseInnerW; visualViewport.height = __baseInnerH;
+try { w.innerWidth = __baseInnerW; w.innerHeight = __baseInnerH; w.outerWidth = __baseOuterW; w.outerHeight = __baseOuterH; Object.defineProperty(w, "devicePixelRatio", { value: __baseDpr, configurable: true, enumerable: true }); if (document.documentElement) { document.documentElement.clientWidth = __baseInnerW; document.documentElement.clientHeight = __baseInnerH; } } catch (_) {}
+}
+if (vw > 0) { __cfg.innerW = vw; __innerW = vw; visualViewport.width = vw; try { w.innerWidth = vw; if (vpCustom) { __sw = vw; __availW = vw; __outerW = vw; w.outerWidth = vw; } if (document.documentElement) document.documentElement.clientWidth = vw; } catch (_) {} }
+if (vh > 0) { __cfg.innerH = vh; __innerH = vh; visualViewport.height = vh; try { w.innerHeight = vh; if (vpCustom) { __sh = vh; __availH = vh; __outerH = vh; w.outerHeight = vh; } if (document.documentElement) document.documentElement.clientHeight = vh; } catch (_) {} }
+if (vpCustom && vw > 0 && vh > 0) { __screenOrient.type = vh > vw ? "portrait-primary" : "landscape-primary"; }
 if (dpr && parseFloat(dpr) > 0) { try { Object.defineProperty(w, "devicePixelRatio", { value: parseFloat(dpr), configurable: true, enumerable: true }); } catch (_) {} }
 if (touchPts != null && touchPts !== "" && Number(touchPts) >= 0) { const __tpv = Number(touchPts); try { Object.defineProperty(Object.getPrototypeOf(navigator), "maxTouchPoints", { get() { return __tpv; }, configurable: true, enumerable: true }); if (__tpv > 0) { w.ontouchstart = null; } else { delete w.ontouchstart; } } catch (_) {} }
 if (media != null) __state.emulatedMedia = String(media).toLowerCase();

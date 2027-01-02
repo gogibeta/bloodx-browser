@@ -80,7 +80,7 @@ try:
         {"id": 4, "method": "BloodX.applyPreset", "params": {"preset": "mobile"}},
         {"id": 5, "method": "Page.printToPDF", "params": {"landscape": True, "printBackground": True, "displayHeaderFooter": True}},
         {"id": 6, "method": "Debugger.pause", "params": {}},
-        {"id": 7, "method": "Extensions.getExtensions", "params": {}},
+        {"id": 7, "method": "Extensions.installFromStore", "params": {}},
         {"id": 8, "method": "NoSuch.method", "params": {}},
     ])
     pdf_raw = base64.b64decode(reps[4]["result"]["data"])

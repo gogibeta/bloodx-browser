@@ -1,6 +1,6 @@
 Package {
     name: "v8bridge"
-    version: "0.91.0"
+    version: "0.93.0"
     ffi: Ffi { symbols: ["malloc_trim", "fork", "waitpid", "_exit"] }
     deps: [
         Dep { name: "v8", allow_ffi: true }

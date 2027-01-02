@@ -1,20 +1,20 @@
 # Benchmarks
 
-## Measured numbers (v0.91.0)
+## Measured numbers (v0.93.0)
 
 Measured on Linux x86-64 (100% pure-Blood native engine):
 
 | Metric | Value |
 | --- | --- |
-| Binary | 10,398,104 B (~10.4 MB, v0.91.0 `moli-1` release) |
-| Idle RAM (PSS) | 4,437–4,666 KB jitless / 4,606–4,785 KB Maglev (~4.6 MB, `moli-1` v0.91.0) zero-env `doctor`; Wiki20 20/20, ~61 MB final PSS (`moli-1` v0.91.0); 40-site suite ~22.6–23.1 MB; 100 tabs 10.53 MB PSS, 6 resident / 94 frozen (lightpanda-1 v0.91.0) |
+| Binary | 10,467,736 B (~10.5 MB, v0.93.0 `moli-1` release) |
+| Idle RAM (PSS) | 4,415–4,494 KB jitless / 4,509–4,705 KB Maglev (~4.5 MB, `moli-1` v0.93.0) zero-env `doctor`; Wiki20 20/20, 60.47–60.91 MB final PSS (`moli-1` v0.93.0); 40-site suite ~22.6–22.8 MB; 100 tabs 10.54 MB PSS, 6 resident / 94 frozen (lightpanda-1 v0.93.0) |
 | MCP tools | 87 (100% pure-Blood native; native CDP/WebDriver/BiDi, no external Chromium) |
-| Native 40-site suite (`moli-1` v0.91.0 live, zero env vars) | `35/1/4` native=40 ×3; jitless median `453/382 ms`, Maglev median `356 ms`, p95 ~5.1 s |
-| Google Search (`moli-1` v0.91.0 live) | Fresh direct/form/warm `0` both modes; Maglev same-profile repeat `4/4` SERP, jitless repeat `0/4`; stock Moli `6/6` SERP interleaved same IP — stable fresh 3/3 not met |
-| CreepJS (`moli-1` v0.91.0 live) | **36,937–36,939 chars** both modes (`0/0/0`) |
+| Native 40-site suite (`moli-1` v0.93.0 live, zero env vars) | `35/1/4` native=40 ×3; jitless median `468/462 ms`, Maglev median `456 ms`, p95 ~3.9–5.6 s |
+| Google Search (`moli-1` v0.93.0 live) | Fresh direct/form/repeat/warm `0` both modes; stock Moli `6/6` SERP interleaved same IP — stable fresh 3/3 not met |
+| CreepJS (`moli-1` v0.93.0 live) | **36,940–36,944 chars** both modes (`0/0/0`) |
 | Live TLS / HTTP/2 | Chrome TLS 1.3 + native HTTP/2 & HPACK (`h2,http/1.1` ALPN, JA4 `t13d1516h2_8daaf6152771_a66db7f775f8`, Akamai H2 `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p`) + 1-RTT 2–8-stream pooled H2 multiplexing |
 | DOM & Selector Performance (`moli-1` v0.82.0 live) | `bench9 dom` `1,700/1,700 µs` jitless/Maglev; `bench33` `31/33` jitless / `32/33` Maglev sink-equal (`S3/R3` timeouts) |
-| Tests (v0.91.0 live) | `86/86` Blood unit + `976/976` integration + 87/87 MCP + 10/10 agentic + headless/headed + static 133 + regressions `76/76` (moli-1), vendor `77/77` (obscura-1/cloakbrowser-1) |
+| Tests (v0.93.0 live) | `86/86` Blood unit + `976/976` integration + 87/87 MCP + 10/10 agentic + headless/headed + static 133 + regressions `78/78` (moli-1), vendor `79/79` effective (cloakbrowser-1), Lane A `33/0/0` (lightpanda-1) |
 
 ## Current limits
 

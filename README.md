@@ -69,23 +69,23 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 
 ## Numbers
 
-Measured live on Linux x86-64, v0.91.0, zero environment variables:
+Measured live on Linux x86-64, v0.93.0, zero environment variables:
 
 | | BloodX |
 | --- | ---: |
-| Binary size | ~10.4 MB |
-| Idle memory (PSS) | ~4.6 MB |
-| 100 tabs (6 resident / 94 frozen) | 10.53 MB |
-| 40-site suite | 35 PASS / 1 PARTIAL / 4 FAIL, median 382–453 ms |
+| Binary size | ~10.5 MB |
+| Idle memory (PSS) | ~4.5 MB |
+| 100 tabs (6 resident / 94 frozen) | 10.54 MB |
+| 40-site suite | 35 PASS / 1 PARTIAL / 4 FAIL, median 456–468 ms |
 | 20 Wikipedia tabs | 20/20 loaded, ~61 MB |
 | CreepJS fingerprint | 0 / 0 / 0 |
 | MCP tools | 87 |
-| Regression suites | 76/76 green |
+| Regression suites | 78/78 green |
 
-<sub>Suite and fingerprint numbers are from the v0.91.0 live run on our test
-machine; heavy sites and bot walls vary by network. Google Search works in
-repeat sessions (4/4 in that run); fresh-search stability is still being
-improved. Full table and method: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).</sub>
+<sub>Suite and fingerprint numbers are from the v0.93.0 live run on our test
+machine; heavy sites and bot walls vary by network. Google Search stability
+is still being improved (fresh and repeat searches were blocked in that run).
+Full table and method: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).</sub>
 
 ## Commands
 

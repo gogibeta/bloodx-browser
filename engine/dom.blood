@@ -108,14 +108,24 @@ fn find_tag_end(raw: str, start: u64) -> u64 {
     let n = raw.len()
     let i = start
     let in_q: u8 = 0
+    let st: u8 = 0 // 0=normal/unquoted, 1=after '=', 2=in quoted attr value
     loop () {
         if i >= n { break }
         let b = raw.byte(i)
-        if in_q != 0 {
-            if b == in_q { in_q = 0 }
+        if st == 2 {
+            if b == in_q { in_q = 0; st = 0 }
+        } else if st == 1 {
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+            } else if b == 34 || b == 39 {
+                in_q = b; st = 2
+            } else if b == 62 {
+                return i
+            } else {
+                st = 0
+            }
         } else {
-            if b == 34 || b == 39 { in_q = b }
-            else if b == 62 { return i }
+            if b == 62 { return i }
+            else if b == 61 { st = 1 }
         }
         i += 1
     }
@@ -257,7 +267,11 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             continue
         }
         let b = raw_html.byte(i)
-        if b == 60 { // '<'
+        let is_tag_open = if b == 60 && i + 1 < n {
+            let nb = raw_html.byte(i + 1)
+            (nb >= 65 && nb <= 90) || (nb >= 97 && nb <= 122) || nb == 47 || nb == 33 || nb == 63
+        } else { false }
+        if is_tag_open { // '<' starting a real tag/comment/doctype
             if i + 3 < n && raw_html.byte(i + 1) == 33 && raw_html.byte(i + 2) == 45 && raw_html.byte(i + 3) == 45 {
                 let end_c = try { raw_html.find_from("-->", i + 4)? } catch { _ => n }
                 if !in_script && !in_style && doc.nodes.len() < 24000 {
@@ -315,9 +329,19 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                     title_buf.clear()
                 }
                 if stack.len() > 1 {
-                    let top_id = stack[stack.len() - 1]
-                    if doc.nodes[top_id].tag == ctag {
-                        let _ = try { stack.pop()? } catch { _ => 0 }
+                    let found_idx: u64 = 0
+                    let si: u64 = stack.len()
+                    loop () {
+                        if si <= 1 { break }
+                        si -= 1
+                        let st_tag = doc.nodes[stack[si]].tag
+                        if st_tag == ctag { found_idx = si; break }
+                        if (st_tag == "body" || st_tag == "html") && ctag != "html" && ctag != "body" { break }
+                    }
+                    if found_idx > 0 {
+                        while stack.len() > found_idx {
+                            let _ = try { stack.pop()? } catch { _ => 0 }
+                        }
                     }
                 }
                 continue
@@ -331,12 +355,36 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
             let sp = try { inside.find(" ")? } catch { _ => inside.len() }
             let tb = try { inside.find("\t")? } catch { _ => inside.len() }
             let nl = try { inside.find("\n")? } catch { _ => inside.len() }
+            let cr = try { inside.find("\r")? } catch { _ => inside.len() }
             let split = if sp < tb { sp } else { tb }
             let split2 = if nl < split { nl } else { split }
-            let tag = inside[0..split2].trim().lower()
+            let split3 = if cr < split2 { cr } else { split2 }
+            let tag = inside[0..split3].trim().lower()
             let tag_clean = if tag.ends_with("/") { tag[0..tag.len() - 1].clone() } else { tag }
             if tag_clean.is_empty() { continue }
-            let attr_str = if split2 < inside.len() { inside[split2..inside.len()] } else { "" }
+            // HTML5 implicit element closing: <body> closes <head>; sibling <p>/<li>/<dt>/<dd>/<tr>/<td>/<th> close previous
+            if tag_clean == "body" {
+                while stack.len() > 1 && doc.nodes[stack[stack.len() - 1]].tag != "html" {
+                    let _ = try { stack.pop()? } catch { _ => 0 }
+                }
+            } else if stack.len() > 1 {
+                let top_t = doc.nodes[stack[stack.len() - 1]].tag
+                let is_head_meta = tag_clean == "title" || tag_clean == "base" || tag_clean == "link"
+                    || tag_clean == "meta" || tag_clean == "style" || tag_clean == "script"
+                    || tag_clean == "noscript" || tag_clean == "template"
+                if top_t == "head" && !is_head_meta {
+                    let _ = try { stack.pop()? } catch { _ => 0 }
+                } else {
+                let auto_pop = (tag_clean == "p" && top_t == "p")
+                    || (tag_clean == "li" && top_t == "li")
+                    || ((tag_clean == "dt" || tag_clean == "dd") && (top_t == "dt" || top_t == "dd"))
+                    || (tag_clean == "tr" && top_t == "tr")
+                    || ((tag_clean == "td" || tag_clean == "th") && (top_t == "td" || top_t == "th"))
+                    || (tag_clean == "option" && top_t == "option")
+                if auto_pop { let _ = try { stack.pop()? } catch { _ => 0 } }
+                }
+            }
+            let attr_str = if split3 < inside.len() { inside[split3..inside.len()] } else { "" }
             let attrs = parse_attrs(attr_str)
             let parent_id = stack[stack.len() - 1]
             let nid = doc.nodes.len()
@@ -396,7 +444,8 @@ pub fn parse_html_dom(url: str, raw_html: str) -> DomDocument {
                 stack.push(nid)
             }
         } else {
-            let next_lt = try { raw_html.find_from("<", i)? } catch { _ => n }
+            let scan_from = if b == 60 && i + 1 < n { i + 1 } else { i }
+            let next_lt = try { raw_html.find_from("<", scan_from)? } catch { _ => n }
             let seg = raw_html[i..next_lt].clone()
             i = next_lt
             if in_script {
