@@ -28,7 +28,7 @@
 **Linux x86-64 / aarch64**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gogibeta/bloodx-browser/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/akasatwik/bloodx-browser/main/install.sh | sh
 ```
 
 Open a new terminal. Check the install, then grab a page after its
@@ -46,7 +46,7 @@ On Windows, run it inside WSL2 and point your MCP host at
 `wsl.exe -e /home/<user>/.local/bin/bloodx mcp`. Installer flags and WSL2
 notes live in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-Btw, since you're here already, mind dropping a star? [![Star on GitHub](https://img.shields.io/github/stars/gogibeta/bloodx-browser?style=social)](https://github.com/gogibeta/bloodx-browser)
+Btw, since you're here already, mind dropping a star? [![Star on GitHub](https://img.shields.io/github/stars/akasatwik/bloodx-browser?style=social)](https://github.com/akasatwik/bloodx-browser)
 
 ## What it's for
 
@@ -189,7 +189,7 @@ It's early, and it's moving fast. Not there yet:
 <summary>Four lines and a coffee.</summary>
 
 ```sh
-git clone https://github.com/gogibeta/bloodx-browser.git && cd bloodx-browser
+git clone https://github.com/akasatwik/bloodx-browser.git && cd bloodx-browser
 sh scripts/vendor_v8_blood.sh   # fetch pinned v8-blood into deps/v8-blood
 BLOOD_CC=clang-19 blood build controller -o bin/bloodx
 ./bin/bloodx doctor
